@@ -1,0 +1,752 @@
+using System.Text.Json;
+using SptDataDiff.Core.Diffing;
+using SptDataDiff.Core.Loading;
+using SptDataDiff.Core.Models;
+using SptDataDiff.Core.Resolution;
+using SptDataDiff.Tests.Fixtures;
+
+namespace SptDataDiff.Tests;
+
+public sealed class ItemsEconomyConfigsDiffTests
+{
+    private static MongoId FakeId(int index) =>
+        MongoId.Parse($"10000000000000000000{index:x4}");
+
+    private static JsonElement ParseJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
+    private static ItemTemplate MakeItem(
+        MongoId id,
+        string name,
+        MongoId? parentId,
+        string type = "Item",
+        int? maxUses = null,
+        IReadOnlyList<GridSummary>? grids = null,
+        string propsJson = "{}") =>
+        new(
+            Id: id,
+            Name: name,
+            ParentId: parentId,
+            Type: type,
+            ProtoId: null,
+            Width: 1,
+            Height: 1,
+            QuestItem: false,
+            RarityPvE: "Common",
+            MaxUses: maxUses,
+            CanSellOnRagfair: true,
+            CanRequireOnRagfair: true,
+            Grids: grids ?? [],
+            Props: ParseJson(propsJson));
+
+    private static SptSnapshot EmptySnapshot(
+        IReadOnlyDictionary<string, string>? locales = null,
+        IReadOnlyDictionary<MongoId, ItemTemplate>? items = null,
+        EconomySection? economy = null,
+        IReadOnlyDictionary<string, JsonElement>? configs = null) =>
+        new(
+            SchemaVersion: 1,
+            Locales: locales ?? new Dictionary<string, string>(StringComparer.Ordinal),
+            Items: items ?? new Dictionary<MongoId, ItemTemplate>(),
+            Economy: economy ?? new EconomySection(
+                new Dictionary<MongoId, HandbookCategory>(),
+                new Dictionary<MongoId, HandbookItem>(),
+                new Dictionary<MongoId, double>()),
+            Configs: configs ?? new Dictionary<string, JsonElement>(StringComparer.Ordinal),
+            Locations: new Dictionary<string, LocationData>(StringComparer.Ordinal),
+            Quests: new Dictionary<MongoId, QuestEntry>(),
+            Traders: new Dictionary<MongoId, TraderEntry>());
+
+    [Fact]
+    public void JsonElementDiffer_Treats_Integer_And_Float_Parity_Equal_And_Diffs_Item_Props_Sets()
+    {
+        var aId = FakeId(0x101);
+        var bId = FakeId(0x102);
+        var cId = FakeId(0x103);
+
+        var beforeProps = ParseJson($$"""
+        {
+          "Weight": 1,
+          "Ergonomics": 45.0,
+          "ConflictingItems": ["{{bId}}", "{{aId}}", "{{aId}}"],
+          "KeyIds": ["{{aId}}"],
+          "Grids": [
+            {
+              "_name": "1",
+              "_props": {
+                "filters": [
+                  {
+                    "Filter": ["{{bId}}", "{{aId}}", "{{bId}}"],
+                    "ExcludedFilter": ["{{cId}}"]
+                  }
+                ]
+              }
+            }
+          ],
+          "Slots": [
+            {
+              "_name": "mod_muzzle",
+              "_props": {
+                "filters": [
+                  {
+                    "TargetItemFilter": ["{{aId}}", "{{bId}}"]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """);
+
+        // Reorder sets, collapse duplicate aId/bId, flip 1 <-> 1.0 and 45.0 <-> 45 -> 0 diffs!
+        var identicalAfterProps = ParseJson($$"""
+        {
+          "Weight": 1.0,
+          "Ergonomics": 45,
+          "ConflictingItems": ["{{aId}}", "{{bId}}"],
+          "KeyIds": ["{{aId}}"],
+          "Grids": [
+            {
+              "_name": "1",
+              "_props": {
+                "filters": [
+                  {
+                    "Filter": ["{{aId}}", "{{bId}}"],
+                    "ExcludedFilter": ["{{cId}}"]
+                  }
+                ]
+              }
+            }
+          ],
+          "Slots": [
+            {
+              "_name": "mod_muzzle",
+              "_props": {
+                "filters": [
+                  {
+                    "TargetItemFilter": ["{{bId}}", "{{aId}}"]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """);
+
+        Assert.True(JsonElementDiffer.NumbersEqual(ParseJson("1"), ParseJson("1.0")));
+        Assert.Empty(JsonElementDiffer.DiffItemProps(beforeProps, identicalAfterProps));
+
+        // Now add cId to Filter and remove bId from ConflictingItems
+        var mutatedAfterProps = ParseJson($$"""
+        {
+          "Weight": 1.0,
+          "Ergonomics": 45,
+          "ConflictingItems": ["{{aId}}"],
+          "KeyIds": ["{{aId}}"],
+          "Grids": [
+            {
+              "_name": "1",
+              "_props": {
+                "filters": [
+                  {
+                    "Filter": ["{{aId}}", "{{bId}}", "{{cId}}"],
+                    "ExcludedFilter": ["{{cId}}"]
+                  }
+                ]
+              }
+            }
+          ],
+          "Slots": [
+            {
+              "_name": "mod_muzzle",
+              "_props": {
+                "filters": [
+                  {
+                    "TargetItemFilter": ["{{bId}}", "{{aId}}"]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """);
+
+        var changes = JsonElementDiffer.DiffItemProps(beforeProps, mutatedAfterProps);
+        Assert.Equal(2, changes.Count);
+
+        var conflictDiff = Assert.Single(changes, c => c.Path == "ConflictingItems");
+        Assert.Equal(JsonChangeKind.SetChanged, conflictDiff.Kind);
+        Assert.Empty(conflictDiff.SetAdded!);
+        Assert.Equal([bId], conflictDiff.SetRemoved!);
+
+        var gridFilterDiff = Assert.Single(changes, c => c.Path.Contains("Filter", StringComparison.Ordinal));
+        Assert.Equal(JsonChangeKind.SetChanged, gridFilterDiff.Kind);
+        Assert.Equal([cId], gridFilterDiff.SetAdded!);
+        Assert.Empty(gridFilterDiff.SetRemoved!);
+    }
+
+    [Fact]
+    public void ItemsDiffEngine_ParentFilter_Retains_Both_Node_And_Item_Ids_And_Tracks_Spine_And_Props_Mutations()
+    {
+        var rootId = FakeId(1);
+        var keyNodeId = FakeId(2);
+        var mechKeyNodeId = FakeId(3);
+        var cardNodeId = FakeId(4);
+        var key206Id = FakeId(5);
+        var key303Id = FakeId(6);
+        var newCardItemId = FakeId(7);
+        var ammoId = FakeId(8);
+
+        var locales = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [$"{keyNodeId} Name"] = "Keys",
+            [$"{mechKeyNodeId} Name"] = "Mechanical keys",
+            [$"{cardNodeId} Name"] = "Electronic keys",
+            [$"{key206Id} Name"] = "Dorm room 206 key",
+            [$"{key206Id} ShortName"] = "Dorm 206",
+            [$"{key303Id} Name"] = "Dorm room 303 key",
+            [$"{newCardItemId} Name"] = "TerraGroup Labs keycard",
+            [$"{ammoId} Name"] = "5.45x39mm BP",
+        };
+
+        var before = EmptySnapshot(
+            locales: locales,
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [rootId] = MakeItem(rootId, "Item", null, "Node"),
+                [keyNodeId] = MakeItem(keyNodeId, "Key", rootId, "Node"),
+                [mechKeyNodeId] = MakeItem(mechKeyNodeId, "KeyMechanical", keyNodeId, "Node"),
+                [key206Id] = MakeItem(key206Id, "key_206", mechKeyNodeId, "Item", maxUses: 40, propsJson: """{"MaximumNumberOfUsage": 40, "Weight": 0.01}"""),
+                [key303Id] = MakeItem(key303Id, "key_303", mechKeyNodeId, "Item", maxUses: 40),
+                [ammoId] = MakeItem(ammoId, "patron_bp", rootId, "Item", propsJson: """{"Damage": 48}"""),
+            });
+
+        var after = EmptySnapshot(
+            locales: locales,
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [rootId] = MakeItem(rootId, "Item", null, "Node"),
+                [keyNodeId] = MakeItem(keyNodeId, "Key", rootId, "Node"),
+                [mechKeyNodeId] = MakeItem(mechKeyNodeId, "KeyMechanical", keyNodeId, "Node"),
+                // Added Node AND Added Item under Key!
+                [cardNodeId] = MakeItem(cardNodeId, "Keycard", keyNodeId, "Node"),
+                [newCardItemId] = MakeItem(newCardItemId, "keycard_labs", cardNodeId, "Item", maxUses: 10),
+                // Modified key206 (MaxUses 40 -> 25, Weight 0.01 -> 0.02); key303 removed!
+                [key206Id] = MakeItem(key206Id, "key_206", mechKeyNodeId, "Item", maxUses: 25, propsJson: """{"MaximumNumberOfUsage": 25, "Weight": 0.02}"""),
+                // Unrelated non-Key ammo mutation must be excluded by --parent Key!
+                [ammoId] = MakeItem(ammoId, "patron_bp", rootId, "Item", propsJson: """{"Damage": 55}"""),
+            });
+
+        var filter = TemplateSubtreeFilter.Create(TemplateHierarchy.FromSnapshots(before, after), ["Key"]);
+        Assert.Contains(keyNodeId, filter.AllowedIds);
+        Assert.Contains(mechKeyNodeId, filter.AllowedIds);
+        Assert.Contains(cardNodeId, filter.AllowedIds);
+        Assert.Contains(newCardItemId, filter.AllowedIds);
+        Assert.DoesNotContain(ammoId, filter.AllowedIds);
+
+        var names = new DiffNameResolver(before, after);
+        var diff = ItemsDiffEngine.Diff(before, after, filter, names);
+
+        Assert.True(diff.HasChanges);
+        Assert.Equal(2, diff.Added.Count);
+        Assert.Contains(diff.Added, a => a.Id == cardNodeId && a.Type == "Node" && a.DisplayName == "Electronic keys");
+        Assert.Contains(diff.Added, a => a.Id == newCardItemId && a.Type == "Item" && a.DisplayName == "TerraGroup Labs keycard");
+
+        var removed = Assert.Single(diff.Removed);
+        Assert.Equal(key303Id, removed.Id);
+        Assert.Equal("Dorm room 303 key", removed.DisplayName);
+
+        var modified = Assert.Single(diff.Modified);
+        Assert.Equal(key206Id, modified.Id);
+        Assert.Equal("Dorm room 206 key", modified.DisplayName);
+        Assert.Equal("Dorm 206", modified.ShortName);
+        Assert.Contains(modified.SpineChanges, s => s.Field == "MaxUses" && s.Before == "40" && s.After == "25");
+        // MaximumNumberOfUsage should not be double-reported in PropsChanges when MaxUses spine already captured it
+        Assert.DoesNotContain(modified.PropsChanges, p => p.Path == "MaximumNumberOfUsage");
+        Assert.Contains(modified.PropsChanges, p => p.Path == "Weight" && p.Kind == JsonChangeKind.Modified);
+    }
+
+    [Fact]
+    public void EconomyDiffEngine_Applies_MinPricePct_And_MinPriceRub_While_Preserving_Adds_Removals_And_Category_Moves()
+    {
+        var rootId = FakeId(1);
+        var keyNodeId = FakeId(2);
+        var keyA = FakeId(10);
+        var keyB = FakeId(11);
+        var keyMovedAndTinyPrice = FakeId(12);
+        var keyAdded = FakeId(13);
+        var keyRemoved = FakeId(14);
+        var nonKeyAmmo = FakeId(15);
+
+        var catRoot = FakeId(20);
+        var catKeysA = FakeId(21);
+        var catKeysB = FakeId(22);
+
+        var items = new Dictionary<MongoId, ItemTemplate>
+        {
+            [rootId] = MakeItem(rootId, "Item", null, "Node"),
+            [keyNodeId] = MakeItem(keyNodeId, "Key", rootId, "Node"),
+            [keyA] = MakeItem(keyA, "key_a", keyNodeId),
+            [keyB] = MakeItem(keyB, "key_b", keyNodeId),
+            [keyMovedAndTinyPrice] = MakeItem(keyMovedAndTinyPrice, "key_moved", keyNodeId),
+            [keyAdded] = MakeItem(keyAdded, "key_added", keyNodeId),
+            [keyRemoved] = MakeItem(keyRemoved, "key_removed", keyNodeId),
+            [nonKeyAmmo] = MakeItem(nonKeyAmmo, "ammo_other", rootId),
+        };
+
+        var before = EmptySnapshot(
+            items: items,
+            economy: new EconomySection(
+                HandbookCategories: new Dictionary<MongoId, HandbookCategory>
+                {
+                    [catRoot] = new(catRoot, null),
+                    [catKeysA] = new(catKeysA, catRoot),
+                    [catKeysB] = new(catKeysB, catRoot),
+                },
+                HandbookItems: new Dictionary<MongoId, HandbookItem>
+                {
+                    [keyA] = new(keyA, catKeysA, 10000), // -> 10300 (+3%, +300 RUB: below 5% / 500 RUB)
+                    [keyB] = new(keyB, catKeysA, 10000), // -> 12000 (+20%, +2000 RUB: above both)
+                    [keyMovedAndTinyPrice] = new(keyMovedAndTinyPrice, catKeysA, 10000), // -> catKeysB, 10100 (+1%: price suppressed, ParentId move MUST still report!)
+                    [keyRemoved] = new(keyRemoved, catKeysA, 5000),
+                    [nonKeyAmmo] = new(nonKeyAmmo, catRoot, 500), // -> 5000 (filtered out by --parent Key)
+                },
+                FleaPrices: new Dictionary<MongoId, double>
+                {
+                    [keyA] = 20000, // -> 20400 (+2%, +400 RUB: suppressed)
+                    [keyB] = 20000, // -> 25000 (+25%, +5000 RUB: reported)
+                    [keyRemoved] = 9000,
+                }));
+
+        var after = EmptySnapshot(
+            items: items,
+            economy: new EconomySection(
+                HandbookCategories: new Dictionary<MongoId, HandbookCategory>
+                {
+                    [catRoot] = new(catRoot, null),
+                    [catKeysA] = new(catKeysA, catRoot),
+                    [catKeysB] = new(catKeysB, catKeysA), // Category ParentId moved!
+                },
+                HandbookItems: new Dictionary<MongoId, HandbookItem>
+                {
+                    [keyA] = new(keyA, catKeysA, 10300),
+                    [keyB] = new(keyB, catKeysA, 12000),
+                    [keyMovedAndTinyPrice] = new(keyMovedAndTinyPrice, catKeysB, 10100),
+                    [keyAdded] = new(keyAdded, catKeysA, 100), // Tiny price, but Added -> MUST report!
+                    [nonKeyAmmo] = new(nonKeyAmmo, catRoot, 5000),
+                },
+                FleaPrices: new Dictionary<MongoId, double>
+                {
+                    [keyA] = 20400,
+                    [keyB] = 25000,
+                    [keyAdded] = 150,
+                }));
+
+        var options = new DiffOptions
+        {
+            ParentFilters = ["Key"],
+            MinPricePct = 5.0,
+            MinPriceRub = 500.0,
+        };
+        var filter = TemplateSubtreeFilter.Create(TemplateHierarchy.FromSnapshots(before, after), options.ParentFilters);
+        var names = new DiffNameResolver(before, after);
+
+        var diff = EconomyDiffEngine.Diff(before, after, filter, names, options);
+
+        // Category move on catKeysB (used by keyMovedAndTinyPrice) reported
+        var catMod = Assert.Single(diff.ModifiedCategories);
+        Assert.Equal(catKeysB, catMod.Id);
+
+        // Added & Removed always reported despite small RUB values
+        Assert.Equal(keyAdded, Assert.Single(diff.AddedHandbookItems).Id);
+        Assert.Equal(keyRemoved, Assert.Single(diff.RemovedHandbookItems).Id);
+        Assert.Equal(keyAdded, Assert.Single(diff.AddedFleaPrices).Id);
+        Assert.Equal(keyRemoved, Assert.Single(diff.RemovedFleaPrices).Id);
+
+        // keyA suppressed; nonKeyAmmo sliced out; keyB reported with price delta; keyMovedAndTinyPrice reported ONLY for CategoryMove!
+        Assert.Equal(2, diff.ModifiedHandbookItems.Count);
+        var modB = Assert.Single(diff.ModifiedHandbookItems, m => m.Id == keyB);
+        Assert.Null(modB.CategoryMove);
+        Assert.NotNull(modB.PriceChange);
+        Assert.Equal(2000.0, modB.PriceChange!.AbsoluteDelta);
+
+        var modMoved = Assert.Single(diff.ModifiedHandbookItems, m => m.Id == keyMovedAndTinyPrice);
+        Assert.NotNull(modMoved.CategoryMove);
+        Assert.Equal(catKeysA, modMoved.CategoryMove!.BeforeParentId);
+        Assert.Equal(catKeysB, modMoved.CategoryMove.AfterParentId);
+        Assert.Null(modMoved.PriceChange);
+
+        var fleaMod = Assert.Single(diff.ModifiedFleaPrices);
+        Assert.Equal(keyB, fleaMod.Id);
+    }
+
+    [Fact]
+    public void ConfigsDiffEngine_Preserves_CultistCircle_DirectRewards_Multisets_While_Deduplicating_Set_Arrays_And_Presets()
+    {
+        var keyId = TestSptDataBuilder.Dorm206KeyId;
+        var ammoId = TestSptDataBuilder.AmmoItemId;
+        var weaponId = TestSptDataBuilder.WeaponItemId;
+        var scopeId = TestSptDataBuilder.ScopeItemId;
+        var laserId = TestSptDataBuilder.LaserItemId;
+        var presetId = FakeId(0x300);
+        var traderId = TestSptDataBuilder.TraderPraporId;
+        var dailyId = FakeId(0x301);
+
+        var beforeConfigs = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["hideout.json"] = ParseJson($$"""
+            {
+              "cultistCircle": {
+                "rewardItemBlacklist": ["{{ammoId}}", "{{keyId}}", "{{ammoId}}"],
+                "directRewards": [
+                  {
+                    "requiredItems": ["{{keyId}}", "{{ammoId}}", "{{keyId}}"],
+                    "reward": ["{{weaponId}}", "{{weaponId}}"],
+                    "craftTimeSeconds": 3600,
+                    "repeatable": false
+                  },
+                  {
+                    "requiredItems": ["{{ammoId}}"],
+                    "reward": ["{{scopeId}}"],
+                    "craftTimeSeconds": 1800,
+                    "repeatable": true
+                  }
+                ]
+              }
+            }
+            """),
+            ["item.json"] = ParseJson($$"""
+            {
+              "blacklist": ["{{weaponId}}", "{{keyId}}"],
+              "customItemGlobalPresets": [
+                {
+                  "_id": "{{presetId}}",
+                  "_type": "Preset",
+                  "_changeWeaponName": false,
+                  "_name": "Rifle Preset",
+                  "_encyclopedia": "{{weaponId}}",
+                  "_parent": "{{FakeId(0x401)}}",
+                  "_items": [
+                    { "_id": "{{FakeId(0x401)}}", "_tpl": "{{weaponId}}" },
+                    { "_id": "{{FakeId(0x402)}}", "_tpl": "{{scopeId}}", "parentId": "{{FakeId(0x401)}}", "slotId": "mod_scope" },
+                    { "_id": "{{FakeId(0x403)}}", "_tpl": "{{laserId}}", "parentId": "{{FakeId(0x402)}}", "slotId": "mod_tactical" }
+                  ]
+                }
+              ]
+            }
+            """),
+            ["trader.json"] = ParseJson($$"""
+            {
+              "updateTime": [
+                { "_name": "storyteller", "traderId": "{{TestSptDataBuilder.TraderStorytellerId}}", "seconds": { "min": 3600, "max": 3600 } },
+                { "_name": "prapor", "traderId": "{{traderId}}", "seconds": { "min": 1800, "max": 3600 } }
+              ]
+            }
+            """),
+            ["quest.json"] = ParseJson($$"""
+            {
+              "repeatableQuests": [
+                {
+                  "id": "{{dailyId}}",
+                  "name": "Daily",
+                  "traderWhitelist": [
+                    {
+                      "traderId": "{{traderId}}",
+                      "rewardBaseWhitelist": ["{{keyId}}", "{{keyId}}", "{{ammoId}}"]
+                    }
+                  ]
+                }
+              ]
+            }
+            """),
+        };
+
+        // Reorder directRewards & multiset elements (keeping exact counts 2x keyId, 2x weaponId),
+        // deduplicate set blacklists/whitelists, reorder updateTime, and regenerate preset ephemeral _id/_parent!
+        var shuffledIdenticalConfigs = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["hideout.json"] = ParseJson($$"""
+            {
+              "cultistCircle": {
+                "rewardItemBlacklist": ["{{keyId}}", "{{ammoId}}"],
+                "directRewards": [
+                  {
+                    "requiredItems": ["{{ammoId}}"],
+                    "reward": ["{{scopeId}}"],
+                    "craftTimeSeconds": 1800,
+                    "repeatable": true
+                  },
+                  {
+                    "requiredItems": ["{{keyId}}", "{{keyId}}", "{{ammoId}}"],
+                    "reward": ["{{weaponId}}", "{{weaponId}}"],
+                    "craftTimeSeconds": 3600.0,
+                    "repeatable": false
+                  }
+                ]
+              }
+            }
+            """),
+            ["item.json"] = ParseJson($$"""
+            {
+              "blacklist": ["{{keyId}}", "{{weaponId}}"],
+              "customItemGlobalPresets": [
+                {
+                  "_id": "{{presetId}}",
+                  "_type": "Preset",
+                  "_changeWeaponName": false,
+                  "_name": "Rifle Preset",
+                  "_encyclopedia": "{{weaponId}}",
+                  "_parent": "{{FakeId(0x501)}}",
+                  "_items": [
+                    { "_id": "{{FakeId(0x503)}}", "_tpl": "{{laserId}}", "parentId": "{{FakeId(0x502)}}", "slotId": "mod_tactical" },
+                    { "_id": "{{FakeId(0x501)}}", "_tpl": "{{weaponId}}" },
+                    { "_id": "{{FakeId(0x502)}}", "_tpl": "{{scopeId}}", "parentId": "{{FakeId(0x501)}}", "slotId": "mod_scope" }
+                  ]
+                }
+              ]
+            }
+            """),
+            ["trader.json"] = ParseJson($$"""
+            {
+              "updateTime": [
+                { "_name": "prapor", "traderId": "{{traderId}}", "seconds": { "min": 1800, "max": 3600 } },
+                { "_name": "storyteller", "traderId": "{{TestSptDataBuilder.TraderStorytellerId}}", "seconds": { "min": 3600, "max": 3600 } }
+              ]
+            }
+            """),
+            ["quest.json"] = ParseJson($$"""
+            {
+              "repeatableQuests": [
+                {
+                  "id": "{{dailyId}}",
+                  "name": "Daily",
+                  "traderWhitelist": [
+                    {
+                      "traderId": "{{traderId}}",
+                      "rewardBaseWhitelist": ["{{ammoId}}", "{{keyId}}"]
+                    }
+                  ]
+                }
+              ]
+            }
+            """),
+        };
+
+        var snapBefore = EmptySnapshot(configs: beforeConfigs);
+        var snapShuffled = EmptySnapshot(configs: shuffledIdenticalConfigs);
+        var noChanges = ConfigsDiffEngine.Diff(snapBefore, snapShuffled, TemplateSubtreeFilter.Unfiltered);
+        Assert.False(noChanges.HasChanges);
+
+        // Now change ONLY multiset multiplicity in cultistCircle.directRewards (2x keyId -> 3x keyId, 2x weaponId -> 1x weaponId)
+        var multisetMutatedConfigs = new Dictionary<string, JsonElement>(shuffledIdenticalConfigs, StringComparer.Ordinal)
+        {
+            ["hideout.json"] = ParseJson($$"""
+            {
+              "cultistCircle": {
+                "rewardItemBlacklist": ["{{keyId}}", "{{ammoId}}"],
+                "directRewards": [
+                  {
+                    "requiredItems": ["{{ammoId}}"],
+                    "reward": ["{{scopeId}}"],
+                    "craftTimeSeconds": 1800,
+                    "repeatable": true
+                  },
+                  {
+                    "requiredItems": ["{{keyId}}", "{{keyId}}", "{{keyId}}", "{{ammoId}}"],
+                    "reward": ["{{weaponId}}"],
+                    "craftTimeSeconds": 3600,
+                    "repeatable": false
+                  }
+                ]
+              }
+            }
+            """),
+        };
+
+        var snapMutated = EmptySnapshot(configs: multisetMutatedConfigs);
+        var multisetDiff = ConfigsDiffEngine.Diff(snapBefore, snapMutated, TemplateSubtreeFilter.Unfiltered);
+        Assert.True(multisetDiff.HasChanges);
+        var hideoutDiff = Assert.Single(multisetDiff.ModifiedFiles);
+        Assert.Equal("hideout.json", hideoutDiff.FileName);
+        Assert.Equal(2, hideoutDiff.Changes.Count);
+        var reqChange = Assert.Single(hideoutDiff.Changes, c => c.Path.EndsWith(".requiredItems", StringComparison.Ordinal));
+        Assert.Equal(JsonChangeKind.MultisetChanged, reqChange.Kind);
+        var reqDelta = Assert.Single(reqChange.MultisetDeltas!);
+        Assert.Equal(keyId.Value, reqDelta.Element);
+        Assert.Equal(2, reqDelta.BeforeCount);
+        Assert.Equal(3, reqDelta.AfterCount);
+
+        var rewChange = Assert.Single(hideoutDiff.Changes, c => c.Path.EndsWith(".reward", StringComparison.Ordinal));
+        Assert.Equal(JsonChangeKind.MultisetChanged, rewChange.Kind);
+        var rewDelta = Assert.Single(rewChange.MultisetDeltas!);
+        Assert.Equal(weaponId.Value, rewDelta.Element);
+        Assert.Equal(2, rewDelta.BeforeCount);
+        Assert.Equal(1, rewDelta.AfterCount);
+    }
+
+    [Fact]
+    public void ConfigsDiffEngine_Slices_ObjectKeys_LootMaxSpawnLimits_ArrayElements_And_Gifts_Under_ParentFilter()
+    {
+        var rootId = TestSptDataBuilder.RootNodeId;
+        var keyNodeId = TestSptDataBuilder.KeyNodeId;
+        var mechKeyNodeId = TestSptDataBuilder.MechKeyNodeId;
+        var dormKeyId = TestSptDataBuilder.Dorm206KeyId;
+        var ammoId = TestSptDataBuilder.AmmoItemId;
+        var weaponId = TestSptDataBuilder.WeaponItemId;
+
+        var items = new Dictionary<MongoId, ItemTemplate>
+        {
+            [rootId] = MakeItem(rootId, "Item", null, "Node"),
+            [keyNodeId] = MakeItem(keyNodeId, "Key", rootId, "Node"),
+            [mechKeyNodeId] = MakeItem(mechKeyNodeId, "KeyMechanical", keyNodeId, "Node"),
+            [dormKeyId] = MakeItem(dormKeyId, "key_dorm_206", mechKeyNodeId, "Item"),
+            [ammoId] = MakeItem(ammoId, "patron_545", rootId, "Item"),
+            [weaponId] = MakeItem(weaponId, "weapon_rifle", rootId, "Item"),
+        };
+
+        var beforeConfigs = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["location.json"] = ParseJson($$"""
+            {
+              "looseLootMultiplier": { "shoreline": 1.0 },
+              "lootMaxSpawnLimits": {
+                "shoreline": {
+                  "{{dormKeyId}}": 1,
+                  "{{ammoId}}": 5
+                },
+                "woods": {
+                  "{{weaponId}}": 2
+                }
+              }
+            }
+            """),
+            ["gifts.json"] = ParseJson($$"""
+            {
+              "gifts": {
+                "PromoKeyGift": {
+                  "sender": "System",
+                  "items": [
+                    { "_id": "{{FakeId(0x601)}}", "_tpl": "{{dormKeyId}}", "upd": { "StackObjectsCount": 1 } },
+                    { "_id": "{{FakeId(0x602)}}", "_tpl": "{{weaponId}}", "upd": { "StackObjectsCount": 1 } }
+                  ]
+                }
+              }
+            }
+            """),
+            ["bot.json"] = ParseJson($$"""
+            {
+              "itemSpawnLimits": {
+                "pmc": {
+                  "{{dormKeyId}}": 1,
+                  "{{ammoId}}": 4
+                }
+              },
+              "rewardByRole": {
+                "prapor": "{{dormKeyId}}",
+                "skier": "{{ammoId}}"
+              }
+            }
+            """),
+            ["weather.json"] = ParseJson("""{ "acceleration": 7 }"""),
+        };
+
+        // First mutate ONLY non-Key entries (looseLootMultiplier, ammoId & weaponId spawn limits, weaponId in gift, weather.json)
+        var nonKeyMutatedConfigs = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["location.json"] = ParseJson($$"""
+            {
+              "looseLootMultiplier": { "shoreline": 2.5 },
+              "lootMaxSpawnLimits": {
+                "shoreline": {
+                  "{{dormKeyId}}": 1,
+                  "{{ammoId}}": 99
+                },
+                "woods": {
+                  "{{weaponId}}": 50
+                }
+              }
+            }
+            """),
+            ["gifts.json"] = ParseJson($$"""
+            {
+              "gifts": {
+                "PromoKeyGift": {
+                  "sender": "Prapor",
+                  "items": [
+                    { "_id": "{{FakeId(0x701)}}", "_tpl": "{{dormKeyId}}", "upd": { "StackObjectsCount": 1 } },
+                    { "_id": "{{FakeId(0x702)}}", "_tpl": "{{weaponId}}", "upd": { "StackObjectsCount": 5 } }
+                  ]
+                }
+              }
+            }
+            """),
+            ["bot.json"] = ParseJson($$"""
+            {
+              "itemSpawnLimits": {
+                "pmc": {
+                  "{{dormKeyId}}": 1,
+                  "{{ammoId}}": 10
+                }
+              },
+              "rewardByRole": {
+                "prapor": "{{dormKeyId}}",
+                "skier": "{{weaponId}}"
+              }
+            }
+            """),
+            ["weather.json"] = ParseJson("""{ "acceleration": 14 }"""),
+        };
+
+        var snapBefore = EmptySnapshot(items: items, configs: beforeConfigs);
+        var snapNonKeyAfter = EmptySnapshot(items: items, configs: nonKeyMutatedConfigs);
+        var keyFilter = TemplateSubtreeFilter.Create(TemplateHierarchy.FromSnapshots(snapBefore, snapNonKeyAfter), ["Key"]);
+
+        var slicedClean = ConfigsDiffEngine.Diff(snapBefore, snapNonKeyAfter, keyFilter);
+        Assert.False(slicedClean.HasChanges);
+
+        // Now mutate Dorm206KeyId in lootMaxSpawnLimits (1 -> 3) AND in gifts.json (StackObjectsCount 1 -> 2)
+        var keyMutatedConfigs = new Dictionary<string, JsonElement>(nonKeyMutatedConfigs, StringComparer.Ordinal)
+        {
+            ["location.json"] = ParseJson($$"""
+            {
+              "looseLootMultiplier": { "shoreline": 2.5 },
+              "lootMaxSpawnLimits": {
+                "shoreline": {
+                  "{{dormKeyId}}": 3,
+                  "{{ammoId}}": 99
+                }
+              }
+            }
+            """),
+            ["gifts.json"] = ParseJson($$"""
+            {
+              "gifts": {
+                "PromoKeyGift": {
+                  "sender": "Prapor",
+                  "items": [
+                    { "_id": "{{FakeId(0x801)}}", "_tpl": "{{dormKeyId}}", "upd": { "StackObjectsCount": 2 } },
+                    { "_id": "{{FakeId(0x802)}}", "_tpl": "{{weaponId}}", "upd": { "StackObjectsCount": 5 } }
+                  ]
+                }
+              }
+            }
+            """),
+        };
+
+        var snapKeyAfter = EmptySnapshot(items: items, configs: keyMutatedConfigs);
+        var slicedMutated = ConfigsDiffEngine.Diff(snapBefore, snapKeyAfter, keyFilter);
+        Assert.True(slicedMutated.HasChanges);
+        Assert.Equal(2, slicedMutated.ModifiedFiles.Count);
+
+        var locCfg = Assert.Single(slicedMutated.ModifiedFiles, f => f.FileName == "location.json");
+        var keyLimitChange = Assert.Single(locCfg.Changes);
+        Assert.Equal($"lootMaxSpawnLimits.shoreline.{dormKeyId}", keyLimitChange.Path);
+        Assert.Equal(JsonChangeKind.Modified, keyLimitChange.Kind);
+
+        var giftCfg = Assert.Single(slicedMutated.ModifiedFiles, f => f.FileName == "gifts.json");
+        Assert.NotEmpty(giftCfg.Changes);
+    }
+}
