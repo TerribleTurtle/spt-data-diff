@@ -1,6 +1,7 @@
 # .NET build, restore & test outputs
 bin/
 obj/
+artifacts/
 packages/
 .nuget/
 TestResults/
@@ -23,7 +24,9 @@ coverage*.xml
 .DS_Store
 Thumbs.db
 
-# Strict bring-your-own data: never commit BSG/SPT dumps or snapshots
+# Strict bring-your-own data & local env: never commit BSG/SPT dumps, snapshots, or local paths
 *.json.gz
 SPT_Data/
 SPT_Runtime/
+.env
+.env.*

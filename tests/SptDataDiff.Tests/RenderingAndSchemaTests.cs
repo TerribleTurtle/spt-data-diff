@@ -1,0 +1,681 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using SptDataDiff.Core;
+using SptDataDiff.Core.Diffing;
+using SptDataDiff.Core.Impact;
+using SptDataDiff.Core.Loading;
+using SptDataDiff.Core.Models;
+using SptDataDiff.Core.Rendering;
+using SptDataDiff.Tests.Fixtures;
+
+namespace SptDataDiff.Tests;
+
+public sealed class RenderingAndSchemaTests
+{
+    private static MongoId FakeId(int suffix) =>
+        MongoId.Parse($"10000000000000000000{suffix:x4}");
+
+    private static string GetRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "SptDataDiff.slnx")))
+        {
+            dir = dir.Parent;
+        }
+
+        return dir?.FullName
+            ?? throw new DirectoryNotFoundException("Could not locate repository root containing SptDataDiff.slnx.");
+    }
+
+    [Fact]
+    public void MarkdownDiffRenderer_Renders_Clean_Zero_Diff_Deterministically()
+    {
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+        var snap = SptDataLoader.LoadFromDirectory(dir);
+
+        var report = SptDiffEngine.Diff(snap, snap);
+        var markdown = MarkdownDiffRenderer.Render(report);
+
+        Assert.DoesNotContain("\r\n", markdown, StringComparison.Ordinal);
+        Assert.Contains("# SPT Data Diff Report", markdown, StringComparison.Ordinal);
+        Assert.Contains("No changes detected", markdown, StringComparison.Ordinal);
+        Assert.Contains("| Items | No changes |", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("## Items\n", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MarkdownDiffRenderer_Renders_All_Six_Sections_Impact_Alerts_And_Escapes_Table_Pipes()
+    {
+        var richReport = BuildComprehensiveDiffReport();
+
+        var markdown = MarkdownDiffRenderer.Render(richReport);
+
+        Assert.DoesNotContain("\r\n", markdown, StringComparison.Ordinal);
+        Assert.Contains("# SPT Data Diff Report", markdown, StringComparison.Ordinal);
+        Assert.Contains("Parent filter(s):", markdown, StringComparison.Ordinal);
+        Assert.Contains("Unresolved parent filter(s):", markdown, StringComparison.Ordinal);
+        Assert.Contains("MissingParentNode", markdown, StringComparison.Ordinal);
+
+        // Impact section
+        Assert.Contains("## Mod Impact", markdown, StringComparison.Ordinal);
+        Assert.Contains("BrokenId", markdown, StringComparison.Ordinal);
+        Assert.Contains("Removed", markdown, StringComparison.Ordinal);
+        Assert.Contains("Modified", markdown, StringComparison.Ordinal);
+        Assert.Contains("NewWatchedDescendant", markdown, StringComparison.Ordinal);
+        Assert.Contains("Pipe \\| Key", markdown, StringComparison.Ordinal);
+
+        // All 6 domain sections rendered with English names
+        Assert.Contains("## Items", markdown, StringComparison.Ordinal);
+        Assert.Contains("Dorm room 206 key", markdown, StringComparison.Ordinal);
+        Assert.Contains("SetChanged", markdown, StringComparison.Ordinal);
+        Assert.Contains("MultisetChanged", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Economy", markdown, StringComparison.Ordinal);
+        Assert.Contains("Keys Handbook", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Configs", markdown, StringComparison.Ordinal);
+        Assert.Contains("item.json", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Locations", markdown, StringComparison.Ordinal);
+        Assert.Contains("Shoreline", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Quests", markdown, StringComparison.Ordinal);
+        Assert.Contains("Debut", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Traders", markdown, StringComparison.Ordinal);
+        Assert.Contains("Prapor", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void JsonDiffRenderer_Emits_SchemaVersion_One_CamelCase_And_Rejects_Invalid_SchemaVersion()
+    {
+        var richReport = BuildComprehensiveDiffReport();
+
+        var indentedJson = JsonDiffRenderer.Render(richReport, indented: true);
+        var compactJson = JsonDiffRenderer.Render(richReport, indented: false);
+
+        Assert.Contains("\n", indentedJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n", compactJson, StringComparison.Ordinal);
+
+        using var doc = JsonDocument.Parse(indentedJson);
+        var root = doc.RootElement;
+        Assert.Equal(SchemaConstants.CurrentSchemaVersion, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("Key", root.GetProperty("parentFilters")[0].GetString());
+        Assert.Equal("MissingParentNode", root.GetProperty("unresolvedParentFilters")[0].GetString());
+        Assert.True(root.TryGetProperty("items", out _));
+        Assert.True(root.TryGetProperty("economy", out _));
+        Assert.True(root.TryGetProperty("configs", out _));
+        Assert.True(root.TryGetProperty("locations", out _));
+        Assert.True(root.TryGetProperty("quests", out _));
+        Assert.True(root.TryGetProperty("traders", out _));
+        Assert.True(root.TryGetProperty("impact", out _));
+
+        // Computed helper booleans must not leak into JSON
+        Assert.False(root.TryGetProperty("hasChanges", out _));
+        Assert.False(root.TryGetProperty("hasSectionChanges", out _));
+        Assert.False(root.TryGetProperty("hasChangesOrAlerts", out _));
+
+        // Invalid schemaVersion must throw InvalidDataException
+        var badReport = richReport with { SchemaVersion = 99 };
+        Assert.Throws<InvalidDataException>(() => JsonDiffRenderer.Render(badReport));
+    }
+
+    [Fact]
+    public void Draft202012_Schemas_Validate_Rendered_Reports_WatchProfiles_And_Reject_Malformed_Inputs_Via_TestJson()
+    {
+        var repoRoot = GetRepoRoot();
+        var diffSchemaPath = Path.Combine(repoRoot, "schemas", "diff-report.v1.schema.json");
+        var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v1.schema.json");
+
+        Assert.True(File.Exists(diffSchemaPath), $"Missing schema file: {diffSchemaPath}");
+        Assert.True(File.Exists(watchSchemaPath), $"Missing schema file: {watchSchemaPath}");
+
+        using (var diffSchemaDoc = JsonDocument.Parse(File.ReadAllText(diffSchemaPath, Encoding.UTF8)))
+        {
+            Assert.Equal(
+                "https://json-schema.org/draft/2020-12/schema",
+                diffSchemaDoc.RootElement.GetProperty("$schema").GetString());
+        }
+
+        using (var watchSchemaDoc = JsonDocument.Parse(File.ReadAllText(watchSchemaPath, Encoding.UTF8)))
+        {
+            Assert.Equal(
+                "https://json-schema.org/draft/2020-12/schema",
+                watchSchemaDoc.RootElement.GetProperty("$schema").GetString());
+        }
+
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+        var snap = SptDataLoader.LoadFromDirectory(dir);
+
+        var cleanJson = JsonDiffRenderer.Render(SptDiffEngine.Diff(snap, snap));
+        var singleSectionJson = JsonDiffRenderer.Render(SptDiffEngine.Diff(
+            snap,
+            snap,
+            new DiffOptions { Sections = new HashSet<DiffSectionKind> { DiffSectionKind.Items } }));
+        var richJson = JsonDiffRenderer.Render(BuildComprehensiveDiffReport());
+
+        var jsoncWatchProfile = """
+            {
+              // Comment-stripped watch profile for KeysInLoot
+              "$schema": "./schemas/watch-profile.v1.schema.json",
+              "schemaVersion": 1,
+              "scanDirs": ["./src"],
+              "excludeDirs": ["tests", "*Tests*"],
+              "watchedParents": ["Key"],
+              "watchedIds": ["100000000000000000000004"],
+              "watchedProps": ["MaximumNumberOfUsage", "Weight"],
+              "watchedConfigs": ["item.json:blacklist", "location.json"]
+            }
+            """;
+        var parsedWatch = WatchProfileLoader.Parse(jsoncWatchProfile);
+        Assert.Equal(1, parsedWatch.SchemaVersion);
+
+        // Normalize JSONC (comments + trailing commas) into strict JSON for Test-Json
+        string commentStrippedWatchJson;
+        using (var watchDoc = JsonDocument.Parse(jsoncWatchProfile, new JsonDocumentOptions
+        {
+            CommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+        }))
+        {
+            commentStrippedWatchJson = JsonSerializer.Serialize(watchDoc.RootElement);
+        }
+
+        var nullExcludeWatchJson = """{"schemaVersion":1,"excludeDirs":null}""";
+
+        var invalidDiffWrongVersion = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[]}""";
+        var invalidDiffExtraProp = """{"schemaVersion":1,"parentFilters":[],"unresolvedParentFilters":[],"unexpected":true}""";
+        var invalidWatchBadId = """{"schemaVersion":1,"watchedIds":["not-a-24-hex-mongoid"]}""";
+        var invalidWatchExtraProp = """{"schemaVersion":1,"watchedTypo":["Key"]}""";
+
+        var pwshExe = ResolvePwshExecutable();
+        Assert.NotNull(pwshExe);
+
+        Assert.True(RunPwshTestJson(pwshExe!, cleanJson, diffSchemaPath), "Clean diff report failed schema validation.");
+        Assert.True(RunPwshTestJson(pwshExe!, singleSectionJson, diffSchemaPath), "Single-section diff report failed schema validation.");
+        Assert.True(RunPwshTestJson(pwshExe!, richJson, diffSchemaPath), "Rich 6-section + impact diff report failed schema validation.");
+
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffWrongVersion, diffSchemaPath), "Schema should reject schemaVersion != 1.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffExtraProp, diffSchemaPath), "Schema should reject unknown properties.");
+
+        Assert.True(RunPwshTestJson(pwshExe!, commentStrippedWatchJson, watchSchemaPath), "Comment-stripped watch profile failed schema validation.");
+        Assert.True(RunPwshTestJson(pwshExe!, nullExcludeWatchJson, watchSchemaPath), "Watch profile with null excludeDirs failed schema validation.");
+
+        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchBadId, watchSchemaPath), "Watch schema should reject non-24-hex watchedIds.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchExtraProp, watchSchemaPath), "Watch schema should reject unknown properties.");
+    }
+
+    private static string? ResolvePwshExecutable()
+    {
+        var candidates = OperatingSystem.IsWindows()
+            ? new[] { "pwsh.exe", "pwsh" }
+            : new[] { "pwsh" };
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var exe in candidates)
+            {
+                var full = Path.Combine(dir, exe);
+                if (File.Exists(full))
+                {
+                    return full;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool RunPwshTestJson(string pwshExe, string jsonPayload, string schemaPath)
+    {
+        var tempJsonPath = Path.Combine(Path.GetTempPath(), $"spt_schema_check_{Guid.NewGuid():N}.json");
+        File.WriteAllText(tempJsonPath, jsonPayload, new UTF8Encoding(false));
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = pwshExe,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add(
+                $"Test-Json -Path '{tempJsonPath.Replace("'", "''", StringComparison.Ordinal)}' -SchemaFile '{schemaPath.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction SilentlyContinue");
+
+            using var proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to start pwsh process.");
+            var stdout = proc.StandardOutput.ReadToEnd().Trim();
+            var stderr = proc.StandardError.ReadToEnd().Trim();
+            proc.WaitForExit(15_000);
+            _ = stderr;
+            return proc.ExitCode == 0 && string.Equals(stdout, "True", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (File.Exists(tempJsonPath))
+            {
+                File.Delete(tempJsonPath);
+            }
+        }
+    }
+
+    private static DiffReport BuildComprehensiveDiffReport()
+    {
+        using var emptyDoc = JsonDocument.Parse("{}");
+        using var numBeforeDoc = JsonDocument.Parse("10");
+        using var numAfterDoc = JsonDocument.Parse("25");
+        using var nullDoc = JsonDocument.Parse("null");
+
+        var emptyObj = emptyDoc.RootElement.Clone();
+        var beforeNum = numBeforeDoc.RootElement.Clone();
+        var afterNum = numAfterDoc.RootElement.Clone();
+        var nullEl = nullDoc.RootElement.Clone();
+
+        var items = new ItemsDiffSection(
+            Added:
+            [
+                new ItemSummaryEntry(
+                    FakeId(0x0101),
+                    "key_added",
+                    "Added Key",
+                    "AddKey",
+                    "Item",
+                    TestSptDataBuilder.MechKeyNodeId,
+                    "Mechanical keys"),
+            ],
+            Removed:
+            [
+                new ItemSummaryEntry(
+                    FakeId(0x0102),
+                    "key_removed",
+                    "Removed Key",
+                    "RemKey",
+                    "Item",
+                    null,
+                    null),
+            ],
+            Modified:
+            [
+                new ItemModification(
+                    TestSptDataBuilder.Dorm206KeyId,
+                    "key_dorm_206",
+                    "Dorm room 206 key",
+                    "Dorm 206",
+                    "Item",
+                    SpineChanges:
+                    [
+                        new ScalarFieldChange("MaxUses", "40", "25"),
+                    ],
+                    PropsChanges:
+                    [
+                        new JsonValueChange("Weight", JsonChangeKind.Modified, BeforeValue: beforeNum, AfterValue: afterNum),
+                        new JsonValueChange("ExtraTag", JsonChangeKind.Added, AfterValue: nullEl),
+                        new JsonValueChange(
+                            "Grids[1].filters[0].Filter",
+                            JsonChangeKind.SetChanged,
+                            SetAdded: [FakeId(0x0201)],
+                            SetRemoved: [FakeId(0x0202)]),
+                        new JsonValueChange(
+                            "Slots",
+                            JsonChangeKind.MultisetChanged,
+                            MultisetDeltas: [new MultisetCountDelta("slot_a", 1, 2)]),
+                    ]),
+            ]);
+
+        var economy = new EconomyDiffSection(
+            AddedCategories: [new HandbookCategoryEntry(FakeId(0x0301), "New Cat", TestSptDataBuilder.HbRootCatId, "Gear")],
+            RemovedCategories: [new HandbookCategoryEntry(FakeId(0x0302), "Old Cat", null, null)],
+            ModifiedCategories:
+            [
+                new HandbookCategoryModification(
+                    TestSptDataBuilder.HbKeysCatId,
+                    "Keys Handbook",
+                    TestSptDataBuilder.HbRootCatId,
+                    "Gear",
+                    FakeId(0x0301),
+                    "New Cat"),
+            ],
+            AddedHandbookItems: [new HandbookItemEntry(FakeId(0x0101), "Added Key", TestSptDataBuilder.HbKeysCatId, "Keys Handbook", 15000)],
+            RemovedHandbookItems: [new HandbookItemEntry(FakeId(0x0102), "Removed Key", TestSptDataBuilder.HbKeysCatId, "Keys Handbook", 8000)],
+            ModifiedHandbookItems:
+            [
+                new HandbookItemModification(
+                    TestSptDataBuilder.Dorm206KeyId,
+                    "Dorm room 206 key",
+                    CategoryMove: new HandbookCategoryModification(
+                        TestSptDataBuilder.Dorm206KeyId,
+                        "Dorm room 206 key",
+                        TestSptDataBuilder.HbRootCatId,
+                        "Gear",
+                        TestSptDataBuilder.HbKeysCatId,
+                        "Keys Handbook"),
+                    PriceChange: new PriceDelta(10000, 12500, 2500, 25.0)),
+            ],
+            AddedFleaPrices: [new FleaPriceEntry(FakeId(0x0101), "Added Key", 22000)],
+            RemovedFleaPrices: [new FleaPriceEntry(FakeId(0x0102), "Removed Key", 9000)],
+            ModifiedFleaPrices:
+            [
+                new FleaPriceModification(
+                    TestSptDataBuilder.Dorm206KeyId,
+                    "Dorm room 206 key",
+                    new PriceDelta(0, 18000, 18000, null)),
+            ]);
+
+        var configs = new ConfigsDiffSection(
+            AddedFiles: ["newconfig.json"],
+            RemovedFiles: ["legacy.json"],
+            ModifiedFiles:
+            [
+                new ConfigFileDiff(
+                    "item.json",
+                    [
+                        new JsonValueChange("blacklist", JsonChangeKind.SetChanged, SetAdded: [FakeId(0x0401)], SetRemoved: []),
+                    ]),
+            ]);
+
+        var locations = new LocationsDiffSection(
+            AddedMaps: [new LocationSummaryEntry("newmap", "New Map", true)],
+            RemovedMaps: [new LocationSummaryEntry("oldmap", "Old Map", false)],
+            ModifiedMaps:
+            [
+                new LocationModification(
+                    "shoreline",
+                    "Shoreline",
+                    Base: new LocationBaseDiff(
+                        ScalarChanges: [new ScalarFieldChange("GlobalLootChanceModifier", "0.2", "0.25")],
+                        AccessKeys: new MongoIdSetDiff([TestSptDataBuilder.Dorm206KeyId], []),
+                        AccessKeysPvE: new MongoIdSetDiff([], [])),
+                    StaticLoot: new StaticLootDiff(
+                        AddedContainers:
+                        [
+                            new StaticContainerPoolEntry(
+                                FakeId(0x0501),
+                                "Added Safe",
+                                2.0,
+                                100.0,
+                                [new StaticPoolItemEntry(TestSptDataBuilder.Dorm206KeyId, "Dorm room 206 key", 50.0, 0.5, 1.0)]),
+                        ],
+                        RemovedContainers: [],
+                        ModifiedContainers:
+                        [
+                            new StaticContainerPoolModification(
+                                TestSptDataBuilder.JacketContainerId,
+                                "Jacket",
+                                1.5,
+                                2.0,
+                                100.0,
+                                120.0,
+                                DistributionChanged: true,
+                                AddedItems: [new StaticPoolItemEntry(FakeId(0x0101), "Added Key", 20.0, 0.166666666667, 0.333333333333)],
+                                RemovedItems: [],
+                                ModifiedItems:
+                                [
+                                    new StaticPoolItemModification(
+                                        TestSptDataBuilder.Dorm206KeyId,
+                                        "Dorm room 206 key",
+                                        new StaticPoolItem(40.0, 0.4),
+                                        new StaticPoolItem(60.0, 0.5),
+                                        0.6,
+                                        1.0),
+                                ]),
+                        ]),
+                    StaticAmmo: new StaticAmmoDiff(
+                        AddedCalibers: [new StaticAmmoCaliberEntry("Caliber9x19PARA", [new StaticPoolItemEntry(TestSptDataBuilder.AmmoItemId, "5.45x39mm BP gs", 100, 1.0, null)])],
+                        RemovedCalibers: [],
+                        ModifiedCalibers:
+                        [
+                            new StaticAmmoCaliberModification(
+                                "Caliber545x39",
+                                AddedItems: [],
+                                RemovedItems: [],
+                                ModifiedItems:
+                                [
+                                    new StaticPoolItemModification(
+                                        TestSptDataBuilder.AmmoItemId,
+                                        "5.45x39mm BP gs",
+                                        new StaticPoolItem(50, 0.5),
+                                        new StaticPoolItem(80, 0.8),
+                                        null,
+                                        null),
+                                ]),
+                        ]),
+                    LooseLoot: new LooseLootDiff(
+                        AddedSpawnpoints:
+                        [
+                            new LooseSpawnEntry(
+                                FakeId(0x0101),
+                                "Added Key",
+                                new LooseSpawnSummary(2, 1, 100, 1.25, 1.25, 1.0, [])),
+                        ],
+                        RemovedSpawnpoints: [],
+                        ModifiedSpawnpoints:
+                        [
+                            new LooseSpawnModification(
+                                TestSptDataBuilder.Dorm206KeyId,
+                                "Dorm room 206 key",
+                                new LooseSpawnSummary(
+                                    3,
+                                    1,
+                                    150,
+                                    1.4,
+                                    1.4,
+                                    1.0,
+                                    [
+                                        new LooseChildTreeVariant(
+                                            [new CanonicalLootItemNode("mod_scope", TestSptDataBuilder.ScopeItemId, 1, null, true, [])],
+                                            1),
+                                    ]),
+                                new LooseSpawnSummary(4, 1, 200, 1.8, 1.8, 1.0, [])),
+                        ],
+                        AddedForced: [new ForcedSpawnEntry(TestSptDataBuilder.Dorm206KeyId, "Dorm room 206 key", new ForcedSpawnSummary(1, 1, 1.0, 1.0))],
+                        RemovedForced: [],
+                        ModifiedForced:
+                        [
+                            new ForcedSpawnModification(
+                                FakeId(0x0101),
+                                "Added Key",
+                                new ForcedSpawnSummary(1, 0, 0.5, 0.5),
+                                new ForcedSpawnSummary(2, 1, 1.5, 1.5)),
+                        ]),
+                    StaticContainers: new StaticContainersDiff(
+                        WeaponDeltas:
+                        [
+                            new StaticWeaponCountDelta(
+                                new StaticWeaponEntry(
+                                    TestSptDataBuilder.WeaponItemId,
+                                    "fullauto",
+                                    [new CanonicalLootItemNode("patron_in_weapon", TestSptDataBuilder.AmmoItemId, 1, null, null, [])]),
+                                "Custom Rifle",
+                                1,
+                                2),
+                        ],
+                        AddedContainers: [new StaticContainerCountEntry(FakeId(0x0501), "Added Safe", new StaticContainerTplSummary(3, 3, 3.0))],
+                        RemovedContainers: [],
+                        ModifiedContainers:
+                        [
+                            new StaticContainerCountModification(
+                                TestSptDataBuilder.JacketContainerId,
+                                "Jacket",
+                                new StaticContainerTplSummary(10, 5, 7.5),
+                                new StaticContainerTplSummary(12, 6, 9.0)),
+                        ],
+                        ForcedDeltas:
+                        [
+                            new StaticForcedCountDelta(
+                                new StaticForcedEntry("forced_container_1", TestSptDataBuilder.JacketContainerId, TestSptDataBuilder.Dorm206KeyId),
+                                "Dorm room 206 key",
+                                "Jacket",
+                                0,
+                                1),
+                        ])),
+            ]);
+
+        var sampleCondBefore = new QuestCondition("cond_1", "HandoverItem", [TestSptDataBuilder.Dorm206KeyId.Value], 1, ">=", true, [], [], emptyObj);
+        var sampleCondAfter = new QuestCondition("cond_1", "HandoverItem", [TestSptDataBuilder.Dorm206KeyId.Value], 2, ">=", false, [], [], emptyObj);
+        var sampleRewardBefore = new QuestReward(
+            "Item",
+            null,
+            TestSptDataBuilder.TraderPraporId.Value,
+            1,
+            true,
+            false,
+            1,
+            null,
+            false,
+            false,
+            ["regular"],
+            ["standard"],
+            emptyObj,
+            [new QuestRewardItemNode(TestSptDataBuilder.Dorm206KeyId, null, new QuestRewardItemUpd(1, true, null, null, null, null), [])]);
+        var sampleRewardAfter = sampleRewardBefore with { Value = 2 };
+
+        var quests = new QuestsDiffSection(
+            Added: [new QuestSummaryEntry(FakeId(0x0601), "New Quest", TestSptDataBuilder.TraderPraporId, "Prapor", "Shoreline", "Completion")],
+            Removed: [new QuestSummaryEntry(FakeId(0x0602), "Old Quest", TestSptDataBuilder.TraderPraporId, "Prapor", "any", "Elimination")],
+            Modified:
+            [
+                new QuestModification(
+                    TestSptDataBuilder.QuestDebutId,
+                    "Debut",
+                    TestSptDataBuilder.TraderPraporId,
+                    "Prapor",
+                    ScalarChanges: [new ScalarFieldChange("Restartable", "false", "true")],
+                    AvailableForStart: new QuestConditionStageDiff([], [], []),
+                    AvailableForFinish: new QuestConditionStageDiff([sampleCondAfter], [], [new QuestConditionModification("cond_1", sampleCondBefore, sampleCondAfter)]),
+                    FailConditions: new QuestConditionStageDiff([], [sampleCondBefore], []),
+                    StartedRewards: new QuestRewardStageDiff([], [], []),
+                    SuccessRewards: new QuestRewardStageDiff(
+                        [new QuestRewardCountDelta(sampleRewardAfter, 0, 1)],
+                        [],
+                        [new QuestRewardModification(sampleRewardBefore, sampleRewardAfter)]),
+                    FailRewards: new QuestRewardStageDiff([], [new QuestRewardCountDelta(sampleRewardBefore, 1, 0)], [])),
+            ]);
+
+        var offerBefore = new TraderOffer(
+            TestSptDataBuilder.Dorm206KeyId,
+            1,
+            new TraderOfferUpd(3, 1, false, null, null, null, null),
+            [new TraderOfferChild("mod_scope", TestSptDataBuilder.ScopeItemId, 1, false, null)],
+            [[new TraderBarterRequirement(TestSptDataBuilder.RoubleItemId, 12000, null, null, null)]],
+            [new TraderQuestUnlock("success", TestSptDataBuilder.QuestDebutId)]);
+        var offerAfter = offerBefore with { LoyaltyLevel = 2 };
+
+        var suitBefore = new TraderSuit(
+            "suit_offer_1",
+            TestSptDataBuilder.SuitUsecId,
+            true,
+            false,
+            false,
+            true,
+            new TraderSuitRequirements(1, 10, 0.2, TestSptDataBuilder.TraderPraporId, 0, [TestSptDataBuilder.QuestDebutId], [], [new SuitItemRequirement(TestSptDataBuilder.RoubleItemId, 50000, true)], [emptyObj]));
+        var suitAfter = suitBefore with { IsActive = false };
+
+        var serviceBefore = new TraderService(
+            "ExUsecLoyalty",
+            new SortedDictionary<MongoId, double> { [TestSptDataBuilder.RoubleItemId] = 25000 },
+            [TestSptDataBuilder.Dorm206KeyId],
+            emptyObj);
+        var serviceAfter = serviceBefore with
+        {
+            ItemsToPay = new SortedDictionary<MongoId, double> { [TestSptDataBuilder.RoubleItemId] = 35000 },
+        };
+
+        var traders = new TradersDiffSection(
+            Added: [new TraderSummaryEntry(FakeId(0x0701), "New Trader", "RUB")],
+            Removed: [new TraderSummaryEntry(FakeId(0x0702), "Old Trader", "USD")],
+            Modified:
+            [
+                new TraderModification(
+                    TestSptDataBuilder.TraderPraporId,
+                    "Prapor",
+                    Base: new TraderBaseDiff(
+                        ScalarChanges: [new ScalarFieldChange("AvailableInRaid", "false", "true")],
+                        ItemsBuyCategory: new MongoIdSetDiff([TestSptDataBuilder.KeyNodeId], []),
+                        ItemsBuyIdList: new MongoIdSetDiff([], []),
+                        ItemsBuyProhibitedCategory: new MongoIdSetDiff([], []),
+                        ItemsBuyProhibitedIdList: new MongoIdSetDiff([], [FakeId(0x0102)]),
+                        LoyaltyChanges: [new ScalarFieldChange("LoyaltyLevels[0].BuyPriceCoef", "50", "45")],
+                        InsuranceChanges: [new ScalarFieldChange("Insurance.MinPayment", "0", "100")],
+                        InsuranceExcludedCategory: new MongoIdSetDiff([], []),
+                        RepairChanges: [new ScalarFieldChange("Repair.Quality", "0.7", "0.8")],
+                        RepairExcludedCategory: new MongoIdSetDiff([], []),
+                        RepairExcludedIdList: new MongoIdSetDiff([], [])),
+                    Offers: new TraderOffersDiff(
+                        Added: [new TraderOfferCountDelta(offerAfter, "Dorm room 206 key", 0, 1)],
+                        Removed: [],
+                        Modified: [new TraderOfferModification(TestSptDataBuilder.Dorm206KeyId, "Dorm room 206 key", offerBefore, offerAfter)]),
+                    Suits: new TraderSuitsDiff(
+                        Added: [new TraderSuitEntry(suitAfter, "USEC Woodland")],
+                        Removed: [],
+                        Modified: [new TraderSuitModification(TestSptDataBuilder.SuitUsecId, "USEC Woodland", suitBefore, suitAfter)]),
+                    Services: new TraderServicesDiff(
+                        Added: [serviceAfter],
+                        Removed: [],
+                        Modified: [new TraderServiceModification("ExUsecLoyalty", serviceBefore, serviceAfter)])),
+            ]);
+
+        var impact = new ImpactReport(
+            ScannedFileCount: 3,
+            DistinctReferencedIdCount: 4,
+            VerifiedIdCount: 2,
+            VerifiedIds:
+            [
+                new VerifiedEntityRef(
+                    TestSptDataBuilder.Dorm206KeyId,
+                    "Item",
+                    "Pipe | Key",
+                    [new SourceProvenance("src/Mod.cs", 42)]),
+            ],
+            Alerts:
+            [
+                new ImpactAlert(
+                    ImpactAlertKind.BrokenId,
+                    FakeId(0x9999).Value,
+                    null,
+                    null,
+                    [new SourceProvenance("src/Mod.cs", 15)],
+                    ["Referenced 24-hex MongoId does not exist in before or after snapshot."]),
+                new ImpactAlert(
+                    ImpactAlertKind.Removed,
+                    FakeId(0x0102).Value,
+                    "Item",
+                    "Removed Key",
+                    [new SourceProvenance("data/keys.jsonc", 8)],
+                    ["Removed in after snapshot (Item: Removed Key)."]),
+                new ImpactAlert(
+                    ImpactAlertKind.Modified,
+                    TestSptDataBuilder.Dorm206KeyId.Value,
+                    "Item",
+                    "Dorm room 206 key",
+                    [new SourceProvenance("src/Mod.cs", 42)],
+                    ["items: MaxUses; 4 _props change(s)"]),
+                new ImpactAlert(
+                    ImpactAlertKind.NewWatchedDescendant,
+                    FakeId(0x0101).Value,
+                    "Item",
+                    "Added Key",
+                    [new SourceProvenance("watchProfile", null)],
+                    ["New Item added under watched parent 'Key'."]),
+            ]);
+
+        return new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: ["Key"],
+            UnresolvedParentFilters: ["MissingParentNode"],
+            Items: items,
+            Economy: economy,
+            Configs: configs,
+            Locations: locations,
+            Quests: quests,
+            Traders: traders,
+            Impact: impact);
+    }
+}
