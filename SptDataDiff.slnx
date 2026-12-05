@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SptDataDiff.Core/SptDataDiff.Core.csproj" />
+    <Project Path="src/SptDataDiff.Cli/SptDataDiff.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SptDataDiff.Tests/SptDataDiff.Tests.csproj" />
+  </Folder>
+</Solution>

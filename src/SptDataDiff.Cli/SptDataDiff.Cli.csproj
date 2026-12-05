@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>spt-data-diff</ToolCommandName>
+    <PackageId>SptDataDiff.Cli</PackageId>
+    <Description>CLI tool for snapshotting and semantically diffing SPT server data.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SptDataDiff.Core\SptDataDiff.Core.csproj" />
+  </ItemGroup>
+
+</Project>
