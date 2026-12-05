@@ -174,10 +174,14 @@ public static class ItemsDiffEngine
             return false;
         }
 
-        for (var i = 0; i < left.Count; i++)
+        var useNamedOrder = HasUniqueNonEmptyGridNames(left) && HasUniqueNonEmptyGridNames(right);
+        var normalizedLeft = useNamedOrder ? SortGridsByName(left) : left;
+        var normalizedRight = useNamedOrder ? SortGridsByName(right) : right;
+
+        for (var i = 0; i < normalizedLeft.Count; i++)
         {
-            var a = left[i];
-            var b = right[i];
+            var a = normalizedLeft[i];
+            var b = normalizedRight[i];
             if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
                 || a.CellsH != b.CellsH
                 || a.CellsV != b.CellsV
@@ -191,6 +195,23 @@ public static class ItemsDiffEngine
         return true;
     }
 
+    private static bool HasUniqueNonEmptyGridNames(IReadOnlyList<GridSummary> grids)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var g in grids)
+        {
+            if (string.IsNullOrEmpty(g.Name) || !seen.Add(g.Name))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static GridSummary[] SortGridsByName(IReadOnlyList<GridSummary> grids) =>
+        grids.OrderBy(static g => g.Name, StringComparer.Ordinal).ToArray();
+
     private static string FormatGrids(IReadOnlyList<GridSummary> grids)
     {
         if (grids.Count == 0)
@@ -198,15 +219,16 @@ public static class ItemsDiffEngine
             return "[]";
         }
 
+        var ordered = HasUniqueNonEmptyGridNames(grids) ? SortGridsByName(grids) : grids;
         var sb = new StringBuilder();
-        for (var i = 0; i < grids.Count; i++)
+        for (var i = 0; i < ordered.Count; i++)
         {
             if (i > 0)
             {
                 sb.Append(", ");
             }
 
-            var g = grids[i];
+            var g = ordered[i];
             sb.Append(CultureInfo.InvariantCulture, $"{g.Name}:{g.CellsH}x{g.CellsV}");
             if (g.MaxCount is { } mc && mc > 0)
             {

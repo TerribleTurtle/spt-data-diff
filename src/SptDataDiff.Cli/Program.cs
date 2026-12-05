@@ -101,6 +101,10 @@ public static class Program
 
             EnsureOutputDoesNotOverlapInput(fullOutPath, cmd.BeforePath);
             EnsureOutputDoesNotOverlapInput(fullOutPath, cmd.AfterPath);
+            if (cmd.Options.WatchProfilePath is { } rawWatchPath)
+            {
+                EnsureOutputDoesNotOverlapInput(fullOutPath, rawWatchPath);
+            }
         }
 
         var watchProfile = cmd.Options.WatchProfilePath is { } wp
@@ -140,7 +144,7 @@ public static class Program
 
     private static void EnsureOutputDoesNotOverlapInput(string fullOutputPath, string rawInputPath)
     {
-        var comparison = OperatingSystem.IsWindows()
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
         var fullInput = Path.GetFullPath(rawInputPath)

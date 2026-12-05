@@ -304,37 +304,56 @@ public static class QuestsDiffEngine
             }
         }
 
-        // Pair unambiguous 1-to-1 modifications sharing the same (Type, IdentityKey)
+        // Pair strict symmetric 1-to-1 modifications sharing the same (Type, IdentityKey)
         var pairedBefore = new bool[onlyBefore.Count];
         var pairedAfter = new bool[onlyAfter.Count];
         var modified = new List<QuestRewardModification>();
 
+        var beforeByKey = new SortedDictionary<string, List<int>>(StringComparer.Ordinal);
         for (var bi = 0; bi < onlyBefore.Count; bi++)
         {
-            if (onlyBefore[bi].Count != 1)
+            var key = GetRewardPairingKey(onlyBefore[bi].Reward);
+            if (!beforeByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                beforeByKey[key] = list;
+            }
+
+            list.Add(bi);
+        }
+
+        var afterByKey = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var ai = 0; ai < onlyAfter.Count; ai++)
+        {
+            var key = GetRewardPairingKey(onlyAfter[ai].Reward);
+            if (!afterByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                afterByKey[key] = list;
+            }
+
+            list.Add(ai);
+        }
+
+        foreach (var (key, bIndices) in beforeByKey)
+        {
+            if (bIndices.Count != 1
+                || !afterByKey.TryGetValue(key, out var aIndices)
+                || aIndices.Count != 1)
             {
                 continue;
             }
 
-            var bKey = GetRewardPairingKey(onlyBefore[bi].Reward);
-            var matches = new List<int>();
-            for (var ai = 0; ai < onlyAfter.Count; ai++)
+            var bi = bIndices[0];
+            var ai = aIndices[0];
+            if (onlyBefore[bi].Count != 1 || onlyAfter[ai].Count != 1)
             {
-                if (!pairedAfter[ai]
-                    && onlyAfter[ai].Count == 1
-                    && string.Equals(bKey, GetRewardPairingKey(onlyAfter[ai].Reward), StringComparison.Ordinal))
-                {
-                    matches.Add(ai);
-                }
+                continue;
             }
 
-            if (matches.Count == 1)
-            {
-                var ai = matches[0];
-                pairedBefore[bi] = true;
-                pairedAfter[ai] = true;
-                modified.Add(new QuestRewardModification(onlyBefore[bi].Reward, onlyAfter[ai].Reward));
-            }
+            pairedBefore[bi] = true;
+            pairedAfter[ai] = true;
+            modified.Add(new QuestRewardModification(onlyBefore[bi].Reward, onlyAfter[ai].Reward));
         }
 
         for (var bi = 0; bi < onlyBefore.Count; bi++)

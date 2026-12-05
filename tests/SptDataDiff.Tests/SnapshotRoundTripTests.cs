@@ -250,6 +250,76 @@ public sealed class SnapshotRoundTripTests
         Assert.Throws<InvalidDataException>(() => SnapshotCodec.Load(ms));
     }
 
+    [Theory]
+    [InlineData("""{"schemaVersion":1}""")]
+    [InlineData("""{"schemaVersion":1,"locales":{},"items":{},"economy":{},"configs":{},"locations":{},"quests":{},"traders":{}}""")]
+    [InlineData("""{"schemaVersion":1,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{"shoreline":{"mapKey":"shoreline"}},"quests":{},"traders":{}}""")]
+    [InlineData("""{"schemaVersion":1,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{},"quests":{},"traders":{"100000000000000000000001":{"id":"100000000000000000000001"}}}""")]
+    public void SnapshotCodec_Rejects_Partial_Or_Null_Section_Snapshots_With_InvalidDataException(string jsonPayload)
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionMode.Compress, leaveOpen: true))
+        {
+            gz.Write(Encoding.UTF8.GetBytes(jsonPayload));
+        }
+
+        ms.Position = 0;
+        Assert.Throws<InvalidDataException>(() => SnapshotCodec.Load(ms));
+    }
+
+    [Theory]
+    [InlineData("\"NaN\"")]
+    [InlineData("\"Infinity\"")]
+    [InlineData("\"-Infinity\"")]
+    public void Loader_Rejects_NonFinite_Numeric_Strings_In_Prices(string badValueJson)
+    {
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+
+        var pricesPath = Path.Combine(dir, "database", "templates", "prices.json");
+        File.WriteAllText(
+            pricesPath,
+            $$"""{ "{{TestSptDataBuilder.Dorm206KeyId}}": {{badValueJson}} }""",
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        Assert.Throws<InvalidDataException>(() => SptDataLoader.LoadFromDirectory(dir));
+    }
+
+    [Fact]
+    public void Loader_Preserves_Null_For_Blank_Optional_Double_And_Skips_NonMongoId_Trader()
+    {
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+
+        var stubBasePath = Path.Combine(dir, "database", "locations", "terminal", "base.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(stubBasePath)!);
+        File.WriteAllText(
+            stubBasePath,
+            """
+            {
+              "_Id": "terminal",
+              "Id": "Terminal",
+              "Name": "Terminal",
+              "Enabled": false,
+              "GlobalLootChanceModifier": "",
+              "GlobalLootChanceModifierPvE": "   "
+            }
+            """,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        var ragfairBasePath = Path.Combine(dir, "database", "traders", "ragfair", "base.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(ragfairBasePath)!);
+        File.WriteAllText(
+            ragfairBasePath,
+            """{ "_id": "ragfair", "nickname": "Ragfair", "currency": "RUB" }""",
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        var snapshot = SptDataLoader.LoadFromDirectory(dir);
+        Assert.Null(snapshot.Locations["terminal"].Base.GlobalLootChanceModifier);
+        Assert.Null(snapshot.Locations["terminal"].Base.GlobalLootChanceModifierPvE);
+        Assert.Contains(TestSptDataBuilder.TraderPraporId, snapshot.Traders.Keys);
+    }
+
     [Fact]
     public void Loader_Fails_Loudly_On_Fractional_Or_NonNumeric_StackObjectsCount()
     {

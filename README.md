@@ -15,8 +15,9 @@
 ## CLI usage
 
 ```bash
-# Capture a .json.gz snapshot from a read-only SPT_Data directory
+# Capture a .json.gz snapshot from a read-only SPT_Data directory (positional or --out)
 spt-data-diff snapshot "./SPT_Data" "./spt_416.json.gz"
+spt-data-diff snapshot "./SPT_Data" --out "./spt_416.json.gz"
 
 # Compare an older snapshot against a live SPT_Data directory
 spt-data-diff diff "./spt_415.json.gz" "./SPT_Data"
@@ -40,13 +41,13 @@ spt-data-diff diff "./spt_415.json.gz" "./spt_416.json.gz" \
 | Option | Description |
 |---|---|
 | `-f, --format <markdown\|json>` | Output format (`markdown` default, `md` alias, or `json`) |
-| `-o, --out <file>` | Write output to a file instead of `stdout` |
+| `-o, --out <file>` | Write output to a file instead of `stdout` (refuses to overwrite inputs or write inside `SPT_Data`) |
 | `-s, --section <name>` | Restrict rendered sections (`items`, `economy`, `configs`, `locations`, `quests`, `traders`; repeatable or comma-separated) |
 | `-p, --parent <idOrNodeName>` | Slice rendered sections to a template subtree by `MongoId`, `_name`, or English name (repeatable) |
 | `--min-price-pct <num>` | Minimum relative price change percentage for `economy` diffs |
 | `--min-price-rub <num>` | Minimum absolute RUB price change for `economy` diffs |
 | `--min-loot-pct <num>` | Minimum relative loot change percentage for `locations` diffs |
-| `--scan-dir <dir>` | Scan `.cs`, `.json`, `.jsonc`, `.ts`, and `.js` files for 24-hex `MongoId` references (repeatable) |
+| `--scan-dir <dir>` | Scan `.cs`, `.json`, `.jsonc`, `.ts`, and `.js` files for 24-hex `MongoId` references, skipping directory links (repeatable) |
 | `--include-tests` | Include `tests` and `*Tests*` folders during `--scan-dir` and `--watch` scans |
 | `-w, --watch <file.jsonc>` | Load a `.json` or `.jsonc` watch profile (`schemaVersion: 1`) |
 | `--exit-code` | Exit `1` if any rendered section diff or impact alert is present |
@@ -61,7 +62,7 @@ spt-data-diff diff "./spt_415.json.gz" "./spt_416.json.gz" \
 
 ### Watch profile (`--watch`)
 
-Watch profiles accept `.json` or `.jsonc` (comments and trailing commas allowed) and match [`schemas/watch-profile.v1.schema.json`](schemas/watch-profile.v1.schema.json):
+Watch profiles accept `.json` or `.jsonc` (comments and trailing commas allowed) and strictly enforce [`schemas/watch-profile.v1.schema.json`](schemas/watch-profile.v1.schema.json) (unknown properties, `null` on non-nullable arrays, and blank items exit `2`). `watchedConfigs` accepts whole files or dot/index sub-paths such as `item.json:blacklist` or `custom.json:entries[0].value`:
 
 ```jsonc
 {

@@ -749,4 +749,153 @@ public sealed class ItemsEconomyConfigsDiffTests
         var giftCfg = Assert.Single(slicedMutated.ModifiedFiles, f => f.FileName == "gifts.json");
         Assert.NotEmpty(giftCfg.Changes);
     }
+
+    [Fact]
+    public void ItemsDiffEngine_Ignores_Reordered_Named_Grids_With_Zero_Spine_Or_Props_Diff()
+    {
+        var rigId = FakeId(0x910);
+        var beforeProps = """
+        {
+          "Grids": [
+            { "_name": "main", "_props": { "cellsH": 2, "cellsV": 3 } },
+            { "_name": "pouch", "_props": { "cellsH": 1, "cellsV": 2 } }
+          ]
+        }
+        """;
+        var afterProps = """
+        {
+          "Grids": [
+            { "_name": "pouch", "_props": { "cellsH": 1, "cellsV": 2 } },
+            { "_name": "main", "_props": { "cellsH": 2, "cellsV": 3 } }
+          ]
+        }
+        """;
+
+        var beforeItem = MakeItem(
+            rigId,
+            "rig_reordered",
+            parentId: null,
+            grids: [new GridSummary("main", 2, 3, null, null), new GridSummary("pouch", 1, 2, null, null)],
+            propsJson: beforeProps);
+        var afterItem = MakeItem(
+            rigId,
+            "rig_reordered",
+            parentId: null,
+            grids: [new GridSummary("pouch", 1, 2, null, null), new GridSummary("main", 2, 3, null, null)],
+            propsJson: afterProps);
+
+        var snapA = EmptySnapshot(items: new Dictionary<MongoId, ItemTemplate> { [rigId] = beforeItem });
+        var snapB = EmptySnapshot(items: new Dictionary<MongoId, ItemTemplate> { [rigId] = afterItem });
+
+        var report = SptDiffEngine.Diff(snapA, snapB);
+        Assert.False(report.HasChangesOrAlerts);
+        Assert.Empty(report.Items!.Modified);
+    }
+
+    [Fact]
+    public void JsonElementDiffer_Maintains_Reversal_Symmetry_For_CultistRewards_And_CanonicalItemTrees()
+    {
+        var req1 = FakeId(0x921);
+        var req2 = FakeId(0x922);
+        var req3 = FakeId(0x923);
+        var rew = FakeId(0x924);
+
+        // Site 3: 2 distinct cultist recipes sharing the same reward collapsing into 1 recipe
+        var cultistA = ParseJson($$"""
+        {
+          "cultistCircle": {
+            "directRewards": [
+              { "requiredItems": ["{{req1}}"], "reward": ["{{rew}}"] },
+              { "requiredItems": ["{{req2}}"], "reward": ["{{rew}}"] }
+            ]
+          }
+        }
+        """);
+        var cultistB = ParseJson($$"""
+        {
+          "cultistCircle": {
+            "directRewards": [
+              { "requiredItems": ["{{req3}}"], "reward": ["{{rew}}"] }
+            ]
+          }
+        }
+        """);
+
+        var cultistAB = JsonElementDiffer.DiffConfigElements(cultistA, cultistB);
+        var cultistBA = JsonElementDiffer.DiffConfigElements(cultistB, cultistA);
+
+        Assert.Equal(2, cultistAB.Count(c => c.Kind == JsonChangeKind.Removed));
+        Assert.Equal(1, cultistAB.Count(c => c.Kind == JsonChangeKind.Added));
+        Assert.DoesNotContain(cultistAB, c => c.Kind is JsonChangeKind.Modified or JsonChangeKind.MultisetChanged);
+
+        Assert.Equal(1, cultistBA.Count(c => c.Kind == JsonChangeKind.Removed));
+        Assert.Equal(2, cultistBA.Count(c => c.Kind == JsonChangeKind.Added));
+        Assert.DoesNotContain(cultistBA, c => c.Kind is JsonChangeKind.Modified or JsonChangeKind.MultisetChanged);
+
+        // Site 4: 2 distinct gift item stacks sharing the same _tpl collapsing into 1 stack
+        var giftA = ParseJson($$"""
+        {
+          "gifts": {
+            "Pack": {
+              "items": [
+                { "_tpl": "{{rew}}", "upd": { "StackObjectsCount": 1 } },
+                { "_tpl": "{{rew}}", "upd": { "StackObjectsCount": 2 } }
+              ]
+            }
+          }
+        }
+        """);
+        var giftB = ParseJson($$"""
+        {
+          "gifts": {
+            "Pack": {
+              "items": [
+                { "_tpl": "{{rew}}", "upd": { "StackObjectsCount": 3 } }
+              ]
+            }
+          }
+        }
+        """);
+
+        var giftAB = JsonElementDiffer.DiffConfigElements(giftA, giftB);
+        var giftBA = JsonElementDiffer.DiffConfigElements(giftB, giftA);
+
+        Assert.Equal(2, giftAB.Count(c => c.Kind == JsonChangeKind.Removed));
+        Assert.Equal(1, giftAB.Count(c => c.Kind == JsonChangeKind.Added));
+        Assert.DoesNotContain(giftAB, c => c.Kind == JsonChangeKind.Modified);
+
+        Assert.Equal(1, giftBA.Count(c => c.Kind == JsonChangeKind.Removed));
+        Assert.Equal(2, giftBA.Count(c => c.Kind == JsonChangeKind.Added));
+        Assert.DoesNotContain(giftBA, c => c.Kind == JsonChangeKind.Modified);
+    }
+
+    [Fact]
+    public void JsonElementDiffer_Normalizes_NegativeZero_In_SemanticSignature()
+    {
+        // Duplicate recipes differing only in -0.0 vs 0: if SemanticSignature disagrees on "-0" vs "0",
+        // exact multiset cancellation fails and 2-to-2 matching cannot collapse them, producing false diffs!
+        var req = FakeId(0x931);
+        var rew = FakeId(0x932);
+        var before = ParseJson($$"""
+        {
+          "cultistCircle": {
+            "directRewards": [
+              { "requiredItems": ["{{req}}"], "reward": ["{{rew}}"], "bonus": -0.0 },
+              { "requiredItems": ["{{req}}"], "reward": ["{{rew}}"], "bonus": -0 }
+            ]
+          }
+        }
+        """);
+        var after = ParseJson($$"""
+        {
+          "cultistCircle": {
+            "directRewards": [
+              { "requiredItems": ["{{req}}"], "reward": ["{{rew}}"], "bonus": 0 },
+              { "requiredItems": ["{{req}}"], "reward": ["{{rew}}"], "bonus": 0.0 }
+            ]
+          }
+        }
+        """);
+        Assert.Empty(JsonElementDiffer.DiffConfigElements(before, after));
+    }
 }

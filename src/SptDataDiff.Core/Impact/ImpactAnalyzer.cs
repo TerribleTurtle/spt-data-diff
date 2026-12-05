@@ -20,6 +20,12 @@ public static class ImpactAnalyzer
                 ? WatchProfileLoader.Load(options.WatchProfilePath)
                 : null);
 
+        if (profile is not null && profile.SchemaVersion != SchemaConstants.CurrentSchemaVersion)
+        {
+            throw new InvalidDataException(
+                $"Unsupported watch profile schemaVersion '{profile.SchemaVersion}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
+        }
+
         var allScanDirs = new List<string>();
         foreach (var d in options.ScanDirs)
         {
@@ -180,9 +186,16 @@ public static class ImpactAnalyzer
 
         var newDescendants = new SortedDictionary<MongoId, List<string>>();
         var watchedSubtreeUnion = new HashSet<MongoId>();
+        var seenParentQueries = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var parentQuery in profile.WatchedParents)
+        foreach (var rawParentQuery in profile.WatchedParents)
         {
+            var parentQuery = rawParentQuery.Trim();
+            if (parentQuery.Length == 0 || !seenParentQueries.Add(parentQuery))
+            {
+                continue;
+            }
+
             var roots = state.CombinedHierarchy.ResolveMatchingRoots(parentQuery);
             if (roots.Count == 0)
             {
@@ -198,6 +211,7 @@ public static class ImpactAnalyzer
 
             var bSub = beforeHierarchy.ResolveSubtree(parentQuery);
             var aSub = afterHierarchy.ResolveSubtree(parentQuery);
+            watchedSubtreeUnion.UnionWith(bSub);
             watchedSubtreeUnion.UnionWith(aSub);
 
             foreach (var id in aSub)
@@ -233,7 +247,7 @@ public static class ImpactAnalyzer
         if (profile.WatchedProps.Count > 0)
         {
             var explicitSet = explicitWatchedIds.ToHashSet();
-            var hasScope = watchedSubtreeUnion.Count > 0 || explicitSet.Count > 0;
+            var hasScope = seenParentQueries.Count > 0 || watchedSubtreeUnion.Count > 0 || explicitSet.Count > 0;
 
             foreach (var itemMod in state.Items.Modified)
             {
@@ -329,18 +343,35 @@ public static class ImpactAnalyzer
         IReadOnlyList<SourceProvenance> watchProv,
         List<ImpactAlert> alerts)
     {
-        foreach (var selector in profile.WatchedConfigs)
+        var seenSelectors = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var rawSelector in profile.WatchedConfigs)
         {
+            var selector = rawSelector.Trim();
+            if (selector.Length == 0)
+            {
+                continue;
+            }
+
             var colonIdx = selector.IndexOf(':', StringComparison.Ordinal);
-            var rawFile = colonIdx >= 0 ? selector[..colonIdx].Trim() : selector.Trim();
+            var rawFile = colonIdx >= 0 ? selector[..colonIdx].Trim() : selector;
             var subPath = colonIdx >= 0 ? selector[(colonIdx + 1)..].Trim() : null;
 
-            var fileName = rawFile.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+            var requestedFileName = rawFile.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
                 ? rawFile
                 : $"{rawFile}.json";
 
-            var inBeforeFile = state.Before.Configs.TryGetValue(fileName, out var bCfg);
-            var inAfterFile = state.After.Configs.TryGetValue(fileName, out var aCfg);
+            var inBeforeFile = TryFindConfig(state.Before.Configs, requestedFileName, out var beforeFileName, out var bCfg);
+            var inAfterFile = TryFindConfig(state.After.Configs, requestedFileName, out var afterFileName, out var aCfg);
+            var resolvedFileName = inAfterFile ? afterFileName : (inBeforeFile ? beforeFileName : requestedFileName);
+
+            var dedupKey = string.IsNullOrEmpty(subPath)
+                ? resolvedFileName.ToUpperInvariant()
+                : $"{resolvedFileName.ToUpperInvariant()}:{subPath}";
+            if (!seenSelectors.Add(dedupKey))
+            {
+                continue;
+            }
 
             if (!inBeforeFile && !inAfterFile)
             {
@@ -348,9 +379,9 @@ public static class ImpactAnalyzer
                     Kind: ImpactAlertKind.BrokenId,
                     Target: selector,
                     EntityKind: "Config",
-                    DisplayName: fileName,
+                    DisplayName: resolvedFileName,
                     Provenance: watchProv,
-                    Details: [$"Watched config file '{fileName}' does not exist in before or after snapshot."]));
+                    Details: [$"Watched config file '{requestedFileName}' does not exist in before or after snapshot."]));
                 continue;
             }
 
@@ -360,36 +391,36 @@ public static class ImpactAnalyzer
                     Kind: ImpactAlertKind.Removed,
                     Target: selector,
                     EntityKind: "Config",
-                    DisplayName: fileName,
+                    DisplayName: resolvedFileName,
                     Provenance: watchProv,
-                    Details: [$"Watched config file '{fileName}' was removed."]));
+                    Details: [$"Watched config file '{resolvedFileName}' was removed."]));
                 continue;
             }
 
             if (string.IsNullOrEmpty(subPath))
             {
-                if (state.Configs.AddedFiles.Contains(fileName, StringComparer.Ordinal))
+                if (state.Configs.AddedFiles.Contains(resolvedFileName, StringComparer.Ordinal))
                 {
                     alerts.Add(new ImpactAlert(
                         Kind: ImpactAlertKind.Modified,
                         Target: selector,
                         EntityKind: "Config",
-                        DisplayName: fileName,
+                        DisplayName: resolvedFileName,
                         Provenance: watchProv,
-                        Details: [$"Watched config file '{fileName}' was added."]));
+                        Details: [$"Watched config file '{resolvedFileName}' was added."]));
                 }
                 else
                 {
-                    var fileDiff = state.Configs.ModifiedFiles.FirstOrDefault(f => string.Equals(f.FileName, fileName, StringComparison.Ordinal));
+                    var fileDiff = state.Configs.ModifiedFiles.FirstOrDefault(f => string.Equals(f.FileName, resolvedFileName, StringComparison.Ordinal));
                     if (fileDiff is not null)
                     {
                         alerts.Add(new ImpactAlert(
                             Kind: ImpactAlertKind.Modified,
                             Target: selector,
                             EntityKind: "Config",
-                            DisplayName: fileName,
+                            DisplayName: resolvedFileName,
                             Provenance: watchProv,
-                            Details: [$"Watched config '{fileName}' has {fileDiff.Changes.Count.ToString(CultureInfo.InvariantCulture)} change(s)."]));
+                            Details: [$"Watched config '{resolvedFileName}' has {fileDiff.Changes.Count.ToString(CultureInfo.InvariantCulture)} change(s)."]));
                     }
                 }
 
@@ -436,7 +467,7 @@ public static class ImpactAnalyzer
                 continue;
             }
 
-            var cfgDiff = state.Configs.ModifiedFiles.FirstOrDefault(f => string.Equals(f.FileName, fileName, StringComparison.Ordinal));
+            var cfgDiff = state.Configs.ModifiedFiles.FirstOrDefault(f => string.Equals(f.FileName, resolvedFileName, StringComparison.Ordinal));
             if (cfgDiff is not null)
             {
                 var matchingChanges = cfgDiff.Changes
@@ -445,32 +476,111 @@ public static class ImpactAnalyzer
 
                 if (matchingChanges.Length > 0)
                 {
+                    const int MaxDetailLines = 10;
+                    var details = matchingChanges
+                        .Take(MaxDetailLines)
+                        .Select(c => $"configs ({resolvedFileName}): {c.Path} ({c.Kind})")
+                        .ToList();
+                    if (matchingChanges.Length > MaxDetailLines)
+                    {
+                        var extraCount = matchingChanges.Length - MaxDetailLines;
+                        details.Add($"... (+{extraCount.ToString(CultureInfo.InvariantCulture)} more)");
+                    }
+
                     alerts.Add(new ImpactAlert(
                         Kind: ImpactAlertKind.Modified,
                         Target: selector,
                         EntityKind: "Config",
                         DisplayName: selector,
                         Provenance: watchProv,
-                        Details: matchingChanges.Select(c => $"configs ({fileName}): {c.Path} ({c.Kind})").Take(10).ToArray()));
+                        Details: details));
                 }
             }
         }
+    }
+
+    private static bool TryFindConfig(
+        IReadOnlyDictionary<string, JsonElement> configs,
+        string requestedFileName,
+        out string matchedFileName,
+        out JsonElement element)
+    {
+        if (configs.TryGetValue(requestedFileName, out element))
+        {
+            matchedFileName = requestedFileName;
+            return true;
+        }
+
+        foreach (var (key, val) in configs)
+        {
+            if (string.Equals(key, requestedFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                matchedFileName = key;
+                element = val;
+                return true;
+            }
+        }
+
+        matchedFileName = requestedFileName;
+        element = default;
+        return false;
     }
 
     private static bool ConfigChangeTouchesSelector(string changePath, string selectorPath) =>
         string.Equals(changePath, selectorPath, StringComparison.Ordinal)
         || changePath.StartsWith($"{selectorPath}.", StringComparison.Ordinal)
         || changePath.StartsWith($"{selectorPath}[", StringComparison.Ordinal)
-        || selectorPath.StartsWith($"{changePath}.", StringComparison.Ordinal);
+        || selectorPath.StartsWith($"{changePath}.", StringComparison.Ordinal)
+        || selectorPath.StartsWith($"{changePath}[", StringComparison.Ordinal);
 
     private static bool JsonSubPathExists(JsonElement root, string dotPath)
     {
         var current = root;
-        foreach (var segment in dotPath.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var rawSegment in dotPath.Split('.', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(segment, out current))
+            var seg = rawSegment.AsSpan();
+            var bracketIdx = seg.IndexOf('[');
+            var propSpan = bracketIdx >= 0 ? seg[..bracketIdx] : seg;
+
+            if (!propSpan.IsEmpty)
             {
-                return false;
+                if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(propSpan, out current))
+                {
+                    return false;
+                }
+            }
+
+            while (bracketIdx >= 0)
+            {
+                var rest = seg[(bracketIdx + 1)..];
+                var closeIdx = rest.IndexOf(']');
+                if (closeIdx <= 0)
+                {
+                    return false;
+                }
+
+                var indexSpan = rest[..closeIdx];
+                if (current.ValueKind != JsonValueKind.Array
+                    || !int.TryParse(indexSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIndex)
+                    || arrIndex < 0
+                    || arrIndex >= current.GetArrayLength())
+                {
+                    return false;
+                }
+
+                current = current[arrIndex];
+                seg = rest[(closeIdx + 1)..];
+                if (seg.IsEmpty)
+                {
+                    break;
+                }
+
+                if (seg[0] != '[')
+                {
+                    return false;
+                }
+
+                bracketIdx = 0;
             }
         }
 

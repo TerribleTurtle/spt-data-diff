@@ -174,6 +174,14 @@ public sealed class CliIntegrationTests
 
             var (brokenExit0, _, _) = RunCli("diff", beforeDir, beforeDir, "--watch", watchPath);
             Assert.Equal(0, brokenExit0);
+
+            // Boundary G: --out pointing at the --watch profile must exit 2 without overwriting it
+            var originalWatchText = File.ReadAllText(watchPath, Encoding.UTF8);
+            var (overwriteWatchExit, _, overwriteWatchErr) = RunCli(
+                "diff", beforeDir, beforeDir, "--watch", watchPath, "--out", watchPath);
+            Assert.Equal(2, overwriteWatchExit);
+            Assert.Contains("must not overwrite input path", overwriteWatchErr, StringComparison.Ordinal);
+            Assert.Equal(originalWatchText, File.ReadAllText(watchPath, Encoding.UTF8));
         }
         finally
         {
@@ -206,6 +214,26 @@ public sealed class CliIntegrationTests
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
         Assert.NotEmpty(stderr);
+    }
+
+    [Fact]
+    public void Diff_With_Partial_SchemaVersion1_Snapshot_Exits_Two_With_Stderr_Message()
+    {
+        using var builder = new TestSptDataBuilder();
+        var liveDir = builder.BuildDefaultDataset();
+        var partialSnapPath = Path.Combine(builder.RootDirectory, "partial.json.gz");
+
+        using (var fs = File.Create(partialSnapPath))
+        using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest))
+        {
+            gz.Write(Encoding.UTF8.GetBytes("{\"schemaVersion\":1}"));
+        }
+
+        var (exitCode, stdout, stderr) = RunCli("diff", partialSnapPath, liveDir);
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Error:", stderr, StringComparison.Ordinal);
     }
 
     [Theory]

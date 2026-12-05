@@ -206,11 +206,12 @@ public sealed class DiffNameResolver
 internal static class NumericDiffMath
 {
     public const double CanonicalEpsilon = 1e-9;
+    public const double ShareEpsilon = 1e-12;
 
-    public static bool FloatsEqual(double left, double right) =>
-        Math.Abs(left - right) < CanonicalEpsilon;
+    public static bool FloatsEqual(double left, double right, double epsilon = CanonicalEpsilon) =>
+        Math.Abs(left - right) < epsilon;
 
-    public static bool NullableFloatsEqual(double? left, double? right)
+    public static bool NullableFloatsEqual(double? left, double? right, double epsilon = CanonicalEpsilon)
     {
         if (left is null && right is null)
         {
@@ -222,18 +223,18 @@ internal static class NumericDiffMath
             return false;
         }
 
-        return FloatsEqual(lv, rv);
+        return FloatsEqual(lv, rv, epsilon);
     }
 
-    public static double RelativePercentDelta(double before, double after)
+    public static double RelativePercentDelta(double before, double after, double epsilon = CanonicalEpsilon)
     {
         var absDelta = Math.Abs(after - before);
-        if (absDelta < CanonicalEpsilon)
+        if (absDelta < epsilon)
         {
             return 0.0;
         }
 
-        if (Math.Abs(before) < CanonicalEpsilon)
+        if (Math.Abs(before) < epsilon)
         {
             return double.PositiveInfinity;
         }
@@ -266,9 +267,9 @@ internal static class NumericDiffMath
         return true;
     }
 
-    public static bool MeetsLootThreshold(double before, double after, double minLootPct)
+    public static bool MeetsLootThreshold(double before, double after, double minLootPct, double epsilon = CanonicalEpsilon)
     {
-        if (FloatsEqual(before, after))
+        if (FloatsEqual(before, after, epsilon))
         {
             return false;
         }
@@ -278,7 +279,7 @@ internal static class NumericDiffMath
             return true;
         }
 
-        return RelativePercentDelta(before, after) + CanonicalEpsilon >= minLootPct;
+        return RelativePercentDelta(before, after, epsilon) + CanonicalEpsilon >= minLootPct;
     }
 
     public static double RoundExpectedPerContainer(double expectedItemCount, double share) =>

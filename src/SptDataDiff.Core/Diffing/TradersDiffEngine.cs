@@ -391,41 +391,68 @@ public static class TradersDiffEngine
         DiffNameResolver names,
         bool requireSameLoyalty)
     {
+        var beforeByKey = new SortedDictionary<(MongoId RootTpl, int Loyalty), List<int>>();
         for (var bi = 0; bi < onlyBefore.Count; bi++)
         {
-            if (pairedBefore[bi] || onlyBefore[bi].Count != 1)
+            if (pairedBefore[bi])
             {
                 continue;
             }
 
+            var offer = onlyBefore[bi].Offer;
+            var key = (offer.RootTpl, requireSameLoyalty ? offer.LoyaltyLevel : 0);
+            if (!beforeByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                beforeByKey[key] = list;
+            }
+
+            list.Add(bi);
+        }
+
+        var afterByKey = new Dictionary<(MongoId RootTpl, int Loyalty), List<int>>();
+        for (var ai = 0; ai < onlyAfter.Count; ai++)
+        {
+            if (pairedAfter[ai])
+            {
+                continue;
+            }
+
+            var offer = onlyAfter[ai].Offer;
+            var key = (offer.RootTpl, requireSameLoyalty ? offer.LoyaltyLevel : 0);
+            if (!afterByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                afterByKey[key] = list;
+            }
+
+            list.Add(ai);
+        }
+
+        foreach (var (key, bIndices) in beforeByKey)
+        {
+            if (bIndices.Count != 1
+                || !afterByKey.TryGetValue(key, out var aIndices)
+                || aIndices.Count != 1)
+            {
+                continue;
+            }
+
+            var bi = bIndices[0];
+            var ai = aIndices[0];
+            if (onlyBefore[bi].Count != 1 || onlyAfter[ai].Count != 1)
+            {
+                continue;
+            }
+
+            pairedBefore[bi] = true;
+            pairedAfter[ai] = true;
             var bOffer = onlyBefore[bi].Offer;
-            var matches = new List<int>();
-            for (var ai = 0; ai < onlyAfter.Count; ai++)
-            {
-                if (pairedAfter[ai] || onlyAfter[ai].Count != 1)
-                {
-                    continue;
-                }
-
-                var aOffer = onlyAfter[ai].Offer;
-                if (bOffer.RootTpl == aOffer.RootTpl
-                    && (!requireSameLoyalty || bOffer.LoyaltyLevel == aOffer.LoyaltyLevel))
-                {
-                    matches.Add(ai);
-                }
-            }
-
-            if (matches.Count == 1)
-            {
-                var ai = matches[0];
-                pairedBefore[bi] = true;
-                pairedAfter[ai] = true;
-                modified.Add(new TraderOfferModification(
-                    bOffer.RootTpl,
-                    names.GetItemName(bOffer.RootTpl),
-                    bOffer,
-                    onlyAfter[ai].Offer));
-            }
+            modified.Add(new TraderOfferModification(
+                bOffer.RootTpl,
+                names.GetItemName(bOffer.RootTpl),
+                bOffer,
+                onlyAfter[ai].Offer));
         }
     }
 

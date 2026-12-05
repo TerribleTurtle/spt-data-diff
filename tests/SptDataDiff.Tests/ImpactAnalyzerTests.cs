@@ -393,4 +393,252 @@ public sealed class ImpactAnalyzerTests
             Directory.Delete(watchDir, recursive: true);
         }
     }
+
+    [Theory]
+    [InlineData("""{"schemaVersion":1,"watchedTypo":["Key"]}""")]
+    [InlineData("""{"schemaVersion":1,"ExcludedDirs":["bin"]}""")]
+    [InlineData("""{"$schema":123,"schemaVersion":1}""")]
+    [InlineData("""{"schemaVersion":1,"scanDirs":null}""")]
+    [InlineData("""{"schemaVersion":1,"watchedParents":null}""")]
+    [InlineData("""{"schemaVersion":1,"watchedIds":null}""")]
+    [InlineData("""{"schemaVersion":1,"watchedProps":null}""")]
+    [InlineData("""{"schemaVersion":1,"watchedConfigs":null}""")]
+    [InlineData("""{"schemaVersion":1,"scanDirs":[""]}""")]
+    [InlineData("""{"schemaVersion":1,"excludeDirs":["   "]}""")]
+    [InlineData("""{"schemaVersion":1,"watchedParents":[""]}""")]
+    [InlineData("""{"schemaVersion":1,"watchedProps":["  "]}""")]
+    [InlineData("""{"schemaVersion":1,"watchedConfigs":[""]}""")]
+    [InlineData("""{"schemaVersion":1,"watchedIds":[" 100000000000000000000004 "]}""")]
+    public void WatchProfileLoader_Strictly_Enforces_WatchProfile_V1_Schema(string invalidWatchJson)
+    {
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchJson));
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Rejects_InMemory_WatchProfile_With_Unsupported_SchemaVersion()
+    {
+        using var builder = new TestSptDataBuilder();
+        var snap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+        var badProfile = new WatchProfile(
+            SchemaVersion: 99,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [],
+            WatchedProps: [],
+            WatchedConfigs: []);
+
+        Assert.Throws<InvalidDataException>(() => SptDiffEngine.Diff(snap, snap, new DiffOptions
+        {
+            WatchProfile = badProfile,
+        }));
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Unresolved_WatchedParents_Preserves_WatchedProps_Scope_Without_AlertStorm()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var snapA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawSnapB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        // Mutate MaxUses on Dorm206KeyId (an unrelated item when watchedParents only lists a nonexistent node)
+        var itemsB = new Dictionary<MongoId, ItemTemplate>(rawSnapB.Items)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = rawSnapB.Items[TestSptDataBuilder.Dorm206KeyId] with { MaxUses = 10 },
+        };
+        var snapB = rawSnapB with { Items = itemsB };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: ["NonExistentParentNode"],
+            WatchedIds: [],
+            WatchedProps: ["MaxUses"],
+            WatchedConfigs: []);
+
+        var report = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { WatchProfile = profile });
+
+        Assert.NotNull(report.Impact);
+        Assert.Single(report.Impact!.Alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "NonExistentParentNode");
+        Assert.DoesNotContain(report.Impact.Alerts, a => a.Kind == ImpactAlertKind.Modified);
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Detects_Item_Reparented_Out_Of_WatchedParent_Via_WatchedProps()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var snapA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawSnapB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        // Move Dorm206KeyId OUT of MechKeyNodeId (under Key) to ItemRootNodeId (outside Key)
+        var itemsB = new Dictionary<MongoId, ItemTemplate>(rawSnapB.Items)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = rawSnapB.Items[TestSptDataBuilder.Dorm206KeyId] with
+            {
+                ParentId = TestSptDataBuilder.RootNodeId,
+            },
+        };
+        var snapB = rawSnapB with { Items = itemsB };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: ["Key"],
+            WatchedIds: [],
+            WatchedProps: ["_parent"],
+            WatchedConfigs: []);
+
+        var report = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { WatchProfile = profile });
+
+        Assert.NotNull(report.Impact);
+        var modAlert = Assert.Single(report.Impact!.Alerts, a =>
+            a.Kind == ImpactAlertKind.Modified && a.Target == TestSptDataBuilder.Dorm206KeyId.Value);
+        Assert.Contains(modAlert.Details, d => d.Contains("ParentId", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_WatchedConfigs_Supports_CaseInsensitive_FileName_ArrayPath_Dedup_And_TruncationNotice()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var rawSnapA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawSnapB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        using var arrBefore = JsonDocument.Parse("""{ "entries": [ { "value": 1 } ] }""");
+        using var arrAfter = JsonDocument.Parse("""{ "entries": [ { "value": 2 } ] }""");
+        using var bigBefore = JsonDocument.Parse("""{ "rules": { "k01":1,"k02":1,"k03":1,"k04":1,"k05":1,"k06":1,"k07":1,"k08":1,"k09":1,"k10":1,"k11":1,"k12":1 } }""");
+        using var bigAfter = JsonDocument.Parse("""{ "rules": { "k01":2,"k02":2,"k03":2,"k04":2,"k05":2,"k06":2,"k07":2,"k08":2,"k09":2,"k10":2,"k11":2,"k12":2 } }""");
+        using var itemAfter = JsonDocument.Parse($$"""{ "blacklist": ["{{TestSptDataBuilder.ConfigBannedItemId}}", "{{TestSptDataBuilder.Dorm206KeyId}}"] }""");
+
+        var configsA = new Dictionary<string, JsonElement>(rawSnapA.Configs, StringComparer.Ordinal)
+        {
+            ["arraycfg.json"] = arrBefore.RootElement.Clone(),
+            ["bigcfg.json"] = bigBefore.RootElement.Clone(),
+        };
+        var configsB = new Dictionary<string, JsonElement>(rawSnapB.Configs, StringComparer.Ordinal)
+        {
+            ["item.json"] = itemAfter.RootElement.Clone(),
+            ["arraycfg.json"] = arrAfter.RootElement.Clone(),
+            ["bigcfg.json"] = bigAfter.RootElement.Clone(),
+        };
+
+        var snapA = rawSnapA with { Configs = configsA };
+        var snapB = rawSnapB with { Configs = configsB };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: ["NonExistentDup", "NonExistentDup"],
+            WatchedIds: [],
+            WatchedProps: [],
+            WatchedConfigs:
+            [
+                "ITEM.JSON:blacklist",
+                "item.json:blacklist",
+                "arraycfg.json:entries[0].value",
+                "bigcfg.json:rules",
+            ]);
+
+        var report = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { WatchProfile = profile });
+
+        Assert.NotNull(report.Impact);
+        // Duplicate unresolved parent emits only 1 BrokenId
+        Assert.Single(report.Impact!.Alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "NonExistentDup");
+        // No false BrokenId for ITEM.JSON or entries[0].value
+        Assert.DoesNotContain(report.Impact.Alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.EntityKind == "Config");
+        // Deduplicated item.json:blacklist alert (1 alert, not 2)
+        Assert.Single(report.Impact.Alerts, a => a.Kind == ImpactAlertKind.Modified && string.Equals(a.DisplayName, "item.json:blacklist", StringComparison.OrdinalIgnoreCase));
+        // Array-indexed path triggers Modified
+        Assert.Single(report.Impact.Alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "arraycfg.json:entries[0].value");
+        // >10 changes includes explicit truncation notice
+        var bigAlert = Assert.Single(report.Impact.Alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "bigcfg.json:rules");
+        Assert.Equal(11, bigAlert.Details.Count);
+        Assert.Contains("+2 more", bigAlert.Details[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ModDirectoryScanner_Does_Not_DoubleScan_Alias_Directory_Links_Or_Roots()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_mod_link_{Guid.NewGuid():N}");
+        var realDir = Path.Combine(tempRoot, "real");
+        var aliasDir = Path.Combine(tempRoot, "alias");
+        var cyclicDir = Path.Combine(realDir, "loop");
+        Directory.CreateDirectory(realDir);
+        try
+        {
+            var modCs = Path.Combine(realDir, "Mod.cs");
+            File.WriteAllText(modCs, $"public const string Key = \"{TestSptDataBuilder.Dorm206KeyId}\";\n", new UTF8Encoding(false));
+
+            CreateDirectoryLink(aliasDir, realDir);
+            CreateDirectoryLink(cyclicDir, realDir);
+
+            // 1. Scanning parent containing real/, alias/ -> real/, and cyclic real/loop/ -> real/ must terminate and scan Mod.cs only once
+            var parentScan = ModDirectoryScanner.ScanDirectories([tempRoot]);
+            Assert.Equal(1, parentScan.ScannedFileCount);
+            Assert.Single(parentScan.ReferencesById[TestSptDataBuilder.Dorm206KeyId]);
+
+            // 2. Passing both real/ and alias/ explicitly as separate roots -> must still scan Mod.cs only once
+            var dualRootScan = ModDirectoryScanner.ScanDirectories([realDir, aliasDir]);
+            Assert.Equal(1, dualRootScan.ScannedFileCount);
+            Assert.Single(dualRootScan.ReferencesById[TestSptDataBuilder.Dorm206KeyId]);
+        }
+        finally
+        {
+            if (Directory.Exists(cyclicDir))
+            {
+                Directory.Delete(cyclicDir, recursive: false);
+            }
+
+            if (Directory.Exists(aliasDir))
+            {
+                Directory.Delete(aliasDir, recursive: false);
+            }
+
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static void CreateDirectoryLink(string linkPath, string targetPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add("mklink");
+            psi.ArgumentList.Add("/J");
+            psi.ArgumentList.Add(linkPath);
+            psi.ArgumentList.Add(targetPath);
+
+            using var proc = System.Diagnostics.Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to start cmd.exe for mklink /J.");
+            proc.WaitForExit(10_000);
+            if (proc.ExitCode != 0)
+            {
+                throw new IOException($"mklink /J failed: {proc.StandardError.ReadToEnd()}");
+            }
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+        }
+    }
 }

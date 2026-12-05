@@ -12,6 +12,13 @@ public sealed record ModScanResult(
 
 public static class ModDirectoryScanner
 {
+    private const int MaxRecursionDepth = 128;
+
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+
     private static readonly FrozenSet<string> SupportedExtensions = new[]
     {
         ".cs",
@@ -38,7 +45,8 @@ public static class ModDirectoryScanner
     {
         ArgumentNullException.ThrowIfNull(directories);
 
-        var visitedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitedDirs = new HashSet<string>(PathComparer);
+        var visitedFiles = new HashSet<string>(PathComparer);
         var refsById = new SortedDictionary<MongoId, HashSet<(string File, int Line)>>();
 
         foreach (var rawDir in directories)
@@ -54,7 +62,13 @@ public static class ModDirectoryScanner
                 throw new DirectoryNotFoundException($"Mod scan directory not found: '{rootPath}'.");
             }
 
-            WalkDirectory(rootPath, rootPath, includeTests, excludeDirsOverride, visitedFiles, refsById);
+            var canonicalRoot = ResolveCanonicalDirectoryPath(rootPath);
+            if (!visitedDirs.Add(canonicalRoot))
+            {
+                continue;
+            }
+
+            WalkDirectory(canonicalRoot, canonicalRoot, depth: 0, includeTests, excludeDirsOverride, visitedDirs, visitedFiles, refsById);
         }
 
         var frozenRefs = new SortedDictionary<MongoId, IReadOnlyList<SourceProvenance>>();
@@ -73,8 +87,10 @@ public static class ModDirectoryScanner
     private static void WalkDirectory(
         string scanRoot,
         string currentDir,
+        int depth,
         bool includeTests,
         IReadOnlyList<string>? excludeDirsOverride,
+        HashSet<string> visitedDirs,
         HashSet<string> visitedFiles,
         SortedDictionary<MongoId, HashSet<(string File, int Line)>> refsById)
     {
@@ -89,13 +105,18 @@ public static class ModDirectoryScanner
                 continue;
             }
 
-            var fullFile = Path.GetFullPath(file);
-            if (!visitedFiles.Add(fullFile))
+            var canonicalFile = ResolveCanonicalFilePath(file);
+            if (canonicalFile is null || !visitedFiles.Add(canonicalFile))
             {
                 continue;
             }
 
-            ScanSingleFile(fullFile, refsById);
+            ScanSingleFile(canonicalFile, refsById);
+        }
+
+        if (depth >= MaxRecursionDepth)
+        {
+            return;
         }
 
         var subDirs = Directory.EnumerateDirectories(currentDir)
@@ -103,6 +124,14 @@ public static class ModDirectoryScanner
 
         foreach (var subDir in subDirs)
         {
+            // Skip directory symlinks and Windows junctions to prevent cyclic recursion and alias double-scans.
+            // Checking LinkTarget (rather than raw ReparsePoint) avoids false-skipping cloud placeholder folders.
+            var dirInfo = new DirectoryInfo(subDir);
+            if (dirInfo.LinkTarget is not null)
+            {
+                continue;
+            }
+
             var dirName = Path.GetFileName(subDir);
             var relPath = Path.GetRelativePath(scanRoot, subDir).Replace('\\', '/');
 
@@ -111,8 +140,77 @@ public static class ModDirectoryScanner
                 continue;
             }
 
-            WalkDirectory(scanRoot, subDir, includeTests, excludeDirsOverride, visitedFiles, refsById);
+            var canonicalSubDir = ResolveCanonicalDirectoryPath(subDir);
+            if (!visitedDirs.Add(canonicalSubDir))
+            {
+                continue;
+            }
+
+            WalkDirectory(scanRoot, canonicalSubDir, depth + 1, includeTests, excludeDirsOverride, visitedDirs, visitedFiles, refsById);
         }
+    }
+
+    private static string ResolveCanonicalDirectoryPath(string dirPath)
+    {
+        var full = NormalizeDirectoryPath(Path.GetFullPath(dirPath));
+        try
+        {
+            var target = Directory.ResolveLinkTarget(full, returnFinalTarget: true);
+            if (target is not null)
+            {
+                return NormalizeDirectoryPath(Path.GetFullPath(target.FullName));
+            }
+        }
+        catch (IOException)
+        {
+            // Broken or cyclic link target; fall back to normalized full path.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Insufficient permissions to resolve link target; fall back to normalized full path.
+        }
+
+        return full;
+    }
+
+    private static string? ResolveCanonicalFilePath(string filePath)
+    {
+        var full = Path.GetFullPath(filePath);
+        var info = new FileInfo(full);
+        if (info.LinkTarget is null)
+        {
+            return full;
+        }
+
+        try
+        {
+            var target = info.ResolveLinkTarget(returnFinalTarget: true);
+            if (target is not null && File.Exists(target.FullName))
+            {
+                return Path.GetFullPath(target.FullName);
+            }
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        return File.Exists(full) ? full : null;
+    }
+
+    private static string NormalizeDirectoryPath(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        if (PathComparer.Equals(fullPath, root))
+        {
+            return fullPath;
+        }
+
+        return fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
     private static bool ShouldExcludeDirectory(

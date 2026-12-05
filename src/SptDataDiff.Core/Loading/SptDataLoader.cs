@@ -210,6 +210,11 @@ internal static class LoaderJsonHelpers
             return null;
         }
 
+        if (el.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(el.GetString()))
+        {
+            return null;
+        }
+
         return ParseDoubleElement(el, name);
     }
 
@@ -218,7 +223,7 @@ internal static class LoaderJsonHelpers
 
     public static double ParseDoubleElement(JsonElement el, string contextName)
     {
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var num))
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var num) && double.IsFinite(num))
         {
             return NormalizeZero(num);
         }
@@ -226,18 +231,15 @@ internal static class LoaderJsonHelpers
         if (el.ValueKind == JsonValueKind.String)
         {
             var text = el.GetString()?.Trim();
-            if (string.IsNullOrEmpty(text))
-            {
-                return 0.0;
-            }
-
-            if (double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var parsed))
+            if (!string.IsNullOrEmpty(text)
+                && double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var parsed)
+                && double.IsFinite(parsed))
             {
                 return NormalizeZero(parsed);
             }
         }
 
-        throw new InvalidDataException($"Expected numeric value for '{contextName}', got '{el.GetRawText()}'.");
+        throw new InvalidDataException($"Expected finite numeric value for '{contextName}', got '{el.GetRawText()}'.");
     }
 
     public static int? ReadOptionalIntAllowString(JsonElement obj, string name, bool caseInsensitive = false)

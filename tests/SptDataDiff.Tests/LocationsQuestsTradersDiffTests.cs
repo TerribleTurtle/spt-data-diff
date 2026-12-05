@@ -417,4 +417,155 @@ public sealed class LocationsQuestsTradersDiffTests
         Assert.Single(keyQuestMod.AvailableForFinish.Modified);
         Assert.False(keyQuestMod.SuccessRewards.HasChanges);
     }
+
+    [Fact]
+    public void TradersAndQuests_MultisetPairing_Enforces_Strict_OneToOne_Reversal_Symmetry()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+        var rawA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        // Site 1: 2 distinct offers for Dorm206KeyId at LL1 collapsing into 1 offer at LL1
+        static TraderOffer MakeKeyOffer(double price) => new(
+            RootTpl: TestSptDataBuilder.Dorm206KeyId,
+            LoyaltyLevel: 1,
+            Upd: new TraderOfferUpd(null, 1, true, null, null, null, null),
+            Children: [],
+            BarterGroups: [[new TraderBarterRequirement(TestSptDataBuilder.RoubleItemId, price, null, null, null)]],
+            QuestUnlocks: []);
+
+        // Site 2: 2 distinct Experience rewards collapsing into 1 Experience reward
+        static QuestReward MakeXpReward(double value) => new(
+            Type: "Experience",
+            Target: null,
+            TraderId: null,
+            LoyaltyLevel: null,
+            FindInRaid: null,
+            IsEncoded: null,
+            Value: value,
+            Message: null,
+            IsHidden: null,
+            Unknown: null,
+            GameMode: null,
+            AvailableInGameEditions: null,
+            IllustrationConfig: null,
+            Items: []);
+
+        var praporA = rawA.Traders[TestSptDataBuilder.TraderPraporId];
+        var praporB = rawB.Traders[TestSptDataBuilder.TraderPraporId];
+        var debutA = rawA.Quests[TestSptDataBuilder.QuestDebutId];
+        var debutB = rawB.Quests[TestSptDataBuilder.QuestDebutId];
+
+        var snapA = rawA with
+        {
+            Traders = new Dictionary<MongoId, TraderEntry>(rawA.Traders)
+            {
+                [TestSptDataBuilder.TraderPraporId] = praporA with { Offers = [MakeKeyOffer(10000), MakeKeyOffer(20000)] },
+            },
+            Quests = new Dictionary<MongoId, QuestEntry>(rawA.Quests)
+            {
+                [TestSptDataBuilder.QuestDebutId] = debutA with
+                {
+                    Rewards = debutA.Rewards with { Success = [MakeXpReward(1000), MakeXpReward(2000)] },
+                },
+            },
+        };
+
+        var snapB = rawB with
+        {
+            Traders = new Dictionary<MongoId, TraderEntry>(rawB.Traders)
+            {
+                [TestSptDataBuilder.TraderPraporId] = praporB with { Offers = [MakeKeyOffer(30000)] },
+            },
+            Quests = new Dictionary<MongoId, QuestEntry>(rawB.Quests)
+            {
+                [TestSptDataBuilder.QuestDebutId] = debutB with
+                {
+                    Rewards = debutB.Rewards with { Success = [MakeXpReward(3000)] },
+                },
+            },
+        };
+
+        var ab = SptDiffEngine.Diff(snapA, snapB);
+        var ba = SptDiffEngine.Diff(snapB, snapA);
+
+        var abOffers = Assert.Single(ab.Traders!.Modified).Offers!;
+        var baOffers = Assert.Single(ba.Traders!.Modified).Offers!;
+        Assert.Empty(abOffers.Modified);
+        Assert.Equal(2, abOffers.Removed.Count);
+        Assert.Single(abOffers.Added);
+        Assert.Empty(baOffers.Modified);
+        Assert.Single(baOffers.Removed);
+        Assert.Equal(2, baOffers.Added.Count);
+
+        var abRewards = Assert.Single(ab.Quests!.Modified).SuccessRewards;
+        var baRewards = Assert.Single(ba.Quests!.Modified).SuccessRewards;
+        Assert.Empty(abRewards.Modified);
+        Assert.Equal(2, abRewards.RemovedOrDecreased.Count);
+        Assert.Single(abRewards.AddedOrIncreased);
+        Assert.Empty(baRewards.Modified);
+        Assert.Single(baRewards.RemovedOrDecreased);
+        Assert.Equal(2, baRewards.AddedOrIncreased.Count);
+    }
+
+    [Fact]
+    public void LocationsDiffEngine_Detects_Rare_StaticPool_Share_Changes_Below_1e9_Down_To_1e12()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+        var rawA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        var rareId = TestSptDataBuilder.Dorm206KeyId;
+        var containerId = TestSptDataBuilder.JacketContainerId;
+
+        var shoreA = rawA.Locations["shoreline"];
+        var poolA = shoreA.StaticLoot[containerId];
+        var itemsA = new SortedDictionary<MongoId, StaticPoolItem>(poolA.ItemsByTpl.ToDictionary())
+        {
+            [rareId] = new StaticPoolItem(RelativeProbability: 1.0, Share: 1e-10),
+        };
+        var snapA = rawA with
+        {
+            Locations = new Dictionary<string, LocationData>(rawA.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = shoreA with
+                {
+                    StaticLoot = new Dictionary<MongoId, StaticContainerPool>(shoreA.StaticLoot)
+                    {
+                        [containerId] = poolA with { ItemsByTpl = itemsA },
+                    },
+                },
+            },
+        };
+
+        var shoreB = rawB.Locations["shoreline"];
+        var poolB = shoreB.StaticLoot[containerId];
+        var itemsB = new SortedDictionary<MongoId, StaticPoolItem>(poolB.ItemsByTpl.ToDictionary())
+        {
+            [rareId] = new StaticPoolItem(RelativeProbability: 1.0, Share: 5e-10),
+        };
+        var snapB = rawB with
+        {
+            Locations = new Dictionary<string, LocationData>(rawB.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = shoreB with
+                {
+                    StaticLoot = new Dictionary<MongoId, StaticContainerPool>(shoreB.StaticLoot)
+                    {
+                        [containerId] = poolB with { ItemsByTpl = itemsB },
+                    },
+                },
+            },
+        };
+
+        var noThresh = SptDiffEngine.Diff(snapA, snapB);
+        var mapNoThresh = Assert.Single(noThresh.Locations!.ModifiedMaps);
+        Assert.Single(Assert.Single(mapNoThresh.StaticLoot!.ModifiedContainers).ModifiedItems, m => m.ItemId == rareId);
+
+        var withThresh = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { MinLootPct = 10.0 });
+        var mapWithThresh = Assert.Single(withThresh.Locations!.ModifiedMaps);
+        Assert.Single(Assert.Single(mapWithThresh.StaticLoot!.ModifiedContainers).ModifiedItems, m => m.ItemId == rareId);
+    }
 }

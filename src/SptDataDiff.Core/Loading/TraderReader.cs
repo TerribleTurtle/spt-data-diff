@@ -28,7 +28,11 @@ internal static class TraderReader
                 continue;
             }
 
-            var (traderId, baseInfo) = ReadBase(basePath, Path.GetFileName(traderDir));
+            if (!TryReadBase(basePath, Path.GetFileName(traderDir), out var traderId, out var baseInfo))
+            {
+                continue;
+            }
+
             var offers = ReadOffers(
                 Path.Combine(traderDir, "assort.json"),
                 Path.Combine(traderDir, "questassort.json"));
@@ -46,13 +50,17 @@ internal static class TraderReader
         return result;
     }
 
-    private static (MongoId Id, TraderBaseInfo Base) ReadBase(string basePath, string folderName)
+    private static bool TryReadBase(string basePath, string folderName, out MongoId traderId, out TraderBaseInfo baseInfo)
     {
         using var doc = LoaderJsonHelpers.ParseFile(basePath);
         var root = doc.RootElement;
 
         var idRaw = LoaderJsonHelpers.ReadOptionalString(root, "_id", caseInsensitive: true) ?? folderName;
-        var traderId = MongoId.Parse(idRaw);
+        if (!MongoId.TryParse(idRaw, out traderId))
+        {
+            baseInfo = null!;
+            return false;
+        }
 
         var nickname = LoaderJsonHelpers.ReadOptionalString(root, "nickname", caseInsensitive: true) ?? string.Empty;
         var currency = LoaderJsonHelpers.ReadOptionalString(root, "currency", caseInsensitive: true) ?? string.Empty;
@@ -66,19 +74,18 @@ internal static class TraderReader
         var insurance = ReadInsurance(root);
         var repair = ReadRepair(root);
 
-        return (
-            traderId,
-            new TraderBaseInfo(
-                Nickname: nickname,
-                Currency: currency,
-                AvailableInRaid: availableInRaid,
-                IsAvailableInPvE: isAvailableInPvE,
-                UnlockedByDefault: unlockedByDefault,
-                ItemsBuy: itemsBuy,
-                ItemsBuyProhibited: itemsBuyProhibited,
-                LoyaltyLevels: loyaltyLevels,
-                Insurance: insurance,
-                Repair: repair));
+        baseInfo = new TraderBaseInfo(
+            Nickname: nickname,
+            Currency: currency,
+            AvailableInRaid: availableInRaid,
+            IsAvailableInPvE: isAvailableInPvE,
+            UnlockedByDefault: unlockedByDefault,
+            ItemsBuy: itemsBuy,
+            ItemsBuyProhibited: itemsBuyProhibited,
+            LoyaltyLevels: loyaltyLevels,
+            Insurance: insurance,
+            Repair: repair);
+        return true;
     }
 
     private static TraderItemFilter ReadItemFilter(JsonElement root, string propName)

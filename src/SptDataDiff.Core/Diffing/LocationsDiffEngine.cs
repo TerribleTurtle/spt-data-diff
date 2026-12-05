@@ -390,13 +390,13 @@ public static class LocationsDiffEngine
                 if (minLootPct <= 0.0)
                 {
                     changed = !NumericDiffMath.FloatsEqual(bVal!.RelativeProbability, aVal!.RelativeProbability)
-                        || !NumericDiffMath.FloatsEqual(bVal.Share, aVal.Share)
-                        || !NumericDiffMath.NullableFloatsEqual(bExp, aExp);
+                        || !NumericDiffMath.FloatsEqual(bVal.Share, aVal.Share, NumericDiffMath.ShareEpsilon)
+                        || !NumericDiffMath.NullableFloatsEqual(bExp, aExp, NumericDiffMath.ShareEpsilon);
                 }
                 else
                 {
-                    changed = NumericDiffMath.MeetsLootThreshold(bVal!.Share, aVal!.Share, minLootPct)
-                        || (bExp is { } bev && aExp is { } aev && NumericDiffMath.MeetsLootThreshold(bev, aev, minLootPct));
+                    changed = NumericDiffMath.MeetsLootThreshold(bVal!.Share, aVal!.Share, minLootPct, NumericDiffMath.ShareEpsilon)
+                        || (bExp is { } bev && aExp is { } aev && NumericDiffMath.MeetsLootThreshold(bev, aev, minLootPct, NumericDiffMath.ShareEpsilon));
                 }
 
                 if (changed)

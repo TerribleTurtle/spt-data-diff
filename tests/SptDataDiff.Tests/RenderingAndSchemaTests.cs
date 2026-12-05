@@ -194,18 +194,21 @@ public sealed class RenderingAndSchemaTests
         var pwshExe = ResolvePwshExecutable();
         Assert.NotNull(pwshExe);
 
-        Assert.True(RunPwshTestJson(pwshExe!, cleanJson, diffSchemaPath), "Clean diff report failed schema validation.");
-        Assert.True(RunPwshTestJson(pwshExe!, singleSectionJson, diffSchemaPath), "Single-section diff report failed schema validation.");
-        Assert.True(RunPwshTestJson(pwshExe!, richJson, diffSchemaPath), "Rich 6-section + impact diff report failed schema validation.");
+        Assert.True(RunPwshTestJson(pwshExe!, cleanJson, diffSchemaPath, out var cleanErr), $"Clean diff report failed schema validation: {cleanErr}");
+        Assert.True(RunPwshTestJson(pwshExe!, singleSectionJson, diffSchemaPath, out var singleErr), $"Single-section diff report failed schema validation: {singleErr}");
+        Assert.True(RunPwshTestJson(pwshExe!, richJson, diffSchemaPath, out var richErr), $"Rich 6-section + impact diff report failed schema validation: {richErr}");
 
-        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffWrongVersion, diffSchemaPath), "Schema should reject schemaVersion != 1.");
-        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffExtraProp, diffSchemaPath), "Schema should reject unknown properties.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffWrongVersion, diffSchemaPath, out _), "Schema should reject schemaVersion != 1.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffExtraProp, diffSchemaPath, out _), "Schema should reject unknown properties.");
 
-        Assert.True(RunPwshTestJson(pwshExe!, commentStrippedWatchJson, watchSchemaPath), "Comment-stripped watch profile failed schema validation.");
-        Assert.True(RunPwshTestJson(pwshExe!, nullExcludeWatchJson, watchSchemaPath), "Watch profile with null excludeDirs failed schema validation.");
+        Assert.True(RunPwshTestJson(pwshExe!, commentStrippedWatchJson, watchSchemaPath, out var watchErr), $"Comment-stripped watch profile failed schema validation: {watchErr}");
+        Assert.True(RunPwshTestJson(pwshExe!, nullExcludeWatchJson, watchSchemaPath, out var nullExErr), $"Watch profile with null excludeDirs failed schema validation: {nullExErr}");
 
-        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchBadId, watchSchemaPath), "Watch schema should reject non-24-hex watchedIds.");
-        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchExtraProp, watchSchemaPath), "Watch schema should reject unknown properties.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchBadId, watchSchemaPath, out _), "Watch schema should reject non-24-hex watchedIds.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchExtraProp, watchSchemaPath, out _), "Watch schema should reject unknown properties.");
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchBadId));
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchExtraProp));
+        Assert.Null(WatchProfileLoader.Parse(nullExcludeWatchJson).ExcludeDirs);
     }
 
     private static string? ResolvePwshExecutable()
@@ -230,7 +233,7 @@ public sealed class RenderingAndSchemaTests
         return null;
     }
 
-    private static bool RunPwshTestJson(string pwshExe, string jsonPayload, string schemaPath)
+    private static bool RunPwshTestJson(string pwshExe, string jsonPayload, string schemaPath, out string stderr)
     {
         var tempJsonPath = Path.Combine(Path.GetTempPath(), $"spt_schema_check_{Guid.NewGuid():N}.json");
         File.WriteAllText(tempJsonPath, jsonPayload, new UTF8Encoding(false));
@@ -253,9 +256,8 @@ public sealed class RenderingAndSchemaTests
             using var proc = Process.Start(psi)
                 ?? throw new InvalidOperationException("Failed to start pwsh process.");
             var stdout = proc.StandardOutput.ReadToEnd().Trim();
-            var stderr = proc.StandardError.ReadToEnd().Trim();
+            stderr = proc.StandardError.ReadToEnd().Trim();
             proc.WaitForExit(15_000);
-            _ = stderr;
             return proc.ExitCode == 0 && string.Equals(stdout, "True", StringComparison.OrdinalIgnoreCase);
         }
         finally

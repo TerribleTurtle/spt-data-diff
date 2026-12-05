@@ -88,79 +88,136 @@ public static class SnapshotCodec
         return NormalizeSnapshot(raw);
     }
 
+    private static T Require<T>(T? value, string fieldPath)
+        where T : class =>
+        value ?? throw new InvalidDataException($"Snapshot is missing required field '{fieldPath}'.");
+
     private static SptSnapshot NormalizeSnapshot(SptSnapshot raw)
     {
+        var rawLocales = Require(raw.Locales, "locales");
         var locales = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (k, v) in raw.Locales)
+        foreach (var (k, v) in rawLocales)
         {
-            locales[k] = v;
+            locales[k] = Require(v, $"locales['{k}']");
         }
 
+        var rawItems = Require(raw.Items, "items");
         var items = new SortedDictionary<MongoId, ItemTemplate>();
-        foreach (var (id, item) in raw.Items)
+        foreach (var (id, item) in rawItems)
         {
-            items[id] = item with { Props = LoaderJsonHelpers.CanonicalizeJsonElement(item.Props) };
+            var validItem = Require(item, $"items['{id}']");
+            _ = Require(validItem.Grids, $"items['{id}'].grids");
+            items[id] = validItem with { Props = LoaderJsonHelpers.CanonicalizeJsonElement(validItem.Props) };
         }
 
-        var hbCats = new SortedDictionary<MongoId, HandbookCategory>(raw.Economy.HandbookCategories.ToDictionary());
-        var hbItems = new SortedDictionary<MongoId, HandbookItem>(raw.Economy.HandbookItems.ToDictionary());
-        var fleaPrices = new SortedDictionary<MongoId, double>(raw.Economy.FleaPrices.ToDictionary());
+        var rawEconomy = Require(raw.Economy, "economy");
+        var hbCats = new SortedDictionary<MongoId, HandbookCategory>(
+            Require(rawEconomy.HandbookCategories, "economy.handbookCategories").ToDictionary());
+        var hbItems = new SortedDictionary<MongoId, HandbookItem>(
+            Require(rawEconomy.HandbookItems, "economy.handbookItems").ToDictionary());
+        var fleaPrices = new SortedDictionary<MongoId, double>(
+            Require(rawEconomy.FleaPrices, "economy.fleaPrices").ToDictionary());
 
+        var rawConfigs = Require(raw.Configs, "configs");
         var configs = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var (name, cfg) in raw.Configs)
+        foreach (var (name, cfg) in rawConfigs)
         {
             configs[name] = LoaderJsonHelpers.CanonicalizeJsonElement(cfg);
         }
 
+        var rawLocations = Require(raw.Locations, "locations");
         var locations = new SortedDictionary<string, LocationData>(StringComparer.Ordinal);
-        foreach (var (mapKey, loc) in raw.Locations)
+        foreach (var (mapKey, loc) in rawLocations)
         {
+            var validLoc = Require(loc, $"locations['{mapKey}']");
+            var validBase = Require(validLoc.Base, $"locations['{mapKey}'].base");
+            _ = Require(validBase.AccessKeys, $"locations['{mapKey}'].base.accessKeys");
+            _ = Require(validBase.AccessKeysPvE, $"locations['{mapKey}'].base.accessKeysPvE");
+
+            var rawStaticLoot = Require(validLoc.StaticLoot, $"locations['{mapKey}'].staticLoot");
             var staticLoot = new SortedDictionary<MongoId, StaticContainerPool>();
-            foreach (var (cid, pool) in loc.StaticLoot)
+            foreach (var (cid, pool) in rawStaticLoot)
             {
-                staticLoot[cid] = pool with
+                var validPool = Require(pool, $"locations['{mapKey}'].staticLoot['{cid}']");
+                _ = Require(validPool.ItemCountDistribution, $"locations['{mapKey}'].staticLoot['{cid}'].itemCountDistribution");
+                var rawPoolItems = Require(validPool.ItemsByTpl, $"locations['{mapKey}'].staticLoot['{cid}'].itemsByTpl");
+                staticLoot[cid] = validPool with
                 {
-                    ItemsByTpl = new SortedDictionary<MongoId, StaticPoolItem>(pool.ItemsByTpl.ToDictionary()),
+                    ItemsByTpl = new SortedDictionary<MongoId, StaticPoolItem>(rawPoolItems.ToDictionary()),
                 };
             }
 
+            var rawStaticAmmo = Require(validLoc.StaticAmmo, $"locations['{mapKey}'].staticAmmo");
             var staticAmmo = new SortedDictionary<string, IReadOnlyDictionary<MongoId, StaticPoolItem>>(StringComparer.Ordinal);
-            foreach (var (caliber, ammoPool) in loc.StaticAmmo)
+            foreach (var (caliber, ammoPool) in rawStaticAmmo)
             {
-                staticAmmo[caliber] = new SortedDictionary<MongoId, StaticPoolItem>(ammoPool.ToDictionary());
+                var validAmmoPool = Require(ammoPool, $"locations['{mapKey}'].staticAmmo['{caliber}']");
+                staticAmmo[caliber] = new SortedDictionary<MongoId, StaticPoolItem>(validAmmoPool.ToDictionary());
             }
 
-            var looseSp = new SortedDictionary<MongoId, LooseSpawnSummary>(loc.LooseLoot.Spawnpoints.ToDictionary());
-            var looseForced = new SortedDictionary<MongoId, ForcedSpawnSummary>(loc.LooseLoot.SpawnpointsForced.ToDictionary());
-            var containersByTpl = new SortedDictionary<MongoId, StaticContainerTplSummary>(loc.StaticContainers.ContainersByTpl.ToDictionary());
+            var rawLooseLoot = Require(validLoc.LooseLoot, $"locations['{mapKey}'].looseLoot");
+            var looseSp = new SortedDictionary<MongoId, LooseSpawnSummary>(
+                Require(rawLooseLoot.Spawnpoints, $"locations['{mapKey}'].looseLoot.spawnpoints").ToDictionary());
+            var looseForced = new SortedDictionary<MongoId, ForcedSpawnSummary>(
+                Require(rawLooseLoot.SpawnpointsForced, $"locations['{mapKey}'].looseLoot.spawnpointsForced").ToDictionary());
 
-            locations[mapKey] = loc with
+            var rawStaticContainers = Require(validLoc.StaticContainers, $"locations['{mapKey}'].staticContainers");
+            _ = Require(rawStaticContainers.StaticWeapons, $"locations['{mapKey}'].staticContainers.staticWeapons");
+            _ = Require(rawStaticContainers.StaticForced, $"locations['{mapKey}'].staticContainers.staticForced");
+            var containersByTpl = new SortedDictionary<MongoId, StaticContainerTplSummary>(
+                Require(rawStaticContainers.ContainersByTpl, $"locations['{mapKey}'].staticContainers.containersByTpl").ToDictionary());
+
+            locations[mapKey] = validLoc with
             {
                 StaticLoot = staticLoot,
                 StaticAmmo = staticAmmo,
                 LooseLoot = new LooseLootSummary(looseSp, looseForced),
-                StaticContainers = loc.StaticContainers with { ContainersByTpl = containersByTpl },
+                StaticContainers = rawStaticContainers with { ContainersByTpl = containersByTpl },
             };
         }
 
+        var rawQuests = Require(raw.Quests, "quests");
         var quests = new SortedDictionary<MongoId, QuestEntry>();
-        foreach (var (qid, q) in raw.Quests)
+        foreach (var (qid, q) in rawQuests)
         {
-            quests[qid] = q;
+            var validQuest = Require(q, $"quests['{qid}']");
+            _ = Require(validQuest.GameModes, $"quests['{qid}'].gameModes");
+            var validConditions = Require(validQuest.Conditions, $"quests['{qid}'].conditions");
+            _ = Require(validConditions.AvailableForStart, $"quests['{qid}'].conditions.availableForStart");
+            _ = Require(validConditions.AvailableForFinish, $"quests['{qid}'].conditions.availableForFinish");
+            _ = Require(validConditions.Fail, $"quests['{qid}'].conditions.fail");
+            var validRewards = Require(validQuest.Rewards, $"quests['{qid}'].rewards");
+            _ = Require(validRewards.Started, $"quests['{qid}'].rewards.started");
+            _ = Require(validRewards.Success, $"quests['{qid}'].rewards.success");
+            _ = Require(validRewards.Fail, $"quests['{qid}'].rewards.fail");
+            quests[qid] = validQuest;
         }
 
+        var rawTraders = Require(raw.Traders, "traders");
         var traders = new SortedDictionary<MongoId, TraderEntry>();
-        foreach (var (tid, t) in raw.Traders)
+        foreach (var (tid, t) in rawTraders)
         {
-            var services = t.Services
-                .Select(static s => s with
+            var validTrader = Require(t, $"traders['{tid}']");
+            _ = Require(validTrader.Base, $"traders['{tid}'].base");
+            _ = Require(validTrader.Offers, $"traders['{tid}'].offers");
+            _ = Require(validTrader.Suits, $"traders['{tid}'].suits");
+            var rawServices = Require(validTrader.Services, $"traders['{tid}'].services");
+
+            var services = rawServices
+                .Select((s, idx) =>
                 {
-                    ItemsToPay = new SortedDictionary<MongoId, double>(s.ItemsToPay.ToDictionary()),
-                    Requirements = LoaderJsonHelpers.CanonicalizeJsonElement(s.Requirements),
+                    var validService = Require(s, $"traders['{tid}'].services[{idx}]");
+                    var rawItemsToPay = Require(validService.ItemsToPay, $"traders['{tid}'].services[{idx}].itemsToPay");
+                    _ = Require(validService.ItemsToReceive, $"traders['{tid}'].services[{idx}].itemsToReceive");
+                    return validService with
+                    {
+                        ItemsToPay = new SortedDictionary<MongoId, double>(rawItemsToPay.ToDictionary()),
+                        Requirements = LoaderJsonHelpers.CanonicalizeJsonElement(validService.Requirements),
+                    };
                 })
                 .ToArray();
 
-            traders[tid] = t with { Services = services };
+            traders[tid] = validTrader with { Services = services };
         }
 
         return new SptSnapshot(

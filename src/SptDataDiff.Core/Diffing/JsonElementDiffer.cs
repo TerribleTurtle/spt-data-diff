@@ -198,8 +198,8 @@ public static class JsonElementDiffer
             {
                 if (element.TryGetDecimal(out var dec))
                 {
-                    // Normalize trailing decimal zeros (e.g., 3600.0m -> "3600")
-                    var normalized = dec / 1.000000000000000000000000000000000m;
+                    // Normalize trailing decimal zeros and collapse -0m -> 0m (e.g., 3600.0m -> "3600")
+                    var normalized = dec == 0m ? 0m : dec / 1.000000000000000000000000000000000m;
                     writer.WriteRawValue(normalized.ToString(CultureInfo.InvariantCulture));
                 }
                 else if (element.TryGetDouble(out var dbl))
@@ -453,48 +453,72 @@ public static class JsonElementDiffer
             return;
         }
 
-        // 2. Pair unambiguous modifications sharing the same canonical requiredItems or reward multiset signature
+        // 2. Pair strict symmetric 1-to-1 modifications (isolated edges in the before<->after match graph)
         var pairedBefore = new bool[unmatchedBefore.Count];
         var pairedAfter = new bool[unmatchedAfter.Count];
 
+        var beforeFields = unmatchedBefore
+            .Select(static x => (ReqSig: ExtractFieldSig(x.Element, "requiredItems"), RewSig: ExtractFieldSig(x.Element, "reward")))
+            .ToArray();
+        var afterFields = unmatchedAfter
+            .Select(static x => (ReqSig: ExtractFieldSig(x.Element, "requiredItems"), RewSig: ExtractFieldSig(x.Element, "reward")))
+            .ToArray();
+
+        var afterMatchesForBefore = new List<int>[unmatchedBefore.Count];
         for (var bi = 0; bi < unmatchedBefore.Count; bi++)
         {
-            var bEl = unmatchedBefore[bi].Element;
-            var bReqSig = ExtractFieldSig(bEl, "requiredItems");
-            var bRewSig = ExtractFieldSig(bEl, "reward");
+            afterMatchesForBefore[bi] = [];
+        }
 
-            var candidateIndices = new List<int>();
+        var beforeMatchesForAfter = new List<int>[unmatchedAfter.Count];
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            beforeMatchesForAfter[ai] = [];
+        }
+
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            var (bReqSig, bRewSig) = beforeFields[bi];
             for (var ai = 0; ai < unmatchedAfter.Count; ai++)
             {
-                if (pairedAfter[ai])
-                {
-                    continue;
-                }
-
-                var aEl = unmatchedAfter[ai].Element;
-                var sameRew = !string.IsNullOrEmpty(bRewSig) && string.Equals(bRewSig, ExtractFieldSig(aEl, "reward"), StringComparison.Ordinal);
-                var sameReq = !string.IsNullOrEmpty(bReqSig) && string.Equals(bReqSig, ExtractFieldSig(aEl, "requiredItems"), StringComparison.Ordinal);
+                var (aReqSig, aRewSig) = afterFields[ai];
+                var sameRew = !string.IsNullOrEmpty(bRewSig) && string.Equals(bRewSig, aRewSig, StringComparison.Ordinal);
+                var sameReq = !string.IsNullOrEmpty(bReqSig) && string.Equals(bReqSig, aReqSig, StringComparison.Ordinal);
                 if (sameRew || sameReq)
                 {
-                    candidateIndices.Add(ai);
+                    afterMatchesForBefore[bi].Add(ai);
+                    beforeMatchesForAfter[ai].Add(bi);
                 }
             }
+        }
 
-            if (candidateIndices.Count == 1)
+        var symmetricPairs = new List<(int Bi, int Ai, string Label)>();
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            if (afterMatchesForBefore[bi].Count == 1)
             {
-                var matchedAi = candidateIndices[0];
-                pairedBefore[bi] = true;
-                pairedAfter[matchedAi] = true;
-                var label = BuildRecipeLabel(bEl, bi);
-                DiffRecursive(
-                    bEl,
-                    unmatchedAfter[matchedAi].Element,
-                    $"{path}[{label}]",
-                    string.Empty,
-                    isConfigMode: true,
-                    skippedRootProperties: null,
-                    changes);
+                var ai = afterMatchesForBefore[bi][0];
+                if (beforeMatchesForAfter[ai].Count == 1)
+                {
+                    pairedBefore[bi] = true;
+                    pairedAfter[ai] = true;
+                    symmetricPairs.Add((bi, ai, BuildRecipeLabel(unmatchedBefore[bi].Element, bi)));
+                }
             }
+        }
+
+        foreach (var (bi, ai, label) in symmetricPairs
+            .OrderBy(static p => p.Label, StringComparer.Ordinal)
+            .ThenBy(p => unmatchedBefore[p.Bi].Sig, StringComparer.Ordinal))
+        {
+            DiffRecursive(
+                unmatchedBefore[bi].Element,
+                unmatchedAfter[ai].Element,
+                $"{path}[{label}]",
+                string.Empty,
+                isConfigMode: true,
+                skippedRootProperties: null,
+                changes);
         }
 
         var remainingBefore = new List<(JsonElement Element, string Sig)>();
@@ -593,10 +617,11 @@ public static class JsonElementDiffer
             return;
         }
 
-        // Pair unique _tpl roots when unambiguous
+        // Pair strict symmetric 1-to-1 unique _tpl roots
         var pairedBefore = new bool[unmatchedBefore.Count];
         var pairedAfter = new bool[unmatchedAfter.Count];
 
+        var beforeByTpl = new SortedDictionary<string, List<int>>(StringComparer.Ordinal);
         for (var bi = 0; bi < unmatchedBefore.Count; bi++)
         {
             var bTpl = LoaderJsonHelpers.ReadOptionalString(unmatchedBefore[bi].Element, "_tpl");
@@ -605,46 +630,82 @@ public static class JsonElementDiffer
                 continue;
             }
 
-            var matches = new List<int>();
-            for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+            if (!beforeByTpl.TryGetValue(bTpl, out var list))
             {
-                if (!pairedAfter[ai]
-                    && string.Equals(bTpl, LoaderJsonHelpers.ReadOptionalString(unmatchedAfter[ai].Element, "_tpl"), StringComparison.Ordinal))
-                {
-                    matches.Add(ai);
-                }
+                list = [];
+                beforeByTpl[bTpl] = list;
             }
 
-            if (matches.Count == 1)
-            {
-                var ai = matches[0];
-                pairedBefore[bi] = true;
-                pairedAfter[ai] = true;
-                DiffRecursive(
-                    unmatchedBefore[bi].Element,
-                    unmatchedAfter[ai].Element,
-                    $"{path}[{bTpl}]",
-                    string.Empty,
-                    isConfigMode: true,
-                    skippedRootProperties: null,
-                    changes);
-            }
+            list.Add(bi);
         }
 
+        var afterByTpl = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            var aTpl = LoaderJsonHelpers.ReadOptionalString(unmatchedAfter[ai].Element, "_tpl");
+            if (string.IsNullOrEmpty(aTpl))
+            {
+                continue;
+            }
+
+            if (!afterByTpl.TryGetValue(aTpl, out var list))
+            {
+                list = [];
+                afterByTpl[aTpl] = list;
+            }
+
+            list.Add(ai);
+        }
+
+        foreach (var (tpl, bIndices) in beforeByTpl)
+        {
+            if (bIndices.Count != 1
+                || !afterByTpl.TryGetValue(tpl, out var aIndices)
+                || aIndices.Count != 1)
+            {
+                continue;
+            }
+
+            var bi = bIndices[0];
+            var ai = aIndices[0];
+            pairedBefore[bi] = true;
+            pairedAfter[ai] = true;
+            DiffRecursive(
+                unmatchedBefore[bi].Element,
+                unmatchedAfter[ai].Element,
+                $"{path}[{tpl}]",
+                string.Empty,
+                isConfigMode: true,
+                skippedRootProperties: null,
+                changes);
+        }
+
+        var remBefore = new List<(JsonElement Element, string Sig)>();
         for (var bi = 0; bi < unmatchedBefore.Count; bi++)
         {
             if (!pairedBefore[bi])
             {
-                changes.Add(new JsonValueChange($"{path}[-]", JsonChangeKind.Removed, BeforeValue: unmatchedBefore[bi].Element.Clone()));
+                remBefore.Add(unmatchedBefore[bi]);
             }
         }
 
+        var remAfter = new List<(JsonElement Element, string Sig)>();
         for (var ai = 0; ai < unmatchedAfter.Count; ai++)
         {
             if (!pairedAfter[ai])
             {
-                changes.Add(new JsonValueChange($"{path}[+]", JsonChangeKind.Added, AfterValue: unmatchedAfter[ai].Element.Clone()));
+                remAfter.Add(unmatchedAfter[ai]);
             }
+        }
+
+        foreach (var rem in remBefore.OrderBy(static x => x.Sig, StringComparer.Ordinal))
+        {
+            changes.Add(new JsonValueChange($"{path}[-]", JsonChangeKind.Removed, BeforeValue: rem.Element.Clone()));
+        }
+
+        foreach (var add in remAfter.OrderBy(static x => x.Sig, StringComparer.Ordinal))
+        {
+            changes.Add(new JsonValueChange($"{path}[+]", JsonChangeKind.Added, AfterValue: add.Element.Clone()));
         }
     }
 
