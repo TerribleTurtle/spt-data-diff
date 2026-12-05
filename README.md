@@ -4,22 +4,44 @@
 
 `spt-data-diff` is a .NET 10 library and CLI tool for taking compact `.json.gz` snapshots of SPT server data (`SPT_Data`) and diffing them across SPT versions.
 
-Status: v0.1.0 repository scaffold. Snapshot loaders, diff engines, mod impact scanning, and JSON schemas are not wired up yet.
+Status: v0.1.0 in progress. `SptDataDiff.Core` implements `SptSnapshot` (`schemaVersion: 1`), streaming `SPT_Data` loaders, `.json.gz` snapshot serialization, template hierarchy walks, and English name resolution. Semantic diff engines, mod impact scanning, JSON schemas, and CLI subcommands (`snapshot`, `diff`) are not wired up yet.
 
-## Planned v1 scope
+## Implemented vs planned v1 scope
 
-- Snapshots: stream `SPT_Data` into deterministic `.json.gz` snapshots (`schemaVersion: 1`) using the same in-memory model as live directories.
-- Semantic diffs: compare `items`, `economy`, `configs`, `locations`, `quests`, and `traders` with English names, noise thresholds, and cross-section `--parent` filtering.
-- Mod impact checks: scan mod folders (`--scan-dir`) and watch profiles (`--watch`) to flag removed, broken, or changed IDs across updates.
-- Reports: emit Markdown and JSON outputs (`schemaVersion: 1`).
+- Snapshots (`SptDataDiff.Core`, implemented): stream `SPT_Data` (`items`, `economy`, `configs`, `locations`, `quests`, `traders`, and pruned `en.json` locales) into deterministic `.json.gz` snapshots (`schemaVersion: 1`) sharing the exact in-memory model as live directories.
+- Name & hierarchy resolution (`SptDataDiff.Core`, implemented): cycle-safe 32-hop `_parent` subtree resolution (`TemplateHierarchy`) and locale-backed display name resolution with duplicate map slug disambiguation (`SptNameResolver`).
+- Semantic diffs (planned): compare all six sections with English names, noise thresholds, and cross-section `--parent` filtering.
+- Mod impact checks (planned): scan mod folders (`--scan-dir`) and watch profiles (`--watch`) to flag removed, broken, or changed IDs across updates.
+- Reports & CLI (planned): wire `spt-data-diff snapshot` and `spt-data-diff diff` with Markdown and versioned JSON output (`schemaVersion: 1`).
+
+## Library usage (`SptDataDiff.Core`)
+
+```csharp
+using SptDataDiff.Core.Loading;
+using SptDataDiff.Core.Resolution;
+using SptDataDiff.Core.Serialization;
+
+// Load from either a live SPT_Data directory or an existing .json.gz snapshot
+var snapshot = InputSourceResolver.Resolve(@"D:\SPT\SPT_Runtime\SPT_Data");
+SnapshotCodec.Save(snapshot, @"C:\Temp\spt_416.json.gz");
+
+var hierarchy = TemplateHierarchy.FromSnapshot(snapshot);
+var keyIds = hierarchy.ResolveSubtree("Key");
+
+var names = new SptNameResolver(snapshot);
+var shorelineName = names.GetLocationName("shoreline");
+```
 
 ## Project layout
 
 | Path | Role |
 |---|---|
-| `src/SptDataDiff.Core` | Library for snapshot loading, diffing, and reporting |
+| `src/SptDataDiff.Core/Models` | `MongoId` and canonical `SptSnapshot` (`schemaVersion: 1`) records |
+| `src/SptDataDiff.Core/Loading` | `SptDataLoader`, section readers, ordinal `LocaleReader`, and `InputSourceResolver` |
+| `src/SptDataDiff.Core/Resolution` | `TemplateHierarchy` and `SptNameResolver` |
+| `src/SptDataDiff.Core/Serialization` | `.json.gz` `SnapshotCodec` |
 | `src/SptDataDiff.Cli` | .NET tool (`spt-data-diff`) |
-| `tests/SptDataDiff.Tests` | xUnit tests using synthetic 24-hex IDs |
+| `tests/SptDataDiff.Tests` | xUnit tests and synthetic `TestSptDataBuilder` (`10000000000000000000xxxx` IDs) |
 
 ## Requirements
 
@@ -36,7 +58,7 @@ dotnet run --project src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release --no-
 
 ## Bring your own data
 
-This repository does not include BSG or SPT game files, locales, or snapshots. Point the CLI at your own local `SPT_Data` directory or `.json.gz` snapshots.
+This repository does not include BSG or SPT game files, locales, or snapshots. Point the library or CLI at your own local `SPT_Data` directory or `.json.gz` snapshots.
 
 ## License
 
