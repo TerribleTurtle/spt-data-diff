@@ -6,7 +6,12 @@
     <ToolCommandName>spt-data-diff</ToolCommandName>
     <PackageId>SptDataDiff.Cli</PackageId>
     <Description>CLI tool for snapshotting and semantically diffing SPT server data.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\SptDataDiff.Core\SptDataDiff.Core.csproj" />

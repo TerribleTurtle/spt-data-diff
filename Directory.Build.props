@@ -10,6 +10,9 @@
     <Version>0.1.0</Version>
     <Authors>TerribleTurtle</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/TerribleTurtle/spt-data-diff</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/TerribleTurtle/spt-data-diff</PackageProjectUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
 </Project>
