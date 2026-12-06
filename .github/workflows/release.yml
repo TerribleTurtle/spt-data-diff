@@ -283,6 +283,7 @@ jobs:
               $exitCode = $LASTEXITCODE
           } finally {
               $ErrorActionPreference = $prevEap
+              $global:LASTEXITCODE = 0
           }
 
           $exists = $false
