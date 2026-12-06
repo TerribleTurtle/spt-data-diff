@@ -644,6 +644,17 @@ public static class ImpactAnalyzer
             CollectConfigIdsIntoCatalog(canonicalCfg, snapshot, catalog);
         }
 
+        // 1b. Item and nested slot/grid/stackslot prototypes (_proto) — overwritten below when an ID is also a top-level entity
+        foreach (var tpl in snapshot.Items.Values)
+        {
+            if (tpl.ProtoId is { } protoId)
+            {
+                catalog.TryAdd(protoId, ("ItemPrototype", ResolveConfigIdName(snapshot, protoId)));
+            }
+
+            CollectItemPrototypeIdsIntoCatalog(tpl.Props, snapshot, catalog);
+        }
+
         // 2. Suits
         foreach (var trader in snapshot.Traders.Values)
         {
@@ -709,6 +720,7 @@ public static class ImpactAnalyzer
             "Location" => snapshot.Locations.Values.Any(l => MongoId.TryParse(l.Base.BaseId, out var lid) && lid == id),
             "Suit" => snapshot.Traders.Values.SelectMany(static t => t.Suits)
                 .Any(s => s.SuiteId == id || (MongoId.TryParse(s.Id, out var sid) && sid == id)),
+            "ItemPrototype" => HasItemPrototypeId(snapshot, id),
             _ => catalog.ContainsKey(id),
         };
 
@@ -750,6 +762,95 @@ public static class ImpactAnalyzer
 
                 break;
             }
+        }
+    }
+
+    private static void CollectItemPrototypeIdsIntoCatalog(
+        JsonElement element,
+        SptSnapshot snapshot,
+        Dictionary<MongoId, (string EntityKind, string DisplayName)> catalog)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if (string.Equals(prop.Name, "_proto", StringComparison.Ordinal)
+                        && prop.Value.ValueKind == JsonValueKind.String
+                        && prop.Value.GetString() is { Length: MongoId.HexLength } rawProto
+                        && MongoId.TryParse(rawProto, out var protoId))
+                    {
+                        catalog.TryAdd(protoId, ("ItemPrototype", ResolveConfigIdName(snapshot, protoId)));
+                    }
+                    else
+                    {
+                        CollectItemPrototypeIdsIntoCatalog(prop.Value, snapshot, catalog);
+                    }
+                }
+
+                break;
+
+            case JsonValueKind.Array:
+                foreach (var child in element.EnumerateArray())
+                {
+                    CollectItemPrototypeIdsIntoCatalog(child, snapshot, catalog);
+                }
+
+                break;
+        }
+    }
+
+    private static bool HasItemPrototypeId(SptSnapshot snapshot, MongoId id)
+    {
+        foreach (var tpl in snapshot.Items.Values)
+        {
+            if (tpl.ProtoId == id || ElementContainsPrototypeId(tpl.Props, id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ElementContainsPrototypeId(JsonElement element, MongoId id)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if (string.Equals(prop.Name, "_proto", StringComparison.Ordinal)
+                        && prop.Value.ValueKind == JsonValueKind.String
+                        && prop.Value.GetString() is { Length: MongoId.HexLength } rawProto
+                        && MongoId.TryParse(rawProto, out var protoId))
+                    {
+                        if (protoId == id)
+                        {
+                            return true;
+                        }
+                    }
+                    else if (ElementContainsPrototypeId(prop.Value, id))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case JsonValueKind.Array:
+                foreach (var child in element.EnumerateArray())
+                {
+                    if (ElementContainsPrototypeId(child, id))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            default:
+                return false;
         }
     }
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using SptDataDiff.Cli;
 using SptDataDiff.Core;
 using SptDataDiff.Core.Diffing;
 using SptDataDiff.Core.Impact;
@@ -241,6 +242,72 @@ public sealed class RenderingAndSchemaTests
         Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchNullIgnoredIds));
         Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchExtraProp));
         Assert.Null(WatchProfileLoader.Parse(nullExcludeWatchJson).ExcludeDirs);
+    }
+
+    [Fact]
+    public void Golden_Example_WatchProfile_Matches_Cli_Init_Output_Verbatim_And_Passes_WatchProfileLoader_And_TestJson_Schema()
+    {
+        var repoRoot = GetRepoRoot();
+        var goldenExamplePath = Path.Combine(repoRoot, "examples", "mod.watch.jsonc");
+        var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v1.schema.json");
+
+        Assert.True(File.Exists(goldenExamplePath), $"Missing golden example file: {goldenExamplePath}");
+        Assert.True(File.Exists(watchSchemaPath), $"Missing watch schema file: {watchSchemaPath}");
+
+        var goldenBytes = File.ReadAllBytes(goldenExamplePath);
+        Assert.False(goldenBytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }), "Golden example must be UTF-8 without BOM.");
+        var goldenText = Encoding.UTF8.GetString(goldenBytes);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spt_golden_init_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var exitCode = Program.Run(["init", "."], stdout, stderr, tempDir);
+            Assert.Equal(0, exitCode);
+            Assert.Empty(stderr.ToString());
+
+            var generatedPath = Path.Combine(tempDir, "mod.watch.jsonc");
+            var generatedBytes = File.ReadAllBytes(generatedPath);
+            var generatedText = Encoding.UTF8.GetString(generatedBytes);
+
+            Assert.Equal(goldenText, generatedText);
+            Assert.Equal(goldenBytes, generatedBytes);
+
+            var loadedGolden = WatchProfileLoader.Load(goldenExamplePath);
+            Assert.Equal(SchemaConstants.CurrentSchemaVersion, loadedGolden.SchemaVersion);
+            Assert.Null(loadedGolden.ExcludeDirs);
+            Assert.Single(loadedGolden.ScanDirs);
+            Assert.Empty(loadedGolden.WatchedParents);
+            Assert.Empty(loadedGolden.WatchedIds);
+            Assert.Empty(loadedGolden.IgnoredIds ?? []);
+            Assert.Empty(loadedGolden.WatchedProps);
+            Assert.Empty(loadedGolden.WatchedConfigs);
+
+            string commentStrippedInitJson;
+            using (var initDoc = JsonDocument.Parse(generatedText, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = false,
+            }))
+            {
+                commentStrippedInitJson = JsonSerializer.Serialize(initDoc.RootElement);
+            }
+
+            var pwshExe = ResolvePwshExecutable();
+            Assert.NotNull(pwshExe);
+            Assert.True(
+                RunPwshTestJson(pwshExe!, commentStrippedInitJson, watchSchemaPath, out var schemaErr),
+                $"CLI init / examples/mod.watch.jsonc failed watch-profile.v1.schema.json validation: {schemaErr}");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 
     private static string? ResolvePwshExecutable()

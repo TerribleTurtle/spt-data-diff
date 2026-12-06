@@ -13,23 +13,32 @@ namespace SptDataDiff.Cli;
 
 public static class Program
 {
+    private const string WatchProfileSchemaUrl =
+        "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v1.schema.json";
+
     public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
 
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr) =>
+        Run(args, stdout, stderr, Directory.GetCurrentDirectory());
+
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr, string workingDirectory)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(stdout);
         ArgumentNullException.ThrowIfNull(stderr);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
 
         try
         {
+            var fullWorkingDir = Path.GetFullPath(workingDirectory);
             var command = CliOptionsParser.Parse(args);
             return command switch
             {
                 HelpCommand help => RunHelp(help.Topic, stdout),
                 VersionCommand => RunVersion(stdout),
-                SnapshotCommand snapshot => RunSnapshot(snapshot, stdout),
-                DiffCommand diff => RunDiff(diff, stdout),
+                InitCommand init => RunInit(init, fullWorkingDir, stdout),
+                SnapshotCommand snapshot => RunSnapshot(snapshot, fullWorkingDir, stdout),
+                DiffCommand diff => RunDiff(diff, fullWorkingDir, stdout),
                 _ => throw new CliUsageException("Unhandled CLI command."),
             };
         }
@@ -67,18 +76,103 @@ public static class Program
         return 0;
     }
 
-    private static int RunSnapshot(SnapshotCommand cmd, TextWriter stdout)
+    private static int RunInit(InitCommand cmd, string fullWorkingDir, TextWriter stdout)
     {
-        var fullOutPath = Path.GetFullPath(cmd.OutputSnapshotPath);
+        var rawModPath = cmd.ModDirectory is null
+            ? fullWorkingDir
+            : Path.GetFullPath(cmd.ModDirectory, fullWorkingDir);
+        var fullModDir = Path.TrimEndingDirectorySeparator(rawModPath);
+
+        if (!Directory.Exists(fullModDir))
+        {
+            throw new DirectoryNotFoundException($"Mod directory not found: '{fullModDir}'.");
+        }
+
+        var fullOutPath = cmd.OutputPath is null
+            ? Path.Combine(fullModDir, "mod.watch.jsonc")
+            : Path.GetFullPath(cmd.OutputPath, fullWorkingDir);
+
+        if (Path.EndsInDirectorySeparator(fullOutPath))
+        {
+            throw new CliUsageException(
+                $"Output path '{fullOutPath}' is a directory; expected a watch profile file path.");
+        }
+
+        var outDir = Path.GetDirectoryName(fullOutPath);
+        if (string.IsNullOrEmpty(outDir))
+        {
+            throw new CliUsageException(
+                $"Output path '{fullOutPath}' must include a parent directory and file name.");
+        }
+
+        var relScanDir = Path.GetRelativePath(outDir, fullModDir);
+        if (Path.IsPathRooted(relScanDir))
+        {
+            throw new CliUsageException(
+                $"Cannot compute relative scanDirs path because mod directory '{fullModDir}' and output path '{fullOutPath}' are on different roots.");
+        }
+
+        if (Directory.Exists(fullOutPath))
+        {
+            throw new CliUsageException(
+                $"Output path '{fullOutPath}' is an existing directory; expected a watch profile file path.");
+        }
+
+        if (!cmd.Force && File.Exists(fullOutPath))
+        {
+            throw new IOException(
+                $"Watch profile already exists at '{fullOutPath}'. Pass '--force' to overwrite.");
+        }
+
+        var normalizedScanDir = relScanDir.Replace('\\', '/');
+        var rendered = RenderStarterWatchProfile(normalizedScanDir);
+
+        Directory.CreateDirectory(outDir);
+        File.WriteAllText(fullOutPath, rendered, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        stdout.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Created watch profile (schemaVersion: {SchemaConstants.CurrentSchemaVersion}) at '{fullOutPath}'."));
+        return 0;
+    }
+
+    private static string RenderStarterWatchProfile(string normalizedScanDir)
+    {
+        var encodedScanDirs = JsonSerializer.Serialize(new[] { normalizedScanDir });
+        var sb = new StringBuilder(640);
+        sb.Append("{\n");
+        sb.Append("  \"$schema\": \"").Append(WatchProfileSchemaUrl).Append("\",\n");
+        sb.Append(CultureInfo.InvariantCulture, $"  \"schemaVersion\": {SchemaConstants.CurrentSchemaVersion},\n");
+        sb.Append("  // Mod source directories scanned for 24-hex MongoId references (resolved from this file's folder).\n");
+        sb.Append("  // Omitting \"excludeDirs\" keeps the defaults: .*, bin, obj, dist, node_modules, schemas, tools, tests, *Tests*.\n");
+        sb.Append("  \"scanDirs\": ").Append(encodedScanDirs).Append(",\n");
+        sb.Append("  // Template _name values or 24-hex MongoIds whose item subtrees are watched (e.g. [\"Key\", \"ArmorPlate\"]).\n");
+        sb.Append("  \"watchedParents\": [],\n");
+        sb.Append("  // Extra 24-hex MongoIds to verify and monitor alongside scanned references.\n");
+        sb.Append("  \"watchedIds\": [],\n");
+        sb.Append("  // Custom mod-defined 24-hex MongoIds suppressed from BrokenId and change alerts.\n");
+        sb.Append("  \"ignoredIds\": [],\n");
+        sb.Append("  // Item spine or _props fields monitored across scoped items (e.g. [\"Weight\", \"MaximumNumberOfUsage\"]).\n");
+        sb.Append("  \"watchedProps\": [],\n");
+        sb.Append("  // SPT config files or selectors monitored for changes (e.g. [\"item.json:blacklist\", \"location.json\"]).\n");
+        sb.Append("  \"watchedConfigs\": []\n");
+        sb.Append("}\n");
+        return sb.ToString();
+    }
+
+    private static int RunSnapshot(SnapshotCommand cmd, string fullWorkingDir, TextWriter stdout)
+    {
+        var fullSptDataDir = Path.GetFullPath(cmd.SptDataDirectory, fullWorkingDir);
+        var fullOutPath = Path.GetFullPath(cmd.OutputSnapshotPath, fullWorkingDir);
         if (Directory.Exists(fullOutPath))
         {
             throw new CliUsageException(
                 $"Output path '{fullOutPath}' is an existing directory; expected a '.json.gz' file path.");
         }
 
-        EnsureOutputDoesNotOverlapInput(fullOutPath, cmd.SptDataDirectory);
+        EnsureOutputDoesNotOverlapInput(fullOutPath, fullSptDataDir);
 
-        var snapshot = SptDataLoader.LoadFromDirectory(cmd.SptDataDirectory);
+        var snapshot = SptDataLoader.LoadFromDirectory(fullSptDataDir);
         SnapshotCodec.Save(snapshot, fullOutPath);
 
         stdout.WriteLine(string.Create(
@@ -87,42 +181,54 @@ public static class Program
         return 0;
     }
 
-    private static int RunDiff(DiffCommand cmd, TextWriter stdout)
+    private static int RunDiff(DiffCommand cmd, string fullWorkingDir, TextWriter stdout)
     {
+        var fullBeforePath = Path.GetFullPath(cmd.BeforePath, fullWorkingDir);
+        var fullAfterPath = Path.GetFullPath(cmd.AfterPath, fullWorkingDir);
+        var fullWatchPath = cmd.Options.WatchProfilePath is { } rawWatchPath
+            ? Path.GetFullPath(rawWatchPath, fullWorkingDir)
+            : null;
+        var resolvedScanDirs = cmd.Options.ScanDirs
+            .Select(d => string.IsNullOrWhiteSpace(d) ? d : Path.GetFullPath(d, fullWorkingDir))
+            .ToArray();
+
         string? fullOutPath = null;
         if (cmd.OutputPath is not null)
         {
-            fullOutPath = Path.GetFullPath(cmd.OutputPath);
+            fullOutPath = Path.GetFullPath(cmd.OutputPath, fullWorkingDir);
             if (Directory.Exists(fullOutPath))
             {
                 throw new CliUsageException(
                     $"Output path '{fullOutPath}' is an existing directory; expected a file path.");
             }
 
-            EnsureOutputDoesNotOverlapInput(fullOutPath, cmd.BeforePath);
-            EnsureOutputDoesNotOverlapInput(fullOutPath, cmd.AfterPath);
-            if (cmd.Options.WatchProfilePath is { } rawWatchPath)
+            EnsureOutputDoesNotOverlapInput(fullOutPath, fullBeforePath);
+            EnsureOutputDoesNotOverlapInput(fullOutPath, fullAfterPath);
+            if (fullWatchPath is not null)
             {
-                EnsureOutputDoesNotOverlapInput(fullOutPath, rawWatchPath);
+                EnsureOutputDoesNotOverlapInput(fullOutPath, fullWatchPath);
             }
         }
 
-        var watchProfile = cmd.Options.WatchProfilePath is { } wp
-            ? WatchProfileLoader.Load(wp)
+        var watchProfile = fullWatchPath is not null
+            ? WatchProfileLoader.Load(fullWatchPath)
             : null;
 
-        ModDirectoryScanner.ValidateDirectoriesExist(cmd.Options.ScanDirs);
+        ModDirectoryScanner.ValidateDirectoriesExist(resolvedScanDirs);
         if (watchProfile is not null)
         {
             ModDirectoryScanner.ValidateDirectoriesExist(watchProfile.ScanDirs);
         }
 
-        var before = InputSourceResolver.Resolve(cmd.BeforePath);
-        var after = InputSourceResolver.Resolve(cmd.AfterPath);
+        var before = InputSourceResolver.Resolve(fullBeforePath);
+        var after = InputSourceResolver.Resolve(fullAfterPath);
 
-        var effectiveOptions = watchProfile is not null
-            ? cmd.Options with { WatchProfile = watchProfile }
-            : cmd.Options;
+        var effectiveOptions = cmd.Options with
+        {
+            ScanDirs = resolvedScanDirs,
+            WatchProfilePath = fullWatchPath,
+            WatchProfile = watchProfile,
+        };
 
         var report = SptDiffEngine.Diff(before, after, effectiveOptions);
 
@@ -176,6 +282,12 @@ public static class Program
         writer.WriteLine($"spt-data-diff (schemaVersion: {SchemaConstants.CurrentSchemaVersion})");
         writer.WriteLine("Usage:");
 
+        if (string.Equals(topic, "init", StringComparison.OrdinalIgnoreCase))
+        {
+            WriteInitUsage(writer);
+            return;
+        }
+
         if (string.Equals(topic, "snapshot", StringComparison.OrdinalIgnoreCase))
         {
             writer.WriteLine("  spt-data-diff snapshot <spt-data-dir> <out.json.gz>");
@@ -189,11 +301,21 @@ public static class Program
             return;
         }
 
+        writer.WriteLine("  spt-data-diff init [mod-dir] [--out <file>] [--force]");
         writer.WriteLine("  spt-data-diff snapshot <spt-data-dir> <out.json.gz>");
         writer.WriteLine("  spt-data-diff diff <before> <after> [options]");
         writer.WriteLine("  spt-data-diff --help | --version");
         writer.WriteLine();
         WriteDiffUsage(writer);
+    }
+
+    private static void WriteInitUsage(TextWriter writer)
+    {
+        writer.WriteLine("  spt-data-diff init [mod-dir] [--out <file>] [--force]");
+        writer.WriteLine();
+        writer.WriteLine("Init options:");
+        writer.WriteLine("  -o, --out <file>               Output watch profile path (default: <mod-dir>/mod.watch.jsonc)");
+        writer.WriteLine("      --force                    Overwrite existing watch profile file");
     }
 
     private static void WriteDiffUsage(TextWriter writer)

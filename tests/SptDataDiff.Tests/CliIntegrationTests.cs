@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using SptDataDiff.Cli;
+using SptDataDiff.Core.Impact;
 using SptDataDiff.Tests.Fixtures;
 
 namespace SptDataDiff.Tests;
@@ -207,6 +208,14 @@ public sealed class CliIntegrationTests
     [InlineData("diff", "a", "b", "--min-loot-pct", "NaN")]
     [InlineData("diff", "a", "b", "--unknown-flag")]
     [InlineData("diff", "a", "b", "--out")]
+    [InlineData("init", "nonexistent_mod_dir_xyz")]
+    [InlineData("init", "   ")]
+    [InlineData("init", "dir_a", "extra_arg")]
+    [InlineData("init", "--unknown-flag")]
+    [InlineData("init", "--out")]
+    [InlineData("init", "--out", "   ")]
+    [InlineData("init", "--out", "a.jsonc", "-o", "b.jsonc")]
+    [InlineData("init", "--force=notabool")]
     public void Invalid_Cli_Arguments_Or_Missing_Paths_Exit_Two_With_Stderr_Message(params string[] args)
     {
         var (exitCode, stdout, stderr) = RunCli(args);
@@ -239,6 +248,9 @@ public sealed class CliIntegrationTests
     [Theory]
     [InlineData("snapshot", "--help")]
     [InlineData("diff", "--help")]
+    [InlineData("init", "--help")]
+    [InlineData("init", "-h")]
+    [InlineData("help", "init")]
     public void Subcommand_Help_Exits_Zero(params string[] args)
     {
         var (exitCode, stdout, stderr) = RunCli(args);
@@ -356,11 +368,198 @@ public sealed class CliIntegrationTests
         }
     }
 
+    [Fact]
+    public void Init_Generates_Valid_Starter_WatchProfile_And_Works_EndToEnd_With_Diff_Watch()
+    {
+        using var builder = new TestSptDataBuilder();
+        var liveDir = builder.BuildDefaultDataset();
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_init_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "my_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(modDir, "src", "Mod.cs"),
+                $"public static class ModIds {{ public const string Gun = \"{TestSptDataBuilder.WeaponItemId}\"; }}\n",
+                new UTF8Encoding(false));
+
+            var (initExit, initOut, initErr) = RunCli("init", modDir);
+            Assert.Equal(0, initExit);
+            Assert.Empty(initErr);
+            Assert.Contains("schemaVersion: 1", initOut, StringComparison.Ordinal);
+
+            var expectedWatchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            Assert.True(File.Exists(expectedWatchPath));
+
+            var loaded = WatchProfileLoader.Load(expectedWatchPath);
+            Assert.Equal(1, loaded.SchemaVersion);
+            Assert.Null(loaded.ExcludeDirs);
+            Assert.Single(loaded.ScanDirs);
+            Assert.Empty(loaded.WatchedParents);
+            Assert.Empty(loaded.WatchedIds);
+            Assert.Empty(loaded.IgnoredIds ?? []);
+            Assert.Empty(loaded.WatchedProps);
+            Assert.Empty(loaded.WatchedConfigs);
+
+            var (diffExit, diffOut, diffErr) = RunCli(
+                "diff", liveDir, liveDir, "--watch", expectedWatchPath, "--exit-code");
+            Assert.Equal(0, diffExit);
+            Assert.Empty(diffErr);
+            Assert.Contains("Verified References", diffOut, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Init_Injects_WorkingDirectory_Encodes_EscapeSensitive_Relative_ScanDirs_Creates_ParentDirs_And_Enforces_Overwrite_And_Path_Guards()
+    {
+        using var builder = new TestSptDataBuilder();
+        var liveDir = builder.BuildDefaultDataset();
+
+        var originalCwd = Environment.CurrentDirectory;
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_init_safety_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "tags", "foo");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+        Directory.CreateDirectory(Path.Combine(modDir, "tests"));
+        try
+        {
+            // Valid ID in src/, fake broken ID in tests/ to prove omitted excludeDirs preserves default test exclusion
+            File.WriteAllText(
+                Path.Combine(modDir, "src", "Mod.cs"),
+                $"public static class TagsFooMod {{ public const string Valid = \"{TestSptDataBuilder.WeaponItemId}\"; }}\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modDir, "tests", "ModTests.cs"),
+                "public static class TagsFooTests { public const string SyntheticTestOnly = \"10000000000000000000beef\"; }\n",
+                new UTF8Encoding(false));
+
+            // 1. Default [mod-dir] uses injected workingDirectory without mutating Environment.CurrentDirectory
+            var (defaultExit, defaultOut, defaultErr) = RunCliInDir(modDir, "init");
+            Assert.Equal(originalCwd, Environment.CurrentDirectory);
+            Assert.Equal(0, defaultExit);
+            Assert.Empty(defaultErr);
+
+            var defaultWatchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            Assert.True(File.Exists(defaultWatchPath));
+            var defaultBytes = File.ReadAllBytes(defaultWatchPath);
+            Assert.False(defaultBytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }), "Expected UTF-8 without BOM.");
+
+            var defaultText = Encoding.UTF8.GetString(defaultBytes);
+            Assert.DoesNotContain("\r\n", defaultText, StringComparison.Ordinal);
+            Assert.Contains("\"scanDirs\": [\".\"]", defaultText, StringComparison.Ordinal);
+            Assert.Contains("excludeDirs", defaultText, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"excludeDirs\":", defaultText, StringComparison.Ordinal);
+            Assert.Contains(defaultWatchPath, defaultOut, StringComparison.Ordinal);
+
+            // 2. Refuse overwrite without --force (exit 2), then overwrite cleanly with --force (exit 0)
+            const string customContent = "// custom user edit\n{\"schemaVersion\":1}\n";
+            File.WriteAllText(defaultWatchPath, customContent, new UTF8Encoding(false));
+
+            var (refuseExit, refuseOut, refuseErr) = RunCliInDir(modDir, "init");
+            Assert.Equal(2, refuseExit);
+            Assert.Empty(refuseOut);
+            Assert.Contains("--force", refuseErr, StringComparison.Ordinal);
+            Assert.Equal(customContent, File.ReadAllText(defaultWatchPath, Encoding.UTF8));
+
+            var (forceExit, _, forceErr) = RunCliInDir(modDir, "init", "--force");
+            Assert.Equal(0, forceExit);
+            Assert.Empty(forceErr);
+            Assert.Equal(defaultText, File.ReadAllText(defaultWatchPath, Encoding.UTF8));
+
+            var (selfDiffExit, selfDiffOut, selfDiffErr) = RunCliInDir(
+                modDir, "diff", liveDir, liveDir, "--watch", "./mod.watch.jsonc", "--exit-code");
+            Assert.Equal(0, selfDiffExit);
+            Assert.Empty(selfDiffErr);
+            Assert.Contains("Verified References", selfDiffOut, StringComparison.Ordinal);
+
+            // 3. Escape-sensitive folder names ('tags', 'foo' -> \t, \f if unescaped on Windows) + missing --out parent dir creation
+            var siblingWatchPath = Path.Combine(tempRoot, "profiles", "mod.watch.jsonc");
+            var (relExit, _, relErr) = RunCliInDir(tempRoot, "init", Path.Combine("tags", "foo"), "--out", Path.Combine("profiles", "mod.watch.jsonc"));
+            Assert.Equal(0, relExit);
+            Assert.Empty(relErr);
+            Assert.True(File.Exists(siblingWatchPath));
+
+            var siblingText = File.ReadAllText(siblingWatchPath, Encoding.UTF8);
+            Assert.Contains("\"scanDirs\": [\"../tags/foo\"]", siblingText, StringComparison.Ordinal);
+
+            var loadedSibling = WatchProfileLoader.Load(siblingWatchPath);
+            Assert.Null(loadedSibling.ExcludeDirs);
+            Assert.Equal([Path.GetFullPath(modDir)], loadedSibling.ScanDirs);
+
+            // End-to-end diff --watch using init-generated sibling profile: src/ verified, tests/ skipped by default exclusions
+            var (diffExit, diffOut, diffErr) = RunCli(
+                "diff", liveDir, liveDir, "--watch", siblingWatchPath, "--exit-code");
+            Assert.Equal(0, diffExit);
+            Assert.Empty(diffErr);
+            Assert.Contains("Verified References", diffOut, StringComparison.Ordinal);
+
+            // 4. Directory --out errors (existing directory and trailing directory separator) exit 2
+            var existingDirOut = Path.Combine(tempRoot, "existing_out_dir");
+            Directory.CreateDirectory(existingDirOut);
+            var (dirOutExit, dirOutStdout, dirOutStderr) = RunCliInDir(tempRoot, "init", modDir, "--out", existingDirOut);
+            Assert.Equal(2, dirOutExit);
+            Assert.Empty(dirOutStdout);
+            Assert.Contains("directory", dirOutStderr, StringComparison.OrdinalIgnoreCase);
+
+            var trailingSlashDir = Path.Combine(tempRoot, "trailing_slash_out") + Path.DirectorySeparatorChar;
+            var (slashExit, slashStdout, slashStderr) = RunCliInDir(tempRoot, "init", modDir, "--out", trailingSlashDir);
+            Assert.Equal(2, slashExit);
+            Assert.Empty(slashStdout);
+            Assert.Contains("directory", slashStderr, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(Path.Combine(tempRoot, "trailing_slash_out")));
+
+            // 5. Cross-drive error on Windows exits 2 without touching target drive
+            if (OperatingSystem.IsWindows())
+            {
+                var currentRoot = Path.GetPathRoot(modDir);
+                var otherDriveRoot = string.Equals(currentRoot, "Z:\\", StringComparison.OrdinalIgnoreCase)
+                    ? "Y:\\"
+                    : "Z:\\";
+                var crossDriveOut = Path.Combine(otherDriveRoot, "spt_cross_drive_test", "mod.watch.jsonc");
+
+                var (crossExit, crossStdout, crossStderr) = RunCliInDir(tempRoot, "init", modDir, "--out", crossDriveOut);
+                Assert.Equal(2, crossExit);
+                Assert.Empty(crossStdout);
+                Assert.Contains("different roots", crossStderr, StringComparison.Ordinal);
+            }
+
+            // 6. Top-level --help lists 'init'
+            var (topHelpExit, topHelpOut, topHelpErr) = RunCli("--help");
+            Assert.Equal(0, topHelpExit);
+            Assert.Empty(topHelpErr);
+            Assert.Contains("spt-data-diff init [mod-dir] [--out <file>] [--force]", topHelpOut, StringComparison.Ordinal);
+
+            Assert.Equal(originalCwd, Environment.CurrentDirectory);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static (int ExitCode, string Stdout, string Stderr) RunCli(params string[] args)
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
         var exitCode = Program.Run(args, stdout, stderr);
+        return (exitCode, stdout.ToString(), stderr.ToString());
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunCliInDir(string workingDirectory, params string[] args)
+    {
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var exitCode = Program.Run(args, stdout, stderr, workingDirectory);
         return (exitCode, stdout.ToString(), stderr.ToString());
     }
 }

@@ -2,6 +2,20 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [0.3.0] - 2026-12-06
+
+Starter watch-profile generation and a 3-step modder Quickstart (`schemaVersion: 1`).
+
+### Added
+
+- `init` command (`spt-data-diff init [mod-dir] [--out <file>] [--force]`) to create a commented starter `mod.watch.jsonc` profile with JSON-encoded `/`-relative `scanDirs` and default directory exclusions preserved.
+- Golden starter watch profile at `examples/mod.watch.jsonc` verified verbatim against `spt-data-diff init .` output and `schemas/watch-profile.v1.schema.json`.
+
+### Changed
+
+- Indexed item and nested slot, grid, and stack-slot `_proto` MongoIds as `ItemPrototype` entities in `ImpactAnalyzer` so custom item mods do not trigger false `BrokenId` alerts on vanilla EFT slot prototypes.
+- Rewrote `README.md` usage docs into a 3-step Quickstart covering external `SPT_Data` snapshots, `spt-data-diff init` + day-one self-diff MongoId checks, and SPT update impact triage / CI gating.
+
 ## [0.2.1] - 2026-12-06
 
 Documentation, NuGet package metadata, and JSON Schema `$id` fixes while preserving `schemaVersion: 1` compatibility.
