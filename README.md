@@ -20,33 +20,52 @@ dotnet tool install --global SptDataDiff.Cli
 
 To install from the release `.nupkg` asset instead, run `dotnet tool install --global --add-source ./path-to-nupkg-dir SptDataDiff.Cli`.
 
-## Usage
+## Quickstart
+
+### 1. Snapshot `SPT_Data` outside your mod repo
+
+Install `spt-data-diff`, then save a `.json.gz` baseline from your read-only `SPT_Data` directory to a folder outside your mod repo (do not commit snapshots to git):
 
 ```bash
-# Save a snapshot of a read-only SPT_Data directory
-spt-data-diff snapshot "./SPT_Data" "./spt_416.json.gz"
+spt-data-diff snapshot "/path/to/SPT/SPT_Data" "/path/to/snapshots/spt_416.json.gz"
+```
 
-# Diff an older snapshot against a live SPT_Data directory
-spt-data-diff diff "./spt_412.json.gz" "./SPT_Data"
+### 2. Initialize a watch profile and run a day-one self-diff
 
-# Filter to Key items and scan a mod folder in CI (exit 1 on changes or alerts)
-spt-data-diff diff "./spt_412.json.gz" "./spt_416.json.gz" \
-  --parent Key \
-  --scan-dir "../keys-in-loot" \
+From your mod root, generate [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) and diff the baseline snapshot against itself with `--exit-code` to check every referenced 24-hex MongoId today:
+
+```bash
+spt-data-diff init
+spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/snapshots/spt_416.json.gz" \
+  --watch "./mod.watch.jsonc" \
   --exit-code
+```
 
-# Emit JSON using a watch profile
-spt-data-diff diff "./spt_412.json.gz" "./spt_416.json.gz" \
+With identical inputs, all six data sections are empty: `--exit-code` returns `0` when every scanned ID resolves, or `1` if a `BrokenId` is found. Check the reported `file:line` before touching `ignoredIds`. Only ignore IDs that your mod defines itself, never a mistyped BSG or SPT template ID.
+
+### 3. Diff the next SPT update and read Mod Impact
+
+Compare your baseline snapshot against the new SPT release (`SPT_Data` directory or `.json.gz` snapshot) with `--watch` and read the `## Mod Impact` section (`Removed`, `BrokenId`, `NewWatchedDescendant`, `Modified`):
+
+```bash
+spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/SPT_New/SPT_Data" \
+  --watch "./mod.watch.jsonc"
+```
+
+Across SPT updates, `--exit-code` returns `1` on any rendered section change, not only mod alerts. In CI, check `impact.alerts` via `--format json` (or narrow sections with `--section` and `--parent`):
+
+```bash
+spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/snapshots/spt_417.json.gz" \
   --watch "./mod.watch.jsonc" \
   --format json \
   --out "./diff-report.json"
 ```
 
-Run `spt-data-diff --help` for the full flag list (including `--section`, `--min-price-pct`, `--min-price-rub`, and `--min-loot-pct`) and exit codes. JSON reports and watch profiles (`schemaVersion: 1`) validate against [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json).
+Run `spt-data-diff --help` (or `spt-data-diff init --help`) for the full flag list (including `--section`, `--parent`, `--scan-dir`, `--min-price-pct`, `--min-price-rub`, and `--min-loot-pct`) and exit codes. JSON reports and watch profiles (`schemaVersion: 1`) validate against [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json).
 
 ### Watch profiles
 
-Save mod scan paths, parent filters, explicit IDs, and SPT config rules in a `.jsonc` file (`--watch ./mod.watch.jsonc`):
+`spt-data-diff init` writes a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) with `"scanDirs": ["."]`. Add parent filters, explicit or ignored IDs, item properties, or SPT config selectors for what your mod touches:
 
 ```jsonc
 {

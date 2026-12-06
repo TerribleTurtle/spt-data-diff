@@ -23,6 +23,11 @@ internal sealed record HelpCommand(string? Topic = null) : ParsedCommand;
 
 internal sealed record VersionCommand : ParsedCommand;
 
+internal sealed record InitCommand(
+    string? ModDirectory,
+    string? OutputPath,
+    bool Force) : ParsedCommand;
+
 internal sealed record SnapshotCommand(
     string SptDataDirectory,
     string OutputSnapshotPath) : ParsedCommand;
@@ -60,11 +65,83 @@ internal static class CliOptionsParser
 
         return first switch
         {
+            "init" => ParseInit(args),
             "snapshot" => ParseSnapshot(args),
             "diff" => ParseDiff(args),
             _ => throw new CliUsageException(
                 $"Unknown command: '{first}'. Run 'spt-data-diff --help' for usage."),
         };
+    }
+
+    private static ParsedCommand ParseInit(IReadOnlyList<string> args)
+    {
+        var positionals = new List<string>(1);
+        string? outputPath = null;
+        var force = false;
+        var endOfOptions = false;
+
+        for (var i = 1; i < args.Count; i++)
+        {
+            var token = args[i];
+            if (!endOfOptions && token == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+
+            if (!endOfOptions && token is "-h" or "--help")
+            {
+                return new HelpCommand("init");
+            }
+
+            if (!endOfOptions && token.StartsWith('-'))
+            {
+                var (optName, inlineVal) = SplitOptionToken(token);
+                switch (optName)
+                {
+                    case "-o":
+                    case "--out":
+                    {
+                        if (outputPath is not null)
+                        {
+                            throw new CliUsageException("Duplicate '--out' option.");
+                        }
+
+                        outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
+                        break;
+                    }
+
+                    case "--force":
+                        force = ParseFlagBool(optName, inlineVal);
+                        break;
+
+                    default:
+                        throw new CliUsageException($"Unknown option '{optName}' for 'init'.");
+                }
+
+                continue;
+            }
+
+            positionals.Add(token);
+        }
+
+        if (positionals.Count > 1)
+        {
+            throw new CliUsageException($"Unexpected extra argument '{positionals[1]}' for 'init'.");
+        }
+
+        string? modDirectory = null;
+        if (positionals.Count == 1)
+        {
+            if (string.IsNullOrWhiteSpace(positionals[0]))
+            {
+                throw new CliUsageException("Argument '[mod-dir]' for 'init' must not be empty or whitespace.");
+            }
+
+            modDirectory = positionals[0];
+        }
+
+        return new InitCommand(modDirectory, outputPath, force);
     }
 
     private static ParsedCommand ParseSnapshot(IReadOnlyList<string> args)

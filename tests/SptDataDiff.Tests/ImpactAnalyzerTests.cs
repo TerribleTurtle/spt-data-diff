@@ -1035,4 +1035,81 @@ public sealed class ImpactAnalyzerTests
         Assert.NotNull(report.Impact);
         Assert.Equal(1, report.Impact!.VerifiedIdCount);
     }
+
+    [Fact]
+    public void ImpactAnalyzer_Verifies_Item_And_Slot_Prototype_MongoIds_And_Alerts_When_Prototype_Removed()
+    {
+        using var builder = new TestSptDataBuilder();
+        var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+        var stackSlotProtoId = MongoId.Parse("10000000000000000000aa01");
+        var spineProtoOnlyId = MongoId.Parse("10000000000000000000aa02");
+
+        using var boxPropsDoc = JsonDocument.Parse(
+            $$"""
+            {
+              "StackSlots": [
+                {
+                  "_name": "cartridges",
+                  "_proto": "{{stackSlotProtoId}}",
+                  "_max_count": 30
+                }
+              ]
+            }
+            """);
+
+        var itemsBefore = new Dictionary<MongoId, ItemTemplate>(baseSnap.Items)
+        {
+            [TestSptDataBuilder.WeaponItemId] = baseSnap.Items[TestSptDataBuilder.WeaponItemId] with
+            {
+                ProtoId = spineProtoOnlyId,
+                Props = boxPropsDoc.RootElement.Clone(),
+            },
+            // Dorm206KeyId uses AmmoItemId as ProtoId -> AmmoItemId must remain EntityKind "Item", not "ItemPrototype"
+            [TestSptDataBuilder.Dorm206KeyId] = baseSnap.Items[TestSptDataBuilder.Dorm206KeyId] with
+            {
+                ProtoId = TestSptDataBuilder.AmmoItemId,
+            },
+        };
+        var snapBefore = baseSnap with { Items = itemsBefore };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [stackSlotProtoId.Value, spineProtoOnlyId.Value, TestSptDataBuilder.AmmoItemId.Value],
+            WatchedProps: [],
+            WatchedConfigs: []);
+
+        // 1. Self-diff: both prototype IDs resolve as ItemPrototype, while real Item keeps EntityKind "Item"
+        var selfReport = SptDiffEngine.Diff(snapBefore, snapBefore, new DiffOptions { WatchProfile = profile });
+        Assert.NotNull(selfReport.Impact);
+        Assert.Empty(selfReport.Impact!.Alerts);
+        Assert.Equal(3, selfReport.Impact.VerifiedIdCount);
+        Assert.Contains(selfReport.Impact.VerifiedIds, v => v.Id == stackSlotProtoId && v.EntityKind == "ItemPrototype");
+        Assert.Contains(selfReport.Impact.VerifiedIds, v => v.Id == spineProtoOnlyId && v.EntityKind == "ItemPrototype");
+        Assert.Contains(selfReport.Impact.VerifiedIds, v => v.Id == TestSptDataBuilder.AmmoItemId && v.EntityKind == "Item");
+
+        // 2. Upgrade diff where stackSlotProtoId disappears from items (even if mentioned in configs) -> Removed alert
+        using var afterBlacklistCfg = JsonDocument.Parse($$"""{ "blacklist": ["{{stackSlotProtoId}}"] }""");
+        var itemsAfter = new Dictionary<MongoId, ItemTemplate>(itemsBefore)
+        {
+            [TestSptDataBuilder.WeaponItemId] = itemsBefore[TestSptDataBuilder.WeaponItemId] with
+            {
+                Props = baseSnap.Items[TestSptDataBuilder.WeaponItemId].Props,
+            },
+        };
+        var configsAfter = new Dictionary<string, JsonElement>(baseSnap.Configs, StringComparer.Ordinal)
+        {
+            ["item.json"] = afterBlacklistCfg.RootElement.Clone(),
+        };
+        var snapAfter = baseSnap with { Items = itemsAfter, Configs = configsAfter };
+
+        var upgradeReport = SptDiffEngine.Diff(snapBefore, snapAfter, new DiffOptions { WatchProfile = profile });
+        Assert.NotNull(upgradeReport.Impact);
+        var removedAlert = Assert.Single(upgradeReport.Impact!.Alerts, a => a.Kind == ImpactAlertKind.Removed);
+        Assert.Equal(stackSlotProtoId.Value, removedAlert.Target);
+        Assert.Equal("ItemPrototype", removedAlert.EntityKind);
+    }
 }
