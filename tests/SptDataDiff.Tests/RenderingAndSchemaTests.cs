@@ -39,6 +39,7 @@ public sealed class RenderingAndSchemaTests
         var markdown = MarkdownDiffRenderer.Render(report);
 
         Assert.DoesNotContain("\r\n", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2014", markdown, StringComparison.Ordinal);
         Assert.Contains("# SPT Data Diff Report", markdown, StringComparison.Ordinal);
         Assert.Contains("No changes detected", markdown, StringComparison.Ordinal);
         Assert.Contains("| Items | No changes |", markdown, StringComparison.Ordinal);
@@ -53,6 +54,7 @@ public sealed class RenderingAndSchemaTests
         var markdown = MarkdownDiffRenderer.Render(richReport);
 
         Assert.DoesNotContain("\r\n", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2014", markdown, StringComparison.Ordinal);
         Assert.Contains("# SPT Data Diff Report", markdown, StringComparison.Ordinal);
         Assert.Contains("Parent filter(s):", markdown, StringComparison.Ordinal);
         Assert.Contains("Unresolved parent filter(s):", markdown, StringComparison.Ordinal);

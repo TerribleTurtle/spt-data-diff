@@ -34,7 +34,7 @@ public static class MarkdownDiffRenderer
         if (report.UnresolvedParentFilters.Count > 0)
         {
             var unresolved = string.Join(", ", report.UnresolvedParentFilters.Select(static f => $"`{EscapeInlineCode(f)}`"));
-            Line(sb, $"- **Warning — Unresolved parent filter(s):** {unresolved}");
+            Line(sb, $"- **Warning: Unresolved parent filter(s):** {unresolved}");
         }
 
         Line(
@@ -165,7 +165,7 @@ public static class MarkdownDiffRenderer
             foreach (var alert in impact.Alerts)
             {
                 var label = !string.IsNullOrWhiteSpace(alert.DisplayName)
-                    ? $" — {EscapeInlineText(alert.DisplayName)} ({alert.EntityKind ?? "Unknown"})"
+                    ? $" - {EscapeInlineText(alert.DisplayName)} ({alert.EntityKind ?? "Unknown"})"
                     : alert.EntityKind is { Length: > 0 } ek
                         ? $" ({ek})"
                         : string.Empty;
@@ -208,7 +208,7 @@ public static class MarkdownDiffRenderer
                 var parent = item.ParentId is { } pid
                     ? $", parent: {EscapeInlineText(item.ParentDisplayName ?? pid.Value)} (`{pid.Value}`)"
                     : string.Empty;
-                Line(sb, $"- **{EscapeInlineText(item.DisplayName)}** ({EscapeInlineText(item.ShortName)}) — `{item.Id.Value}` [{item.Type}{parent}]");
+                Line(sb, $"- **{EscapeInlineText(item.DisplayName)}** ({EscapeInlineText(item.ShortName)}) - `{item.Id.Value}` [{item.Type}{parent}]");
             }
         }
 
@@ -222,7 +222,7 @@ public static class MarkdownDiffRenderer
                 var parent = item.ParentId is { } pid
                     ? $", parent: {EscapeInlineText(item.ParentDisplayName ?? pid.Value)} (`{pid.Value}`)"
                     : string.Empty;
-                Line(sb, $"- **{EscapeInlineText(item.DisplayName)}** ({EscapeInlineText(item.ShortName)}) — `{item.Id.Value}` [{item.Type}{parent}]");
+                Line(sb, $"- **{EscapeInlineText(item.DisplayName)}** ({EscapeInlineText(item.ShortName)}) - `{item.Id.Value}` [{item.Type}{parent}]");
             }
         }
 
@@ -233,7 +233,7 @@ public static class MarkdownDiffRenderer
             Line(sb);
             foreach (var mod in items.Modified)
             {
-                Line(sb, $"- **{EscapeInlineText(mod.DisplayName)}** ({EscapeInlineText(mod.ShortName)}) — `{mod.Id.Value}` [{mod.Type}]");
+                Line(sb, $"- **{EscapeInlineText(mod.DisplayName)}** ({EscapeInlineText(mod.ShortName)}) - `{mod.Id.Value}` [{mod.Type}]");
                 foreach (var sc in mod.SpineChanges)
                 {
                     Line(sb, $"  - `{EscapeInlineCode(sc.Field)}`: `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
@@ -546,7 +546,7 @@ public static class MarkdownDiffRenderer
             Line(sb);
             foreach (var q in quests.Added)
             {
-                Line(sb, $"- **{EscapeInlineText(q.DisplayName)}** (`{q.Id.Value}`) — {EscapeInlineText(q.TraderDisplayName)}, {EscapeInlineText(q.LocationDisplayName)} [{q.Type}]");
+                Line(sb, $"- **{EscapeInlineText(q.DisplayName)}** (`{q.Id.Value}`) - {EscapeInlineText(q.TraderDisplayName)}, {EscapeInlineText(q.LocationDisplayName)} [{q.Type}]");
             }
         }
 
@@ -557,14 +557,14 @@ public static class MarkdownDiffRenderer
             Line(sb);
             foreach (var q in quests.Removed)
             {
-                Line(sb, $"- **{EscapeInlineText(q.DisplayName)}** (`{q.Id.Value}`) — {EscapeInlineText(q.TraderDisplayName)}, {EscapeInlineText(q.LocationDisplayName)} [{q.Type}]");
+                Line(sb, $"- **{EscapeInlineText(q.DisplayName)}** (`{q.Id.Value}`) - {EscapeInlineText(q.TraderDisplayName)}, {EscapeInlineText(q.LocationDisplayName)} [{q.Type}]");
             }
         }
 
         foreach (var mod in quests.Modified)
         {
             Line(sb);
-            Line(sb, $"### {EscapeInlineText(mod.DisplayName)} (`{mod.Id.Value}`) — {EscapeInlineText(mod.TraderDisplayName)}");
+            Line(sb, $"### {EscapeInlineText(mod.DisplayName)} (`{mod.Id.Value}`) - {EscapeInlineText(mod.TraderDisplayName)}");
             Line(sb);
 
             foreach (var sc in mod.ScalarChanges)
