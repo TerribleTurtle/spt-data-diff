@@ -10,20 +10,24 @@
   ],
   "properties": {
     "$schema": {
-      "type": "string"
+      "type": "string",
+      "description": "Optional JSON Schema URI or relative path for editor validation."
     },
     "schemaVersion": {
       "type": "integer",
-      "const": 1
+      "const": 1,
+      "description": "Watch profile schema version (must be 1)."
     },
     "scanDirs": {
       "type": "array",
+      "description": "Mod source directories to scan for 24-hex MongoId references (relative paths resolve from this watch file's directory).",
       "items": {
         "type": "string",
         "minLength": 1
       }
     },
     "excludeDirs": {
+      "description": "Directory name or relative path wildcard patterns to skip during scanning. Omit or set to null to use defaults (.*, bin, obj, dist, node_modules, schemas, tools, tests, *Tests*); providing an array replaces the default list.",
       "anyOf": [
         {
           "type": "array",
@@ -39,6 +43,7 @@
     },
     "watchedParents": {
       "type": "array",
+      "description": "Template _name values or 24-hex MongoIds whose item subtrees are monitored for new descendants and watchedProps changes.",
       "items": {
         "type": "string",
         "minLength": 1
@@ -46,12 +51,21 @@
     },
     "watchedIds": {
       "type": "array",
+      "description": "Explicit 24-hex MongoIds to verify and monitor for removals or mutations alongside scanned references.",
+      "items": {
+        "$ref": "#/$defs/mongoId"
+      }
+    },
+    "ignoredIds": {
+      "type": "array",
+      "description": "Custom or intentionally excluded 24-hex MongoIds suppressed from impact verification and alerts.",
       "items": {
         "$ref": "#/$defs/mongoId"
       }
     },
     "watchedProps": {
       "type": "array",
+      "description": "Item spine or _props field names/paths monitored for changes across scoped items (or all modified items when no entity scope is configured).",
       "items": {
         "type": "string",
         "minLength": 1
@@ -59,6 +73,7 @@
     },
     "watchedConfigs": {
       "type": "array",
+      "description": "SPT config file or sub-path selectors (for example 'item.json:blacklist' or 'location.json') monitored for removals or changes.",
       "items": {
         "type": "string",
         "minLength": 1
@@ -68,6 +83,7 @@
   "$defs": {
     "mongoId": {
       "type": "string",
+      "description": "24-character hexadecimal MongoId string without surrounding whitespace.",
       "pattern": "^[0-9a-fA-F]{24}$"
     }
   }

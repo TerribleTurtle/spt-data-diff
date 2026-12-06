@@ -38,12 +38,48 @@ public static class ModDirectoryScanner
         "tools",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+    public static void ValidateDirectoriesExist(IEnumerable<string> directories)
+    {
+        ArgumentNullException.ThrowIfNull(directories);
+
+        foreach (var rawDir in directories)
+        {
+            if (string.IsNullOrWhiteSpace(rawDir))
+            {
+                continue;
+            }
+
+            var rootPath = Path.GetFullPath(rawDir);
+            if (!Directory.Exists(rootPath))
+            {
+                throw new DirectoryNotFoundException($"Mod scan directory not found: '{rootPath}'.");
+            }
+        }
+    }
+
     public static ModScanResult ScanDirectories(
         IReadOnlyList<string> directories,
         bool includeTests = false,
-        IReadOnlyList<string>? excludeDirsOverride = null)
+        IReadOnlyList<string>? excludeDirsOverride = null,
+        IReadOnlyList<string>? excludeFiles = null)
     {
         ArgumentNullException.ThrowIfNull(directories);
+
+        var excludedFiles = new HashSet<string>(PathComparer);
+        if (excludeFiles is not null)
+        {
+            foreach (var rawExclude in excludeFiles)
+            {
+                if (string.IsNullOrWhiteSpace(rawExclude))
+                {
+                    continue;
+                }
+
+                var canonicalExclude = ResolveCanonicalFilePath(rawExclude, parentAlreadyCanonical: false)
+                    ?? Path.GetFullPath(rawExclude);
+                excludedFiles.Add(canonicalExclude);
+            }
+        }
 
         var visitedDirs = new HashSet<string>(PathComparer);
         var visitedFiles = new HashSet<string>(PathComparer);
@@ -68,7 +104,16 @@ public static class ModDirectoryScanner
                 continue;
             }
 
-            WalkDirectory(canonicalRoot, canonicalRoot, depth: 0, includeTests, excludeDirsOverride, visitedDirs, visitedFiles, refsById);
+            WalkDirectory(
+                canonicalRoot,
+                canonicalRoot,
+                depth: 0,
+                includeTests,
+                excludeDirsOverride,
+                excludedFiles,
+                visitedDirs,
+                visitedFiles,
+                refsById);
         }
 
         var frozenRefs = new SortedDictionary<MongoId, IReadOnlyList<SourceProvenance>>();
@@ -90,6 +135,7 @@ public static class ModDirectoryScanner
         int depth,
         bool includeTests,
         IReadOnlyList<string>? excludeDirsOverride,
+        HashSet<string> excludedFiles,
         HashSet<string> visitedDirs,
         HashSet<string> visitedFiles,
         SortedDictionary<MongoId, HashSet<(string File, int Line)>> refsById)
@@ -105,8 +151,8 @@ public static class ModDirectoryScanner
                 continue;
             }
 
-            var canonicalFile = ResolveCanonicalFilePath(file);
-            if (canonicalFile is null || !visitedFiles.Add(canonicalFile))
+            var canonicalFile = ResolveCanonicalFilePath(file, parentAlreadyCanonical: true);
+            if (canonicalFile is null || excludedFiles.Contains(canonicalFile) || !visitedFiles.Add(canonicalFile))
             {
                 continue;
             }
@@ -146,36 +192,87 @@ public static class ModDirectoryScanner
                 continue;
             }
 
-            WalkDirectory(scanRoot, canonicalSubDir, depth + 1, includeTests, excludeDirsOverride, visitedDirs, visitedFiles, refsById);
+            WalkDirectory(
+                scanRoot,
+                canonicalSubDir,
+                depth + 1,
+                includeTests,
+                excludeDirsOverride,
+                excludedFiles,
+                visitedDirs,
+                visitedFiles,
+                refsById);
         }
     }
 
     private static string ResolveCanonicalDirectoryPath(string dirPath)
     {
-        var full = NormalizeDirectoryPath(Path.GetFullPath(dirPath));
-        try
+        var currentPath = NormalizeDirectoryPath(Path.GetFullPath(dirPath));
+
+        for (var hop = 0; hop < 16; hop++)
         {
-            var target = Directory.ResolveLinkTarget(full, returnFinalTarget: true);
-            if (target is not null)
+            var tailSegments = new List<string>();
+            var probe = new DirectoryInfo(currentPath);
+            string? rewritten = null;
+
+            while (probe is not null)
             {
-                return NormalizeDirectoryPath(Path.GetFullPath(target.FullName));
+                if (probe.Exists && probe.LinkTarget is not null)
+                {
+                    try
+                    {
+                        var target = probe.ResolveLinkTarget(returnFinalTarget: true);
+                        if (target is not null && Directory.Exists(target.FullName))
+                        {
+                            var resolvedBase = target.FullName;
+                            for (var i = tailSegments.Count - 1; i >= 0; i--)
+                            {
+                                resolvedBase = Path.Combine(resolvedBase, tailSegments[i]);
+                            }
+
+                            rewritten = NormalizeDirectoryPath(Path.GetFullPath(resolvedBase));
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        // Broken or cyclic link target; fall back to normalized full path.
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // Insufficient permissions to resolve link target; fall back to normalized full path.
+                    }
+
+                    break;
+                }
+
+                if (probe.Parent is null)
+                {
+                    break;
+                }
+
+                tailSegments.Add(probe.Name);
+                probe = probe.Parent;
             }
-        }
-        catch (IOException)
-        {
-            // Broken or cyclic link target; fall back to normalized full path.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // Insufficient permissions to resolve link target; fall back to normalized full path.
+
+            if (rewritten is null || PathComparer.Equals(rewritten, currentPath))
+            {
+                break;
+            }
+
+            currentPath = rewritten;
         }
 
-        return full;
+        return currentPath;
     }
 
-    private static string? ResolveCanonicalFilePath(string filePath)
+    private static string? ResolveCanonicalFilePath(string filePath, bool parentAlreadyCanonical)
     {
         var full = Path.GetFullPath(filePath);
+        if (!parentAlreadyCanonical && Path.GetDirectoryName(full) is { Length: > 0 } parentDir)
+        {
+            full = Path.Combine(ResolveCanonicalDirectoryPath(parentDir), Path.GetFileName(full));
+        }
+
         var info = new FileInfo(full);
         if (info.LinkTarget is null)
         {
@@ -187,7 +284,13 @@ public static class ModDirectoryScanner
             var target = info.ResolveLinkTarget(returnFinalTarget: true);
             if (target is not null && File.Exists(target.FullName))
             {
-                return Path.GetFullPath(target.FullName);
+                var targetFull = Path.GetFullPath(target.FullName);
+                if (Path.GetDirectoryName(targetFull) is { Length: > 0 } targetParent)
+                {
+                    targetFull = Path.Combine(ResolveCanonicalDirectoryPath(targetParent), Path.GetFileName(targetFull));
+                }
+
+                return targetFull;
             }
         }
         catch (IOException)

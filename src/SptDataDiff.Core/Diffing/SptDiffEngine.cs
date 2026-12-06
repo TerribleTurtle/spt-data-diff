@@ -53,56 +53,77 @@ public static class SptDiffEngine
         ArgumentNullException.ThrowIfNull(after);
 
         var opts = options ?? DiffOptions.Default;
+        var effectiveOpts = opts;
         UnslicedDiffState? unsliced = null;
 
         if (opts.HasImpactScan)
         {
-            unsliced = ComputeUnslicedState(before, after, opts);
+            var resolvedProfile = opts.WatchProfile
+                ?? (!string.IsNullOrWhiteSpace(opts.WatchProfilePath)
+                    ? WatchProfileLoader.Load(opts.WatchProfilePath)
+                    : null);
+
+            if (resolvedProfile is not null)
+            {
+                _ = ImpactAnalyzer.ValidateAndBuildIgnoredSet(resolvedProfile);
+                if (opts.WatchProfile is null)
+                {
+                    effectiveOpts = opts with { WatchProfile = resolvedProfile };
+                }
+            }
+
+            ModDirectoryScanner.ValidateDirectoriesExist(effectiveOpts.ScanDirs);
+            if (resolvedProfile is not null)
+            {
+                ModDirectoryScanner.ValidateDirectoriesExist(resolvedProfile.ScanDirs);
+            }
+
+            unsliced = ComputeUnslicedState(before, after, effectiveOpts);
         }
 
         var names = unsliced?.Names ?? new DiffNameResolver(before, after);
         var hierarchy = unsliced?.CombinedHierarchy ?? TemplateHierarchy.FromSnapshots(before, after);
-        var filter = TemplateSubtreeFilter.Create(hierarchy, opts.ParentFilters);
+        var filter = TemplateSubtreeFilter.Create(hierarchy, effectiveOpts.ParentFilters);
 
         // Reuse unsliced section diffs directly when --parent is not active; otherwise run sliced section projections
-        ItemsDiffSection? items = opts.IncludesSection(DiffSectionKind.Items)
+        ItemsDiffSection? items = effectiveOpts.IncludesSection(DiffSectionKind.Items)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Items
                 : ItemsDiffEngine.Diff(before, after, filter, names))
             : null;
 
-        EconomyDiffSection? economy = opts.IncludesSection(DiffSectionKind.Economy)
+        EconomyDiffSection? economy = effectiveOpts.IncludesSection(DiffSectionKind.Economy)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Economy
-                : EconomyDiffEngine.Diff(before, after, filter, names, opts))
+                : EconomyDiffEngine.Diff(before, after, filter, names, effectiveOpts))
             : null;
 
-        ConfigsDiffSection? configs = opts.IncludesSection(DiffSectionKind.Configs)
+        ConfigsDiffSection? configs = effectiveOpts.IncludesSection(DiffSectionKind.Configs)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Configs
                 : ConfigsDiffEngine.Diff(before, after, filter))
             : null;
 
-        LocationsDiffSection? locations = opts.IncludesSection(DiffSectionKind.Locations)
+        LocationsDiffSection? locations = effectiveOpts.IncludesSection(DiffSectionKind.Locations)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Locations
-                : LocationsDiffEngine.Diff(before, after, filter, names, opts))
+                : LocationsDiffEngine.Diff(before, after, filter, names, effectiveOpts))
             : null;
 
-        QuestsDiffSection? quests = opts.IncludesSection(DiffSectionKind.Quests)
+        QuestsDiffSection? quests = effectiveOpts.IncludesSection(DiffSectionKind.Quests)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Quests
                 : QuestsDiffEngine.Diff(before, after, filter, names))
             : null;
 
-        TradersDiffSection? traders = opts.IncludesSection(DiffSectionKind.Traders)
+        TradersDiffSection? traders = effectiveOpts.IncludesSection(DiffSectionKind.Traders)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Traders
                 : TradersDiffEngine.Diff(before, after, filter, names))
             : null;
 
         ImpactReport? impact = unsliced is not null
-            ? ImpactAnalyzer.Analyze(unsliced, opts)
+            ? ImpactAnalyzer.Analyze(unsliced, effectiveOpts)
             : null;
 
         return new DiffReport(

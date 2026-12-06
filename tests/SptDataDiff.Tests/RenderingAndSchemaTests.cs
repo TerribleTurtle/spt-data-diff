@@ -143,9 +143,31 @@ public sealed class RenderingAndSchemaTests
 
         using (var watchSchemaDoc = JsonDocument.Parse(File.ReadAllText(watchSchemaPath, Encoding.UTF8)))
         {
+            var schemaRoot = watchSchemaDoc.RootElement;
             Assert.Equal(
                 "https://json-schema.org/draft/2020-12/schema",
-                watchSchemaDoc.RootElement.GetProperty("$schema").GetString());
+                schemaRoot.GetProperty("$schema").GetString());
+
+            var props = schemaRoot.GetProperty("properties");
+            foreach (var propName in new[]
+            {
+                "$schema",
+                "schemaVersion",
+                "scanDirs",
+                "excludeDirs",
+                "watchedParents",
+                "watchedIds",
+                "ignoredIds",
+                "watchedProps",
+                "watchedConfigs",
+            })
+            {
+                var desc = props.GetProperty(propName).GetProperty("description").GetString();
+                Assert.False(string.IsNullOrWhiteSpace(desc), $"Missing description on property '{propName}'.");
+            }
+
+            var mongoIdDesc = schemaRoot.GetProperty("$defs").GetProperty("mongoId").GetProperty("description").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(mongoIdDesc));
         }
 
         using var builder = new TestSptDataBuilder();
@@ -168,12 +190,14 @@ public sealed class RenderingAndSchemaTests
               "excludeDirs": ["tests", "*Tests*"],
               "watchedParents": ["Key"],
               "watchedIds": ["100000000000000000000004"],
+              "ignoredIds": ["10000000000000000000dead"],
               "watchedProps": ["MaximumNumberOfUsage", "Weight"],
               "watchedConfigs": ["item.json:blacklist", "location.json"]
             }
             """;
         var parsedWatch = WatchProfileLoader.Parse(jsoncWatchProfile);
         Assert.Equal(1, parsedWatch.SchemaVersion);
+        Assert.Equal(["10000000000000000000dead"], parsedWatch.IgnoredIds);
 
         // Normalize JSONC (comments + trailing commas) into strict JSON for Test-Json
         string commentStrippedWatchJson;
@@ -191,6 +215,8 @@ public sealed class RenderingAndSchemaTests
         var invalidDiffWrongVersion = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[]}""";
         var invalidDiffExtraProp = """{"schemaVersion":1,"parentFilters":[],"unresolvedParentFilters":[],"unexpected":true}""";
         var invalidWatchBadId = """{"schemaVersion":1,"watchedIds":["not-a-24-hex-mongoid"]}""";
+        var invalidWatchBadIgnoredId = """{"schemaVersion":1,"ignoredIds":["not-a-24-hex-mongoid"]}""";
+        var invalidWatchNullIgnoredIds = """{"schemaVersion":1,"ignoredIds":null}""";
         var invalidWatchExtraProp = """{"schemaVersion":1,"watchedTypo":["Key"]}""";
 
         var pwshExe = ResolvePwshExecutable();
@@ -207,8 +233,12 @@ public sealed class RenderingAndSchemaTests
         Assert.True(RunPwshTestJson(pwshExe!, nullExcludeWatchJson, watchSchemaPath, out var nullExErr), $"Watch profile with null excludeDirs failed schema validation: {nullExErr}");
 
         Assert.False(RunPwshTestJson(pwshExe!, invalidWatchBadId, watchSchemaPath, out _), "Watch schema should reject non-24-hex watchedIds.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchBadIgnoredId, watchSchemaPath, out _), "Watch schema should reject non-24-hex ignoredIds.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchNullIgnoredIds, watchSchemaPath, out _), "Watch schema should reject null ignoredIds.");
         Assert.False(RunPwshTestJson(pwshExe!, invalidWatchExtraProp, watchSchemaPath, out _), "Watch schema should reject unknown properties.");
         Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchBadId));
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchBadIgnoredId));
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchNullIgnoredIds));
         Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(invalidWatchExtraProp));
         Assert.Null(WatchProfileLoader.Parse(nullExcludeWatchJson).ExcludeDirs);
     }

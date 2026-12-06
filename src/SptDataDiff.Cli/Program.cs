@@ -111,6 +111,12 @@ public static class Program
             ? WatchProfileLoader.Load(wp)
             : null;
 
+        ModDirectoryScanner.ValidateDirectoriesExist(cmd.Options.ScanDirs);
+        if (watchProfile is not null)
+        {
+            ModDirectoryScanner.ValidateDirectoriesExist(watchProfile.ScanDirs);
+        }
+
         var before = InputSourceResolver.Resolve(cmd.BeforePath);
         var after = InputSourceResolver.Resolve(cmd.AfterPath);
 
