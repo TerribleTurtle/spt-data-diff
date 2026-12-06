@@ -2,6 +2,22 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [0.2.0] - 2026-12-06
+
+Watch-profile hardening and automated NuGet.org OIDC Trusted Publishing while preserving `schemaVersion: 1` compatibility across snapshots, diff reports, and existing watch profiles.
+
+### Added
+
+- Optional `ignoredIds` array in `schemas/watch-profile.v1.schema.json` and `WatchProfile` to suppress custom or intentionally excluded 24-hex MongoIds from `BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, and `watchedProps` alerts.
+- NuGet.org OIDC Trusted Publishing (`NuGet/login` via `NUGET_USER`, with `NUGET_API_KEY` fallback) and NuGet-only manual retry support in `.github/workflows/release.yml`.
+- Embedded PDB symbols (`DebugType=embedded`), NuGet package tags, and watch-profile documentation in `README.md` and `CONTRIBUTING.md`.
+
+### Changed
+
+- Excluded the active `--watch` profile file from `ModDirectoryScanner` via canonical path resolution so IDs listed inside the profile do not inflate scan counts or provenance.
+- Validated `--scan-dir` and `watch.scanDirs` directories fail-fast before diffing and improved `WatchProfileLoader` error diagnostics with source paths, allowed property lists, and whitespace hints.
+- Preserved `watchedProps` entity scope when all referenced IDs are filtered out by `ignoredIds`, preventing unintended global property alerts.
+
 ## [0.1.0] - 2026-12-05
 
 Initial release of `spt-data-diff` (`schemaVersion: 1`) targeting SPT 4.1.6+ server data on pure .NET 10 BCL with zero third-party runtime packages.
