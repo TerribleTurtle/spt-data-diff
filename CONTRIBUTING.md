@@ -1,0 +1,58 @@
+# Contributing to spt-data-diff
+
+Bug fixes, tests, and pull requests are welcome. This project is independently maintained, so issues and pull requests are reviewed as time permits.
+
+## Prerequisites
+
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- Optional: a local SPT 4.1+ installation for read-only live `SPT_Data` parity tests
+
+## Build and test
+
+Run the full Release build, test suite, and tool package check from the repository root:
+
+```powershell
+dotnet build SptDataDiff.slnx -c Release
+dotnet test SptDataDiff.slnx -c Release --no-build
+dotnet pack src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release --no-build -o ./artifacts
+```
+
+Without a local SPT install, the live smoke test skips cleanly while all synthetic unit, diff, schema, and CLI tests run.
+
+### Live SPT parity tests (optional)
+
+To run the read-only live `SPT_Data` parity test (`LiveSptSmokeTests`), set `SPT_DATA_DIR` (and optionally `SPT_MOD_SCAN_DIR`) in your shell or a local gitignored `.env` file:
+
+```powershell
+$env:SPT_DATA_DIR = "C:\Path\To\SPT\SPT_Runtime\SPT_Data"
+$env:SPT_MOD_SCAN_DIR = "C:\Path\To\YourMod"
+dotnet test SptDataDiff.slnx -c Release
+```
+
+Live smoke tests never write inside `SPT_Data`. Temporary `.json.gz` snapshots go to your system temp directory and are deleted after the test finishes.
+
+## Code and data rules
+
+- Keep `SptDataDiff.Core` and `SptDataDiff.Cli` on pure .NET 10 BCL with zero third-party runtime NuGet packages.
+- Solution-wide `Directory.Build.props` enables nullable reference types, `latest-recommended` analyzers, and `TreatWarningsAsErrors`.
+- Never commit BSG or SPT game files, `en.json` locales, `.json.gz` snapshots, `.env` files, or real BSG MongoIds. Use synthetic 24-hex IDs such as `10000000000000000000xxxx` in test fixtures.
+- Add or update tests for bug fixes, parser edge cases, and diff rules.
+
+## Pull requests and releases
+
+1. Branch off `main` using `feat/*`, `fix/*`, `docs/*`, or `chore/*`.
+2. Run the build, test, and pack commands locally before pushing.
+3. Open a pull request against `main` using the PR template and wait for CI (`ubuntu-24.04` and `windows-latest`) to pass.
+
+To cut a release (maintainers):
+
+1. Update `<Version>` in `Directory.Build.props` and add a matching `## [X.Y.Z]` section at the top of `CHANGELOG.md`.
+2. Merge to `main` and confirm CI passes.
+3. Push an annotated tag matching `Directory.Build.props`:
+
+```bash
+git tag -a v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
+```
+
+The release workflow validates tag parity against `Directory.Build.props`, runs tests on Ubuntu and Windows, publishes single-file zips (`win-x64`, `linux-x64`, `osx-arm64`) and `SptDataDiff.Cli.<version>.nupkg`, generates `checksums.txt` and build provenance attestations, scans release archives on VirusTotal (when `VT_API_KEY` is configured), and creates the GitHub Release from `CHANGELOG.md`.

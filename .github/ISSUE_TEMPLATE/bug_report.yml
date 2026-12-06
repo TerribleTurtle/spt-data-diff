@@ -1,0 +1,80 @@
+name: Bug Report
+description: Report a bug, incorrect diff output, or crash in spt-data-diff.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Include your `spt-data-diff --version` output, the SPT version(s) involved, and the exact command you ran.
+
+        **Do not attach BSG or SPT game files, `en.json` locales, or `.json.gz` snapshots.** Paste minimal synthetic snippets or error output instead.
+
+  - type: input
+    id: tool-version
+    attributes:
+      label: spt-data-diff Version
+      description: Output of `spt-data-diff --version`.
+      placeholder: "0.1.0 (schemaVersion: 1)"
+    validations:
+      required: true
+
+  - type: input
+    id: spt-versions
+    attributes:
+      label: SPT Version(s)
+      description: SPT version(s) being snapshotted or diffed.
+      placeholder: "e.g. 4.1.6 -> 4.1.7"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Command / Input Mode
+      options:
+        - snapshot (SPT_Data -> .json.gz)
+        - diff (dir <-> dir)
+        - diff (snap <-> dir)
+        - diff (snap <-> snap)
+        - Library API (SptDataDiff.Core)
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Command & Options
+      description: Exact command or watch profile structure (trim local personal paths if needed).
+      placeholder: "spt-data-diff diff ./before.json.gz ./SPT_Data --parent Key --exit-code"
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Error Output or Minimal Synthetic Repro (Optional)
+      description: Paste stderr, stack trace, or a small synthetic JSON example with fake IDs.
+      render: text
+    validations:
+      required: false

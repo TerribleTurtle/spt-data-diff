@@ -1,0 +1,452 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      overwrite:
+        description: "Overwrite existing GitHub Release if tag already exists"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Validate Version & Changelog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Version, Tag & Changelog Section
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          [xml]$props = Get-Content -LiteralPath "./Directory.Build.props" -Raw -Encoding UTF8
+          $versionNode = $props.SelectSingleNode("/Project/PropertyGroup/Version")
+          $version = if ($null -ne $versionNode) { $versionNode.InnerText.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($version)) {
+              throw "Missing <Version> in Directory.Build.props."
+          }
+
+          if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF.StartsWith("refs/tags/")) {
+              $tag = $env:GITHUB_REF.Substring("refs/tags/".Length)
+              $expectedTag = "v$version"
+              if ($tag -cne $expectedTag) {
+                  throw "Pushed tag '$tag' does not match expected '$expectedTag' from Directory.Build.props."
+              }
+          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
+              if ($env:GITHUB_REF -ne "refs/heads/main") {
+                  throw "Manual release dispatch must run from 'main' (got '$($env:GITHUB_REF)')."
+              }
+              $tag = "v$version"
+          } else {
+              throw "Unsupported release trigger: $($env:GITHUB_EVENT_NAME) ($($env:GITHUB_REF))."
+          }
+
+          $changelog = Get-Content -LiteralPath "./CHANGELOG.md" -Raw -Encoding UTF8
+          $sectionPattern = "(?m)^## \[$([regex]::Escape($version))\](?:\s|$)"
+          if ($changelog -notmatch $sectionPattern) {
+              throw "CHANGELOG.md is missing a '## [$version]' section."
+          }
+
+          $prerelease = if ($version.Contains("-")) { "true" } else { "false" }
+
+          Write-Host "Validated release version=$version tag=$tag prerelease=$prerelease"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  test:
+    name: Build & Test (${{ matrix.os }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet Packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('Directory.Build.props', '**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Build Solution
+        run: dotnet build SptDataDiff.slnx -c Release
+
+      - name: Run Tests
+        run: dotnet test SptDataDiff.slnx -c Release --no-build --verbosity normal
+
+  package:
+    name: Package (${{ matrix.rid }})
+    needs:
+      - prepare
+      - test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+            pack_tool: true
+          - os: windows-latest
+            rid: win-x64
+            pack_tool: false
+          - os: macos-latest
+            rid: osx-arm64
+            pack_tool: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet Packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('Directory.Build.props', '**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Publish Single-File Binary & Archive
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RID: ${{ matrix.rid }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $publishDir = Join-Path $env:RUNNER_TEMP "publish-$($env:RID)"
+          $stageDir = Join-Path $env:RUNNER_TEMP "stage-$($env:RID)"
+          $outDir = Join-Path (Get-Location) "release-assets"
+
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          dotnet publish src/SptDataDiff.Cli/SptDataDiff.Cli.csproj `
+            -c Release `
+            -r $env:RID `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o $publishDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $srcExe = if ($env:RID.StartsWith("win-")) { "SptDataDiff.Cli.exe" } else { "SptDataDiff.Cli" }
+          $dstExe = if ($env:RID.StartsWith("win-")) { "spt-data-diff.exe" } else { "spt-data-diff" }
+
+          Copy-Item -LiteralPath (Join-Path $publishDir $srcExe) -Destination (Join-Path $stageDir $dstExe)
+          Copy-Item -LiteralPath "./LICENSE" -Destination (Join-Path $stageDir "LICENSE")
+          Copy-Item -LiteralPath "./README.md" -Destination (Join-Path $stageDir "README.md")
+
+          $stagedBinary = Join-Path $stageDir $dstExe
+          if (-not $env:RID.StartsWith("win-")) {
+              chmod +x $stagedBinary
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $versionOut = (& $stagedBinary --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Smoke-test --version: $versionOut"
+          if (-not $versionOut.Contains($env:VERSION)) {
+              throw "Smoke-test version output '$versionOut' did not contain '$($env:VERSION)'."
+          }
+
+          & $stagedBinary --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zipPath = Join-Path $outDir "spt-data-diff-$($env:VERSION)-$($env:RID).zip"
+          if ($IsWindows) {
+              Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -Force
+          } else {
+              Push-Location $stageDir
+              try {
+                  zip -q -r $zipPath .
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              } finally {
+                  Pop-Location
+              }
+          }
+
+      - name: Pack & Smoke-Test Global .NET Tool
+        if: matrix.pack_tool
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path (Get-Location) "release-assets"
+          $toolDir = Join-Path $env:RUNNER_TEMP "tool-smoke"
+
+          dotnet pack src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release -o $outDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $expectedPkg = Join-Path $outDir "SptDataDiff.Cli.$($env:VERSION).nupkg"
+          if (-not (Test-Path -LiteralPath $expectedPkg)) {
+              throw "Expected NuGet tool package not found: $expectedPkg"
+          }
+
+          dotnet tool install --tool-path $toolDir --add-source $outDir SptDataDiff.Cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $toolOut = (& (Join-Path $toolDir "spt-data-diff") --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Tool smoke-test --version: $toolOut"
+          if (-not $toolOut.Contains($env:VERSION)) {
+              throw "Tool smoke-test version output '$toolOut' did not contain '$($env:VERSION)'."
+          }
+
+      - name: Upload Packaged Assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-${{ matrix.rid }}
+          path: ./release-assets/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - prepare
+      - package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    outputs:
+      published: ${{ steps.guard.outputs.should_publish }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Existing Release
+        id: guard
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          FORCE_OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $encodedTag = [System.Uri]::EscapeDataString($env:RELEASE_TAG)
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          try {
+              $output = (& gh @("api", "repos/$($env:GITHUB_REPOSITORY)/releases/tags/$encodedTag", "-i") 2>&1 | Out-String)
+              $exitCode = $LASTEXITCODE
+          } finally {
+              $ErrorActionPreference = $prevEap
+          }
+
+          $exists = $false
+          if ($exitCode -eq 0) {
+              $exists = $true
+          } elseif ($output -notmatch '(?m)^HTTP/\S+\s+404\b|\(HTTP 404\)') {
+              throw "gh api check failed (exit $exitCode): $($output.Trim())"
+          }
+
+          if ($exists -and $env:FORCE_OVERWRITE -ne "true") {
+              Write-Host "Release '$($env:RELEASE_TAG)' already exists and overwrite is not enabled. Skipping publish."
+              "should_publish=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+              "should_publish=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Download Packaged Assets
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-assets-*
+          path: ./dist
+          merge-multiple: true
+
+      - name: Generate Checksums
+        if: steps.guard.outputs.should_publish == 'true'
+        run: |
+          cd ./dist
+          sha256sum spt-data-diff-*.zip SptDataDiff.Cli.*.nupkg > checksums.txt
+          cat checksums.txt
+
+      - name: Generate Build Provenance Attestations
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ./dist/spt-data-diff-*.zip
+            ./dist/SptDataDiff.Cli.*.nupkg
+
+      - name: Extract Release Notes from CHANGELOG.md
+        if: steps.guard.outputs.should_publish == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $lines = Get-Content -LiteralPath "./CHANGELOG.md" -Encoding UTF8
+          $startPattern = "^## \[$([regex]::Escape($env:VERSION))\](?:\s|$)"
+          $capturing = $false
+          $captured = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($line in $lines) {
+              if (-not $capturing) {
+                  if ($line -match $startPattern) {
+                      $capturing = $true
+                  }
+                  continue
+              }
+
+              if ($line -match '^## \[') {
+                  break
+              }
+
+              $captured.Add($line)
+          }
+
+          $notes = ($captured -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($notes)) {
+              throw "Extracted release notes for '$($env:VERSION)' from CHANGELOG.md were empty."
+          }
+
+          $notes += "`n`nVerify download integrity with ``checksums.txt``."
+          [System.IO.File]::WriteAllText(
+              (Join-Path (Get-Location) "release_notes.md"),
+              $notes + "`n",
+              [System.Text.UTF8Encoding]::new($false))
+
+      - name: Create GitHub Release
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.tag }}
+          body_path: release_notes.md
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          files: |
+            ./dist/spt-data-diff-*.zip
+            ./dist/SptDataDiff.Cli.*.nupkg
+            ./dist/checksums.txt
+
+      - name: Push Global Tool Package to NuGet.org (Optional)
+        if: steps.guard.outputs.should_publish == 'true'
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          if [ -z "$NUGET_API_KEY" ]; then
+            echo "NUGET_API_KEY secret is not configured; skipping NuGet.org push."
+            exit 0
+          fi
+          dotnet nuget push ./dist/SptDataDiff.Cli.*.nupkg \
+            --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+  virustotal:
+    name: VirusTotal Scan & Release Notes
+    needs:
+      - prepare
+      - publish
+    if: needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check VT_API_KEY Secret
+        id: vt_key
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          if [ -n "$VT_API_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::VT_API_KEY secret is not configured; skipping VirusTotal scan."
+          fi
+
+      - name: Checkout Code
+        if: steps.vt_key.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Packaged Assets
+        if: steps.vt_key.outputs.configured == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-assets-*
+          path: ./dist
+          merge-multiple: true
+
+      - name: VirusTotal Scan
+        id: vt
+        if: steps.vt_key.outputs.configured == 'true'
+        uses: crazy-max/ghaction-virustotal@936d8c5c00afe97d3d9a1af26d017cfdf26800a2 # v5.0.0
+        with:
+          vt_api_key: ${{ secrets.VT_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          request_rate: 4
+          update_release_body: false
+          files: |
+            ./dist/spt-data-diff-*.zip
+            ./dist/SptDataDiff.Cli.*.nupkg
+
+      - name: Append VirusTotal Links to Release Body
+        if: steps.vt_key.outputs.configured == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          VT_ANALYSIS: ${{ steps.vt.outputs.analysis }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./.github/scripts/update-vt-notes.ps1 `
+            -ReleaseTag $env:RELEASE_TAG `
+            -Repository $env:GITHUB_REPOSITORY `
+            -Analysis $env:VT_ANALYSIS

@@ -17,8 +17,14 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Build, Test & Pack (.NET 10)
-    runs-on: ubuntu-24.04
+    name: Build, Test & Pack (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - name: Checkout Code
@@ -45,5 +51,24 @@ jobs:
       - name: Run Tests
         run: dotnet test SptDataDiff.slnx -c Release --no-build --verbosity normal
 
-      - name: Verify Tool Package
-        run: dotnet pack src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release --no-build -o "$RUNNER_TEMP/pack"
+      - name: Pack & Smoke-Test Global Tool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $packDir = Join-Path $env:RUNNER_TEMP "pack"
+          $toolDir = Join-Path $env:RUNNER_TEMP "tool-smoke"
+
+          dotnet pack src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release --no-build -o $packDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet tool install --tool-path $toolDir --add-source $packDir SptDataDiff.Cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exeName = if ($IsWindows) { "spt-data-diff.exe" } else { "spt-data-diff" }
+          $exePath = Join-Path $toolDir $exeName
+
+          & $exePath --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $exePath --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
