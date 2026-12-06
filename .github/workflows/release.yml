@@ -294,7 +294,7 @@ jobs:
           }
 
           if ($exists -and $env:FORCE_OVERWRITE -ne "true") {
-              Write-Host "Release '$($env:RELEASE_TAG)' already exists and overwrite is not enabled. Skipping publish."
+              Write-Host "Release '$($env:RELEASE_TAG)' already exists and overwrite is not enabled. Skipping GitHub Release creation."
               "should_publish=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           } else {
               "should_publish=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -374,19 +374,82 @@ jobs:
             ./dist/SptDataDiff.Cli.*.nupkg
             ./dist/checksums.txt
 
-      - name: Push Global Tool Package to NuGet.org (Optional)
-        if: steps.guard.outputs.should_publish == 'true'
+      - name: Check NuGet Configuration
+        id: nuget_cfg
+        shell: pwsh
         env:
+          NUGET_USER_VAR: ${{ vars.NUGET_USER }}
+          NUGET_USER_SECRET: ${{ secrets.NUGET_USER }}
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
         run: |
-          if [ -z "$NUGET_API_KEY" ]; then
-            echo "NUGET_API_KEY secret is not configured; skipping NuGet.org push."
-            exit 0
-          fi
-          dotnet nuget push ./dist/SptDataDiff.Cli.*.nupkg \
-            --api-key "$NUGET_API_KEY" \
-            --source https://api.nuget.org/v3/index.json \
+          $ErrorActionPreference = "Stop"
+          $varUser = if ($null -ne $env:NUGET_USER_VAR) { $env:NUGET_USER_VAR.Trim() } else { "" }
+          $secUser = if ($null -ne $env:NUGET_USER_SECRET) { $env:NUGET_USER_SECRET.Trim() } else { "" }
+          if ($secUser.Length -gt 0) {
+              Write-Host "::add-mask::$secUser"
+          }
+
+          $nugetUser = if ($varUser.Length -gt 0) { $varUser } else { $secUser }
+          if ($nugetUser -match '[\r\n]') {
+              throw "NUGET_USER must not contain newline characters."
+          }
+
+          $apiKey = if ($null -ne $env:NUGET_API_KEY) { $env:NUGET_API_KEY.Trim() } else { "" }
+          $useOidc = if ($nugetUser.Length -gt 0) { "true" } else { "false" }
+          $enabled = if ($useOidc -eq "true" -or $apiKey.Length -gt 0) { "true" } else { "false" }
+
+          if ($enabled -eq "false") {
+              Write-Host "::warning::Neither NUGET_USER nor NUGET_API_KEY is configured; skipping NuGet.org push."
+          }
+
+          "user=$nugetUser" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "use_oidc=$useOidc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "enabled=$enabled" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Download NuGet Package Artifact
+        if: steps.guard.outputs.should_publish == 'false' && steps.nuget_cfg.outputs.enabled == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-linux-x64
+          path: ./dist
+
+      - name: Setup .NET 10
+        if: steps.nuget_cfg.outputs.enabled == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Authenticate with NuGet.org (OIDC)
+        id: nuget_login
+        if: steps.nuget_cfg.outputs.use_oidc == 'true'
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ steps.nuget_cfg.outputs.user }}
+
+      - name: Push Global Tool Package to NuGet.org
+        if: steps.nuget_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $apiKey = if ($null -ne $env:NUGET_API_KEY) { $env:NUGET_API_KEY.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($apiKey)) {
+              throw "NuGet push is enabled, but resolved NUGET_API_KEY is empty."
+          }
+          Write-Host "::add-mask::$apiKey"
+
+          $expectedPkg = "./dist/SptDataDiff.Cli.$($env:VERSION).nupkg"
+          if (-not (Test-Path -LiteralPath $expectedPkg)) {
+              throw "Expected NuGet package not found: $expectedPkg"
+          }
+
+          dotnet nuget push "./dist/SptDataDiff.Cli.*.nupkg" `
+            --api-key $apiKey `
+            --source https://api.nuget.org/v3/index.json `
             --skip-duplicate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   virustotal:
     name: VirusTotal Scan & Release Notes

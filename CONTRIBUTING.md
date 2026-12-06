@@ -44,6 +44,11 @@ Live smoke tests never write inside `SPT_Data`. Temporary `.json.gz` snapshots g
 2. Run the build, test, and pack commands locally before pushing.
 3. Open a pull request against `main` using the PR template and wait for CI (`ubuntu-24.04` and `windows-latest`) to pass.
 
+To configure NuGet.org Trusted Publishing once (maintainers):
+
+1. On NuGet.org under **Trusted Publishing**, add a GitHub Actions policy for package owner (your NuGet.org username), repository owner `TerribleTurtle`, repository `spt-data-diff`, and workflow file `release.yml` (leave **Environment** blank).
+2. In GitHub repository **Settings -> Secrets and variables -> Actions -> Variables**, add `NUGET_USER` set to your NuGet.org profile username (not your email address). A `NUGET_API_KEY` repository secret is also supported as a fallback when `NUGET_USER` is unset.
+
 To cut a release (maintainers):
 
 1. Update `<Version>` in `Directory.Build.props` and add a matching `## [X.Y.Z]` section at the top of `CHANGELOG.md`.
@@ -55,4 +60,4 @@ git tag -a v0.1.0 -m "Release v0.1.0"
 git push origin v0.1.0
 ```
 
-The release workflow validates tag parity against `Directory.Build.props`, runs tests on Ubuntu and Windows, publishes single-file zips (`win-x64`, `linux-x64`, `osx-arm64`) and `SptDataDiff.Cli.<version>.nupkg`, generates `checksums.txt` and build provenance attestations, scans release archives on VirusTotal (when `VT_API_KEY` is configured), and creates the GitHub Release from `CHANGELOG.md`.
+The release workflow validates tag parity against `Directory.Build.props`, runs tests on Ubuntu and Windows, publishes single-file zips (`win-x64`, `linux-x64`, `osx-arm64`) and `SptDataDiff.Cli.<version>.nupkg`, generates `checksums.txt` and build provenance attestations, creates the GitHub Release from `CHANGELOG.md`, pushes `SptDataDiff.Cli.<version>.nupkg` to NuGet.org via OIDC Trusted Publishing (`NUGET_USER`, or `NUGET_API_KEY` fallback), and scans release archives on VirusTotal (when `VT_API_KEY` is configured). If a GitHub Release already exists, running the `Release` workflow manually from `main` with `overwrite` unchecked retries only the NuGet.org push.
