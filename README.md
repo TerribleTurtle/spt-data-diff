@@ -2,22 +2,23 @@
 
 [![CI](https://github.com/TerribleTurtle/spt-data-diff/actions/workflows/ci.yml/badge.svg)](https://github.com/TerribleTurtle/spt-data-diff/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TerribleTurtle/spt-data-diff)](https://github.com/TerribleTurtle/spt-data-diff/releases/latest)
+[![NuGet](https://img.shields.io/nuget/v/SptDataDiff.Cli)](https://www.nuget.org/packages/SptDataDiff.Cli)
 
-`spt-data-diff` is a .NET 10 CLI tool and library for snapshotting SPT server data (`SPT_Data`), diffing SPT versions, and checking how updates affect a mod's referenced IDs and configs.
+`spt-data-diff` is a .NET 10 CLI tool and library for Single Player Tarkov (SPT / Escape from Tarkov) modders. It snapshots SPT 4.1.6+ server data (`SPT_Data`), diffs version updates, and checks how updates affect a mod's referenced 24-hex MongoIds and SPT configs.
 
-It tracks items, economy, configs, locations, quests, and traders using English names from `en.json`. Snapshots compress `SPT_Data` into a `.json.gz` file so directory and snapshot diffs stay identical.
+It tracks `items`, `economy`, `configs`, `locations`, `quests`, and `traders` using English names from `en.json`. Snapshots compress `SPT_Data` into a `.json.gz` file (`schemaVersion: 1`) so directory and snapshot diffs stay identical.
 
 ## Install
 
-Download a standalone archive for `win-x64`, `linux-x64`, or `osx-arm64` from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) and extract the binary. No .NET runtime install is required.
+Download a standalone archive (`spt-data-diff-<version>-win-x64.zip`, `linux-x64`, or `osx-arm64`) plus `checksums.txt` from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) and extract the binary. No .NET runtime install is required.
 
-Or install the global .NET tool from NuGet.org (requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)):
+Or install the global .NET tool from [NuGet.org](https://www.nuget.org/packages/SptDataDiff.Cli) (requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)):
 
 ```bash
 dotnet tool install --global SptDataDiff.Cli
 ```
 
-To install from a release `.nupkg` file instead, run `dotnet tool install --global --add-source ./path-to-nupkg-dir SptDataDiff.Cli`.
+To install from the release `.nupkg` asset instead, run `dotnet tool install --global --add-source ./path-to-nupkg-dir SptDataDiff.Cli`.
 
 ## Usage
 
@@ -41,7 +42,7 @@ spt-data-diff diff "./spt_412.json.gz" "./spt_416.json.gz" \
   --out "./diff-report.json"
 ```
 
-Run `spt-data-diff --help` for the full flag list and exit codes. JSON output and watch profiles validate against [`schemas/diff-report.v1.schema.json`](schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](schemas/watch-profile.v1.schema.json).
+Run `spt-data-diff --help` for the full flag list (including `--section`, `--min-price-pct`, `--min-price-rub`, and `--min-loot-pct`) and exit codes. JSON reports and watch profiles (`schemaVersion: 1`) validate against [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json).
 
 ### Watch profiles
 
@@ -77,7 +78,7 @@ dotnet pack src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release --no-build -o 
 dotnet tool install --global --add-source ./artifacts SptDataDiff.Cli
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow and live SPT smoke tests, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/CONTRIBUTING.md) for development workflow and live SPT smoke tests, and [CHANGELOG.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/CHANGELOG.md) for release notes.
 
 ## Data policy
 
@@ -85,4 +86,4 @@ This repo ships no BSG or SPT game files, locales, snapshots, or hardcoded BSG M
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/TerribleTurtle/spt-data-diff/blob/main/LICENSE).

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/TerribleTurtle/spt-data-diff/schemas/watch-profile.v1.schema.json",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v1.schema.json",
   "title": "spt-data-diff Watch Profile (v1)",
-  "description": "Configuration profile for spt-data-diff mod impact scanning and watched entity/config rules.",
+  "description": "Watch profile (schemaVersion 1) for spt-data-diff Single Player Tarkov (SPT_Data) mod impact scanning and watched entity/config rules.",
   "type": "object",
   "additionalProperties": false,
   "required": [

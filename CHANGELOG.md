@@ -2,6 +2,16 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [0.2.1] - 2026-12-06
+
+Documentation, NuGet package metadata, and JSON Schema `$id` fixes while preserving `schemaVersion: 1` compatibility.
+
+### Changed
+
+- Converted relative links in `README.md` (`schemas/*.json`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE`) to full GitHub URLs so they resolve on NuGet.org and inside standalone release archives, added the NuGet version badge, and clarified SPT 4.1.6+ and `schemaVersion: 1` support.
+- Expanded `SptDataDiff.Cli` `<Description>` and `<PackageTags>` for Single Player Tarkov / Escape from Tarkov / `SPT_Data` / `dotnet-tool` NuGet search discovery, and added `<PackageReleaseNotes>` in `Directory.Build.props`.
+- Updated `$id` in `schemas/diff-report.v1.schema.json` and `schemas/watch-profile.v1.schema.json` to dereferenceable `raw.githubusercontent.com` URLs matching the README `$schema` example.
+
 ## [0.2.0] - 2026-12-06
 
 Watch-profile hardening and automated NuGet.org OIDC Trusted Publishing while preserving `schemaVersion: 1` compatibility across snapshots, diff reports, and existing watch profiles.
