@@ -248,6 +248,114 @@ public sealed class CliIntegrationTests
         Assert.Contains("Usage:", stdout, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Diff_Fails_Fast_With_ExitCode_Two_On_Invalid_Watch_Or_Missing_ScanDirs_And_IgnoredIds_Flips_ExitCode_One_To_Zero()
+    {
+        using var builder = new TestSptDataBuilder();
+        var liveDir = builder.BuildDefaultDataset();
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_watch_ignore_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var nonexistentBefore = Path.Combine(tempRoot, "missing_before_spt");
+            var nonexistentAfter = Path.Combine(tempRoot, "missing_after_spt");
+            var missingWatchPath = Path.Combine(tempRoot, "missing.watch.jsonc");
+            var missingScanDir = Path.Combine(tempRoot, "missing_scan_dir");
+
+            // 1. Missing --watch exits 2 before resolving before/after snapshots
+            var (missWatchExit, missWatchOut, missWatchErr) = RunCli(
+                "diff", nonexistentBefore, nonexistentAfter, "--watch", missingWatchPath);
+            Assert.Equal(2, missWatchExit);
+            Assert.Empty(missWatchOut);
+            Assert.Contains("Watch profile file not found", missWatchErr, StringComparison.Ordinal);
+
+            // 2. Malformed --watch exits 2 with watch path in stderr before resolving before/after snapshots
+            var badWatchPath = Path.Combine(tempRoot, "bad.watch.jsonc");
+            File.WriteAllText(badWatchPath, """{"schemaVersion":1,"unknownProp":[]}""", new UTF8Encoding(false));
+            var (badWatchExit, badWatchOut, badWatchErr) = RunCli(
+                "diff", nonexistentBefore, nonexistentAfter, "--watch", badWatchPath);
+            Assert.Equal(2, badWatchExit);
+            Assert.Empty(badWatchOut);
+            Assert.Contains(badWatchPath, badWatchErr, StringComparison.Ordinal);
+
+            // 3. Nonexistent --scan-dir exits 2 before resolving before/after snapshots
+            var (badScanExit, badScanOut, badScanErr) = RunCli(
+                "diff", nonexistentBefore, nonexistentAfter, "--scan-dir", missingScanDir);
+            Assert.Equal(2, badScanExit);
+            Assert.Empty(badScanOut);
+            Assert.Contains("Mod scan directory not found", badScanErr, StringComparison.Ordinal);
+
+            // 4. Nonexistent scanDirs inside --watch exits 2 before resolving before/after snapshots
+            var watchWithBadDir = Path.Combine(tempRoot, "bad_dir.watch.jsonc");
+            File.WriteAllText(
+                watchWithBadDir,
+                """
+                {
+                  "schemaVersion": 1,
+                  "scanDirs": ["./does_not_exist_subdir"]
+                }
+                """,
+                new UTF8Encoding(false));
+            var (badProfileDirExit, badProfileDirOut, badProfileDirErr) = RunCli(
+                "diff", nonexistentBefore, nonexistentAfter, "--watch", watchWithBadDir);
+            Assert.Equal(2, badProfileDirExit);
+            Assert.Empty(badProfileDirOut);
+            Assert.Contains("Mod scan directory not found", badProfileDirErr, StringComparison.Ordinal);
+
+            // 5. End-to-end --watch + --exit-code flips from 1 (BrokenId) to 0 once custom ID is added to ignoredIds
+            var modDir = Path.Combine(tempRoot, "my_mod");
+            Directory.CreateDirectory(modDir);
+            const string customModItemId = "10000000000000000000dead";
+
+            File.WriteAllText(
+                Path.Combine(modDir, "Mod.cs"),
+                $"public static class CustomItems {{ public const string Custom = \"{customModItemId}\"; public const string Valid = \"{TestSptDataBuilder.WeaponItemId}\"; }}\n",
+                new UTF8Encoding(false));
+
+            var modWatchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            File.WriteAllText(
+                modWatchPath,
+                """
+                {
+                  "schemaVersion": 1,
+                  "scanDirs": ["."]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (unignoredExit, unignoredOut, unignoredErr) = RunCli(
+                "diff", liveDir, liveDir, "--watch", modWatchPath, "--exit-code");
+            Assert.Equal(1, unignoredExit);
+            Assert.Empty(unignoredErr);
+            Assert.Contains("[BrokenId]", unignoredOut, StringComparison.Ordinal);
+
+            File.WriteAllText(
+                modWatchPath,
+                $$"""
+                {
+                  "schemaVersion": 1,
+                  "scanDirs": ["."],
+                  "ignoredIds": ["{{customModItemId}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (ignoredExit, ignoredOut, ignoredErr) = RunCli(
+                "diff", liveDir, liveDir, "--watch", modWatchPath, "--exit-code");
+            Assert.Equal(0, ignoredExit);
+            Assert.Empty(ignoredErr);
+            Assert.DoesNotContain("[BrokenId]", ignoredOut, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static (int ExitCode, string Stdout, string Stderr) RunCli(params string[] args)
     {
         using var stdout = new StringWriter();

@@ -14,7 +14,8 @@ public sealed record WatchProfile(
     IReadOnlyList<string> WatchedIds,
     IReadOnlyList<string> WatchedProps,
     IReadOnlyList<string> WatchedConfigs,
-    string? SourcePath = null);
+    string? SourcePath = null,
+    IReadOnlyList<string>? IgnoredIds = null);
 
 public static class WatchProfileLoader
 {
@@ -26,9 +27,13 @@ public static class WatchProfileLoader
         "excludeDirs",
         "watchedParents",
         "watchedIds",
+        "ignoredIds",
         "watchedProps",
         "watchedConfigs",
     }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly string SortedAllowedPropertiesList =
+        string.Join(", ", AllowedRootProperties.OrderBy(static p => p, StringComparer.Ordinal));
 
     public static WatchProfile Load(string filePath)
     {
@@ -46,6 +51,7 @@ public static class WatchProfileLoader
     public static WatchProfile Parse(string jsoncText, string? sourcePath = null)
     {
         ArgumentNullException.ThrowIfNull(jsoncText);
+        var sourceLabel = string.IsNullOrWhiteSpace(sourcePath) ? "<inline>" : sourcePath;
 
         JsonDocument doc;
         try
@@ -54,7 +60,7 @@ public static class WatchProfileLoader
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException($"Invalid JSONC in watch profile '{sourcePath ?? "<inline>"}': {ex.Message}", ex);
+            throw new InvalidDataException($"Invalid JSONC in watch profile '{sourceLabel}': {ex.Message}", ex);
         }
 
         using (doc)
@@ -62,20 +68,21 @@ public static class WatchProfileLoader
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                throw new InvalidDataException("Watch profile root must be a JSON object.");
+                throw new InvalidDataException($"Watch profile '{sourceLabel}' root must be a JSON object.");
             }
 
             foreach (var prop in root.EnumerateObject())
             {
                 if (!AllowedRootProperties.Contains(prop.Name))
                 {
-                    throw new InvalidDataException($"Unknown property '{prop.Name}' in watch profile.");
+                    throw new InvalidDataException(
+                        $"Unknown property '{prop.Name}' in watch profile '{sourceLabel}'. Allowed properties: {SortedAllowedPropertiesList}.");
                 }
 
                 if (string.Equals(prop.Name, "$schema", StringComparison.Ordinal)
                     && prop.Value.ValueKind != JsonValueKind.String)
                 {
-                    throw new InvalidDataException("Expected string value for '$schema' in watch profile.");
+                    throw new InvalidDataException($"Expected string value for '$schema' in watch profile '{sourceLabel}'.");
                 }
             }
 
@@ -86,14 +93,14 @@ public static class WatchProfileLoader
             {
                 var actual = verEl.ValueKind == JsonValueKind.Undefined ? "missing" : verEl.GetRawText();
                 throw new InvalidDataException(
-                    $"Unsupported watch profile schemaVersion '{actual}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
+                    $"Unsupported watch profile schemaVersion '{actual}' in '{sourceLabel}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
             }
 
             var baseDir = !string.IsNullOrWhiteSpace(sourcePath)
                 ? Path.GetDirectoryName(Path.GetFullPath(sourcePath))
                 : null;
 
-            var rawScanDirs = ReadStringArray(root, "scanDirs", allowNull: false, trimItems: true) ?? [];
+            var rawScanDirs = ReadStringArray(root, "scanDirs", sourceLabel, allowNull: false, trimItems: true) ?? [];
             var resolvedScanDirs = new List<string>(rawScanDirs.Count);
             foreach (var dir in rawScanDirs)
             {
@@ -103,23 +110,12 @@ public static class WatchProfileLoader
                 resolvedScanDirs.Add(resolved);
             }
 
-            var excludeDirs = ReadStringArray(root, "excludeDirs", allowNull: true, trimItems: true);
-            var watchedParents = ReadStringArray(root, "watchedParents", allowNull: false, trimItems: true) ?? [];
-            var rawWatchedIds = ReadStringArray(root, "watchedIds", allowNull: false, trimItems: false) ?? [];
-            var normalizedWatchedIds = new List<string>(rawWatchedIds.Count);
-
-            foreach (var rawId in rawWatchedIds)
-            {
-                if (!MongoId.TryParse(rawId.AsSpan(), out var parsedId))
-                {
-                    throw new InvalidDataException($"Invalid 24-hex MongoId '{rawId}' in watch profile 'watchedIds'.");
-                }
-
-                normalizedWatchedIds.Add(parsedId.Value);
-            }
-
-            var watchedProps = ReadStringArray(root, "watchedProps", allowNull: false, trimItems: true) ?? [];
-            var watchedConfigs = ReadStringArray(root, "watchedConfigs", allowNull: false, trimItems: true) ?? [];
+            var excludeDirs = ReadStringArray(root, "excludeDirs", sourceLabel, allowNull: true, trimItems: true);
+            var watchedParents = ReadStringArray(root, "watchedParents", sourceLabel, allowNull: false, trimItems: true) ?? [];
+            var normalizedWatchedIds = ParseMongoIdArray(root, "watchedIds", sourceLabel);
+            var normalizedIgnoredIds = ParseMongoIdArray(root, "ignoredIds", sourceLabel);
+            var watchedProps = ReadStringArray(root, "watchedProps", sourceLabel, allowNull: false, trimItems: true) ?? [];
+            var watchedConfigs = ReadStringArray(root, "watchedConfigs", sourceLabel, allowNull: false, trimItems: true) ?? [];
 
             return new WatchProfile(
                 SchemaVersion: schemaVersion,
@@ -129,11 +125,43 @@ public static class WatchProfileLoader
                 WatchedIds: normalizedWatchedIds,
                 WatchedProps: watchedProps,
                 WatchedConfigs: watchedConfigs,
-                SourcePath: sourcePath);
+                SourcePath: sourcePath,
+                IgnoredIds: normalizedIgnoredIds);
         }
     }
 
-    private static List<string>? ReadStringArray(JsonElement root, string propName, bool allowNull, bool trimItems)
+    private static List<string> ParseMongoIdArray(JsonElement root, string propName, string sourceLabel)
+    {
+        var rawIds = ReadStringArray(root, propName, sourceLabel, allowNull: false, trimItems: false);
+        if (rawIds is null)
+        {
+            return [];
+        }
+
+        var normalized = new List<string>(rawIds.Count);
+        foreach (var rawId in rawIds)
+        {
+            if (!MongoId.TryParse(rawId.AsSpan(), out var parsedId))
+            {
+                var whitespaceHint = MongoId.TryParse(rawId.AsSpan().Trim(), out _)
+                    ? " (remove surrounding whitespace)"
+                    : string.Empty;
+                throw new InvalidDataException(
+                    $"Invalid 24-hex MongoId '{rawId}' in watch profile '{sourceLabel}' property '{propName}'{whitespaceHint}.");
+            }
+
+            normalized.Add(parsedId.Value);
+        }
+
+        return normalized;
+    }
+
+    private static List<string>? ReadStringArray(
+        JsonElement root,
+        string propName,
+        string sourceLabel,
+        bool allowNull,
+        bool trimItems)
     {
         if (!root.TryGetProperty(propName, out var el))
         {
@@ -147,12 +175,12 @@ public static class WatchProfileLoader
                 return null;
             }
 
-            throw new InvalidDataException($"Property '{propName}' in watch profile must be a JSON array, not null.");
+            throw new InvalidDataException($"Property '{propName}' in watch profile '{sourceLabel}' must be a JSON array, not null.");
         }
 
         if (el.ValueKind != JsonValueKind.Array)
         {
-            throw new InvalidDataException($"Expected JSON array for '{propName}' in watch profile.");
+            throw new InvalidDataException($"Expected JSON array for '{propName}' in watch profile '{sourceLabel}'.");
         }
 
         var list = new List<string>(el.GetArrayLength());
@@ -160,13 +188,14 @@ public static class WatchProfileLoader
         {
             if (item.ValueKind != JsonValueKind.String)
             {
-                throw new InvalidDataException($"Expected string element in '{propName}' array in watch profile.");
+                throw new InvalidDataException($"Expected string element in '{propName}' array in watch profile '{sourceLabel}'.");
             }
 
             var raw = item.GetString();
             if (string.IsNullOrWhiteSpace(raw))
             {
-                throw new InvalidDataException($"Empty or whitespace string element is not allowed in '{propName}' in watch profile.");
+                throw new InvalidDataException(
+                    $"Empty or whitespace string element is not allowed in '{propName}' in watch profile '{sourceLabel}'.");
             }
 
             list.Add(trimItems ? raw.Trim() : raw);

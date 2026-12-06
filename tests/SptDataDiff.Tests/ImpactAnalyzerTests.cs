@@ -641,4 +641,398 @@ public sealed class ImpactAnalyzerTests
             Directory.CreateSymbolicLink(linkPath, targetPath);
         }
     }
+
+    [Fact]
+    public void WatchProfileLoader_Parses_IgnoredIds_And_Includes_SourcePath_AllowedProperties_And_Whitespace_Hints_In_Errors()
+    {
+        const string sourcePath = @"C:\mods\MyMod\mod.watch.jsonc";
+
+        var parsed = WatchProfileLoader.Parse(
+            """
+            {
+              "schemaVersion": 1,
+              "ignoredIds": ["10000000000000000000DEAD", "10000000000000000000beef"]
+            }
+            """,
+            sourcePath);
+
+        Assert.Equal(["10000000000000000000dead", "10000000000000000000beef"], parsed.IgnoredIds);
+        Assert.Empty(WatchProfileLoader.Parse("""{"schemaVersion":1}""", sourcePath).IgnoredIds!);
+
+        // Every InvalidDataException path includes sourcePath
+        string[] invalidPayloads =
+        [
+            "{ broken json",
+            "[]",
+            """{"$schema":123,"schemaVersion":1}""",
+            """{"schemaVersion":2}""",
+            """{"schemaVersion":1,"ignoredIds":null}""",
+            """{"schemaVersion":1,"ignoredIds":"not-array"}""",
+            """{"schemaVersion":1,"ignoredIds":[123]}""",
+            """{"schemaVersion":1,"ignoredIds":["   "]}""",
+        ];
+
+        foreach (var payload in invalidPayloads)
+        {
+            var ex = Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse(payload, sourcePath));
+            Assert.Contains(sourcePath, ex.Message, StringComparison.Ordinal);
+        }
+
+        // Unknown property lists sorted allowed properties + sourcePath
+        var unknownPropEx = Assert.Throws<InvalidDataException>(
+            () => WatchProfileLoader.Parse("""{"schemaVersion":1,"watchedTypo":[]}""", sourcePath));
+        Assert.Contains(sourcePath, unknownPropEx.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "$schema, excludeDirs, ignoredIds, scanDirs, schemaVersion, watchedConfigs, watchedIds, watchedParents, watchedProps",
+            unknownPropEx.Message,
+            StringComparison.Ordinal);
+
+        // Surrounding whitespace on valid 24-hex MongoId appends actionable hint; non-hex garbage does not
+        var wsWatchedEx = Assert.Throws<InvalidDataException>(
+            () => WatchProfileLoader.Parse("""{"schemaVersion":1,"watchedIds":[" 100000000000000000000004 "]}""", sourcePath));
+        Assert.Contains(sourcePath, wsWatchedEx.Message, StringComparison.Ordinal);
+        Assert.Contains("(remove surrounding whitespace)", wsWatchedEx.Message, StringComparison.Ordinal);
+
+        var wsIgnoredEx = Assert.Throws<InvalidDataException>(
+            () => WatchProfileLoader.Parse("""{"schemaVersion":1,"ignoredIds":["\t10000000000000000000dead\n"]}""", sourcePath));
+        Assert.Contains(sourcePath, wsIgnoredEx.Message, StringComparison.Ordinal);
+        Assert.Contains("(remove surrounding whitespace)", wsIgnoredEx.Message, StringComparison.Ordinal);
+
+        var badHexEx = Assert.Throws<InvalidDataException>(
+            () => WatchProfileLoader.Parse("""{"schemaVersion":1,"ignoredIds":["not-a-valid-mongoid"]}""", sourcePath));
+        Assert.Contains(sourcePath, badHexEx.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("(remove surrounding whitespace)", badHexEx.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ModDirectoryScanner_ValidateDirectoriesExist_And_ExcludeFiles_Skips_WatchFile_Across_Relative_And_Linked_Paths()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_scan_excl_{Guid.NewGuid():N}");
+        var realDir = Path.Combine(tempRoot, "real");
+        var subConfigDir = Path.Combine(realDir, "config");
+        var aliasDir = Path.Combine(tempRoot, "alias");
+        Directory.CreateDirectory(subConfigDir);
+        try
+        {
+            var modCs = Path.Combine(realDir, "Mod.cs");
+            var watchJsonc = Path.Combine(subConfigDir, "mod.watch.jsonc");
+            var ignoredCustomId = FakeId(0xdead);
+
+            File.WriteAllText(
+                modCs,
+                $"public const string Key = \"{TestSptDataBuilder.Dorm206KeyId}\";\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                watchJsonc,
+                $$"""
+                {
+                  "schemaVersion": 1,
+                  "watchedIds": ["{{TestSptDataBuilder.Dorm206KeyId}}"],
+                  "ignoredIds": ["{{ignoredCustomId}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 1. ValidateDirectoriesExist checks existing dirs, ignores whitespace, and rejects missing dirs or file paths
+            ModDirectoryScanner.ValidateDirectoriesExist([realDir, "   "]);
+            var missingDir = Path.Combine(tempRoot, "does_not_exist");
+            var missingEx = Assert.Throws<DirectoryNotFoundException>(
+                () => ModDirectoryScanner.ValidateDirectoriesExist([realDir, missingDir]));
+            Assert.Contains(Path.GetFullPath(missingDir), missingEx.Message, StringComparison.Ordinal);
+            Assert.Throws<DirectoryNotFoundException>(() => ModDirectoryScanner.ValidateDirectoriesExist([modCs]));
+
+            // 2. Without excludeFiles -> mod.watch.jsonc IS scanned (2 files, ignoredCustomId extracted, 2 provenances on Dorm206KeyId)
+            var unexcludedScan = ModDirectoryScanner.ScanDirectories([realDir]);
+            Assert.Equal(2, unexcludedScan.ScannedFileCount);
+            Assert.Contains(ignoredCustomId, unexcludedScan.ReferencesById.Keys);
+            Assert.Equal(2, unexcludedScan.ReferencesById[TestSptDataBuilder.Dorm206KeyId].Count);
+
+            // 3. With relative excludeFiles path -> mod.watch.jsonc excluded from ScannedFileCount and ReferencesById
+            var relativeWatchPath = Path.Combine(realDir, "config", "..", "config", "mod.watch.jsonc");
+            var excludedScan = ModDirectoryScanner.ScanDirectories([realDir], excludeFiles: [relativeWatchPath]);
+            Assert.Equal(1, excludedScan.ScannedFileCount);
+            Assert.DoesNotContain(ignoredCustomId, excludedScan.ReferencesById.Keys);
+            var singleProv = Assert.Single(excludedScan.ReferencesById[TestSptDataBuilder.Dorm206KeyId]);
+            Assert.Equal(Path.GetFullPath(modCs), singleProv.Source);
+            Assert.Equal(1, singleProv.Line);
+
+            // 4. Canonical symlink/junction resolution: alias/config/mod.watch.jsonc <-> real/
+            CreateDirectoryLink(aliasDir, realDir);
+            var aliasWatchPath = Path.Combine(aliasDir, "config", "mod.watch.jsonc");
+
+            var scanRealExcludeAlias = ModDirectoryScanner.ScanDirectories([realDir], excludeFiles: [aliasWatchPath]);
+            Assert.Equal(1, scanRealExcludeAlias.ScannedFileCount);
+            Assert.DoesNotContain(ignoredCustomId, scanRealExcludeAlias.ReferencesById.Keys);
+
+            var scanAliasExcludeReal = ModDirectoryScanner.ScanDirectories([aliasDir], excludeFiles: [watchJsonc]);
+            Assert.Equal(1, scanAliasExcludeReal.ScannedFileCount);
+            Assert.DoesNotContain(ignoredCustomId, scanAliasExcludeReal.ReferencesById.Keys);
+        }
+        finally
+        {
+            if (Directory.Exists(aliasDir))
+            {
+                Directory.Delete(aliasDir, recursive: false);
+            }
+
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_IgnoredIds_Suppresses_BrokenId_Removed_Modified_NewDescendant_WatchedProps_And_SelfScan()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var snapA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawSnapB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        var customBrokenId = FakeId(0xdead);
+        var newIgnoredKeyId = FakeId(0x7778);
+        var newActiveKeyId = FakeId(0x7779);
+        using var emptyDoc = JsonDocument.Parse("{}");
+
+        ItemTemplate CreateKeyTemplate(MongoId id, string name) => new(
+            Id: id,
+            Name: name,
+            ParentId: TestSptDataBuilder.MechKeyNodeId,
+            Type: "Item",
+            ProtoId: null,
+            Width: 1,
+            Height: 1,
+            QuestItem: false,
+            RarityPvE: "Rare",
+            MaxUses: 40,
+            CanSellOnRagfair: true,
+            CanRequireOnRagfair: true,
+            Grids: [],
+            Props: emptyDoc.RootElement.Clone());
+
+        var itemsB = new Dictionary<MongoId, ItemTemplate>(rawSnapB.Items)
+        {
+            [newIgnoredKeyId] = CreateKeyTemplate(newIgnoredKeyId, "key_ignored_new"),
+            [newActiveKeyId] = CreateKeyTemplate(newActiveKeyId, "key_active_new"),
+            [TestSptDataBuilder.Dorm206KeyId] = rawSnapB.Items[TestSptDataBuilder.Dorm206KeyId] with { MaxUses = 10 },
+        };
+        itemsB.Remove(TestSptDataBuilder.SafeContainerId);
+
+        var debutB = rawSnapB.Quests[TestSptDataBuilder.QuestDebutId];
+        var snapB = rawSnapB with
+        {
+            Items = itemsB,
+            Quests = new Dictionary<MongoId, QuestEntry>(rawSnapB.Quests)
+            {
+                [TestSptDataBuilder.QuestDebutId] = debutB with { Location = "any" },
+            },
+        };
+
+        var modDir = Path.Combine(Path.GetTempPath(), $"spt_ignore_mod_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modDir);
+        try
+        {
+            var modCs = Path.Combine(modDir, "Mod.cs");
+            File.WriteAllText(
+                modCs,
+                "public static class ModIds {\n" +
+                $"    public const string Weapon = \"{TestSptDataBuilder.WeaponItemId}\";\n" +
+                $"    public const string Custom = \"{customBrokenId}\";\n" +
+                $"    public const string RemovedSafe = \"{TestSptDataBuilder.SafeContainerId}\";\n" +
+                $"    public const string ModifiedQuest = \"{TestSptDataBuilder.QuestDebutId}\";\n" +
+                "}\n",
+                new UTF8Encoding(false));
+
+            // Place mod.watch.jsonc directly inside modDir with scanDirs: ["."] to verify self-scan skip!
+            var watchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            File.WriteAllText(
+                watchPath,
+                $$"""
+                {
+                  "schemaVersion": 1,
+                  "scanDirs": ["."],
+                  "watchedParents": ["Key"],
+                  "watchedIds": ["{{TestSptDataBuilder.TraderPraporId}}", "{{customBrokenId}}"],
+                  "ignoredIds": [
+                    "{{customBrokenId}}",
+                    "{{TestSptDataBuilder.SafeContainerId}}",
+                    "{{TestSptDataBuilder.QuestDebutId}}",
+                    "{{newIgnoredKeyId}}",
+                    "{{TestSptDataBuilder.Dorm206KeyId}}"
+                  ],
+                  "watchedProps": ["MaxUses"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var report = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { WatchProfilePath = watchPath });
+            Assert.NotNull(report.Impact);
+
+            // Only Mod.cs was scanned (mod.watch.jsonc was skipped)
+            Assert.Equal(1, report.Impact!.ScannedFileCount);
+
+            // Active non-ignored refs: WeaponItemId (from Mod.cs) + TraderPraporId (from watchedIds)
+            Assert.Equal(2, report.Impact.DistinctReferencedIdCount);
+            Assert.Equal(2, report.Impact.VerifiedIdCount);
+
+            var praporRef = Assert.Single(report.Impact.VerifiedIds, v => v.Id == TestSptDataBuilder.TraderPraporId);
+            var praporProv = Assert.Single(praporRef.Provenance);
+            Assert.Null(praporProv.Line);
+
+            // Only newActiveKeyId emits an alert; BrokenId, Removed, Modified, newIgnoredKeyId, and Dorm206KeyId watchedProps are all suppressed!
+            var singleAlert = Assert.Single(report.Impact.Alerts);
+            Assert.Equal(ImpactAlertKind.NewWatchedDescendant, singleAlert.Kind);
+            Assert.Equal(newActiveKeyId.Value, singleAlert.Target);
+        }
+        finally
+        {
+            Directory.Delete(modDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_WatchedProps_Preserves_Scope_When_All_Scoped_Ids_Are_Ignored_And_Filters_Global_WatchedProps()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var snapA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawSnapB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        // Mutate Grids on BOTH JacketContainerId and RigItemId
+        var itemsB = new Dictionary<MongoId, ItemTemplate>(rawSnapB.Items)
+        {
+            [TestSptDataBuilder.JacketContainerId] = rawSnapB.Items[TestSptDataBuilder.JacketContainerId] with
+            {
+                Grids = [new GridSummary("main", 4, 4, null, null)],
+            },
+            [TestSptDataBuilder.RigItemId] = rawSnapB.Items[TestSptDataBuilder.RigItemId] with
+            {
+                Grids = [new GridSummary("1", 2, 3, null, null)],
+            },
+        };
+        var snapB = rawSnapB with { Items = itemsB };
+
+        // 1. watchedIds all ignored -> must preserve scope and NOT alert-storm on RigItemId!
+        var allWatchedIgnoredProfile = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [TestSptDataBuilder.JacketContainerId.Value],
+            WatchedProps: ["Grids"],
+            WatchedConfigs: [],
+            IgnoredIds: [TestSptDataBuilder.JacketContainerId.Value]);
+
+        var watchedScopedReport = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { WatchProfile = allWatchedIgnoredProfile });
+        Assert.NotNull(watchedScopedReport.Impact);
+        Assert.Empty(watchedScopedReport.Impact!.Alerts);
+
+        // 2. scanDirs all ignored -> must preserve scope and NOT alert-storm on RigItemId!
+        var modDir = Path.Combine(Path.GetTempPath(), $"spt_all_ignored_scan_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(modDir, "Mod.cs"),
+                $"public const string Id = \"{TestSptDataBuilder.JacketContainerId}\";\n",
+                new UTF8Encoding(false));
+
+            var allScannedIgnoredProfile = new WatchProfile(
+                SchemaVersion: 1,
+                ScanDirs: [modDir],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [],
+                WatchedProps: ["Grids"],
+                WatchedConfigs: [],
+                IgnoredIds: [TestSptDataBuilder.JacketContainerId.Value]);
+
+            var scanScopedReport = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { WatchProfile = allScannedIgnoredProfile });
+            Assert.NotNull(scanScopedReport.Impact);
+            Assert.Empty(scanScopedReport.Impact!.Alerts);
+        }
+        finally
+        {
+            Directory.Delete(modDir, recursive: true);
+        }
+
+        // 3. Global watchedProps (zero scanDirs, zero watchedIds, zero watchedParents) -> suppresses ignoredId while still alerting on RigItemId
+        var globalWatchedPropsProfile = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [],
+            WatchedProps: ["Grids"],
+            WatchedConfigs: [],
+            IgnoredIds: [TestSptDataBuilder.JacketContainerId.Value]);
+
+        var globalReport = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { WatchProfile = globalWatchedPropsProfile });
+        Assert.NotNull(globalReport.Impact);
+        var singleMod = Assert.Single(globalReport.Impact!.Alerts);
+        Assert.Equal(ImpactAlertKind.Modified, singleMod.Kind);
+        Assert.Equal(TestSptDataBuilder.RigItemId.Value, singleMod.Target);
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_And_SptDiffEngine_Reject_Invalid_InMemory_IgnoredIds_FailFast_On_ScanDirs_And_Reuse_Preloaded_WatchProfile()
+    {
+        using var builder = new TestSptDataBuilder();
+        var snap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+        var unsliced = SptDiffEngine.ComputeUnslicedState(snap, snap);
+
+        foreach (var badIgnored in new[] { "not-a-24-hex-id", " 100000000000000000000004 ", null! })
+        {
+            var badProfile = new WatchProfile(
+                SchemaVersion: 1,
+                ScanDirs: [],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [],
+                WatchedProps: [],
+                WatchedConfigs: [],
+                IgnoredIds: [badIgnored]);
+
+            Assert.Throws<InvalidDataException>(() => SptDiffEngine.Diff(snap, snap, new DiffOptions { WatchProfile = badProfile }));
+            Assert.Throws<InvalidDataException>(() => ImpactAnalyzer.Analyze(unsliced, new DiffOptions { WatchProfile = badProfile }));
+        }
+
+        // Fail-fast on missing scanDirs in SptDiffEngine.Diff
+        var missingDir = Path.Combine(Path.GetTempPath(), $"spt_missing_dir_{Guid.NewGuid():N}");
+        Assert.Throws<DirectoryNotFoundException>(() =>
+            SptDiffEngine.Diff(snap, snap, new DiffOptions { ScanDirs = [missingDir] }));
+
+        var profileWithMissingDir = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [missingDir],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [],
+            WatchedProps: [],
+            WatchedConfigs: []);
+        Assert.Throws<DirectoryNotFoundException>(() =>
+            SptDiffEngine.Diff(snap, snap, new DiffOptions { WatchProfile = profileWithMissingDir }));
+
+        // Pre-loaded WatchProfile is forwarded and never re-read from WatchProfilePath
+        var validPreloaded = new WatchProfile(
+            SchemaVersion: 1,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [TestSptDataBuilder.Dorm206KeyId.Value],
+            WatchedProps: [],
+            WatchedConfigs: [],
+            SourcePath: Path.Combine(Path.GetTempPath(), $"spt_deleted_watch_{Guid.NewGuid():N}.jsonc"));
+
+        var report = SptDiffEngine.Diff(snap, snap, new DiffOptions
+        {
+            WatchProfile = validPreloaded,
+            WatchProfilePath = validPreloaded.SourcePath,
+        });
+        Assert.NotNull(report.Impact);
+        Assert.Equal(1, report.Impact!.VerifiedIdCount);
+    }
 }

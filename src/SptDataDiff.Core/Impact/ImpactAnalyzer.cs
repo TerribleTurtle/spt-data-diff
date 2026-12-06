@@ -20,11 +20,7 @@ public static class ImpactAnalyzer
                 ? WatchProfileLoader.Load(options.WatchProfilePath)
                 : null);
 
-        if (profile is not null && profile.SchemaVersion != SchemaConstants.CurrentSchemaVersion)
-        {
-            throw new InvalidDataException(
-                $"Unsupported watch profile schemaVersion '{profile.SchemaVersion}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
-        }
+        var ignoredSet = ValidateAndBuildIgnoredSet(profile);
 
         var allScanDirs = new List<string>();
         foreach (var d in options.ScanDirs)
@@ -46,10 +42,16 @@ public static class ImpactAnalyzer
             }
         }
 
+        var excludedWatchPath = profile?.SourcePath is { Length: > 0 } spPath
+            ? spPath
+            : (!string.IsNullOrWhiteSpace(options.WatchProfilePath) ? options.WatchProfilePath : null);
+        IReadOnlyList<string>? excludeFiles = excludedWatchPath is not null ? [excludedWatchPath] : null;
+
         var scanResult = ModDirectoryScanner.ScanDirectories(
             allScanDirs,
             includeTests: options.IncludeTests,
-            excludeDirsOverride: profile?.ExcludeDirs);
+            excludeDirsOverride: profile?.ExcludeDirs,
+            excludeFiles: excludeFiles);
 
         // Merge scanned IDs + WatchProfile.WatchedIds
         var combinedRefs = new SortedDictionary<MongoId, List<SourceProvenance>>();
@@ -77,6 +79,11 @@ public static class ImpactAnalyzer
                     list.Add(new SourceProvenance(profileProvenanceSource, Line: null));
                 }
             }
+        }
+
+        foreach (var ignoredId in ignoredSet)
+        {
+            combinedRefs.Remove(ignoredId);
         }
 
         var beforeCatalog = BuildEntityCatalog(unslicedState.Before, unslicedState.Names.Before);
@@ -141,12 +148,15 @@ public static class ImpactAnalyzer
         if (profile is not null)
         {
             var watchProv = new[] { new SourceProvenance(profileProvenanceSource, Line: null) };
+            var hasPreIgnoreEntityScope = allScanDirs.Count > 0 || profile.WatchedIds.Count > 0;
             EvaluateWatchedParentsAndProps(
                 unslicedState,
                 profile,
                 watchProv,
                 afterCatalog,
                 combinedRefs.Keys,
+                ignoredSet,
+                hasPreIgnoreEntityScope,
                 alertedModifiedIds,
                 alerts);
 
@@ -172,12 +182,46 @@ public static class ImpactAnalyzer
             Alerts: alerts);
     }
 
+    internal static HashSet<MongoId> ValidateAndBuildIgnoredSet(WatchProfile? profile)
+    {
+        if (profile is null)
+        {
+            return [];
+        }
+
+        var sourceLabel = string.IsNullOrWhiteSpace(profile.SourcePath) ? "<in-memory>" : profile.SourcePath;
+        if (profile.SchemaVersion != SchemaConstants.CurrentSchemaVersion)
+        {
+            throw new InvalidDataException(
+                $"Unsupported watch profile schemaVersion '{profile.SchemaVersion}' in '{sourceLabel}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
+        }
+
+        var ignoredSet = new HashSet<MongoId>();
+        if (profile.IgnoredIds is { } rawIgnoredIds)
+        {
+            foreach (var rawId in rawIgnoredIds)
+            {
+                if (!MongoId.TryParse(rawId, out var ignoredId))
+                {
+                    throw new InvalidDataException(
+                        $"Invalid 24-hex MongoId '{rawId ?? "<null>"}' in watch profile '{sourceLabel}' property 'ignoredIds'.");
+                }
+
+                ignoredSet.Add(ignoredId);
+            }
+        }
+
+        return ignoredSet;
+    }
+
     private static void EvaluateWatchedParentsAndProps(
         UnslicedDiffState state,
         WatchProfile profile,
         IReadOnlyList<SourceProvenance> watchProv,
         Dictionary<MongoId, (string EntityKind, string DisplayName)> afterCatalog,
         IEnumerable<MongoId> explicitWatchedIds,
+        HashSet<MongoId> ignoredSet,
+        bool hasPreIgnoreEntityScope,
         HashSet<MongoId> alertedModifiedIds,
         List<ImpactAlert> alerts)
     {
@@ -216,7 +260,7 @@ public static class ImpactAnalyzer
 
             foreach (var id in aSub)
             {
-                if (!bSub.Contains(id))
+                if (!bSub.Contains(id) && !ignoredSet.Contains(id))
                 {
                     if (!newDescendants.TryGetValue(id, out var matchedQueries))
                     {
@@ -247,11 +291,11 @@ public static class ImpactAnalyzer
         if (profile.WatchedProps.Count > 0)
         {
             var explicitSet = explicitWatchedIds.ToHashSet();
-            var hasScope = seenParentQueries.Count > 0 || watchedSubtreeUnion.Count > 0 || explicitSet.Count > 0;
+            var hasScope = hasPreIgnoreEntityScope || seenParentQueries.Count > 0;
 
             foreach (var itemMod in state.Items.Modified)
             {
-                if (alertedModifiedIds.Contains(itemMod.Id))
+                if (ignoredSet.Contains(itemMod.Id) || alertedModifiedIds.Contains(itemMod.Id))
                 {
                     continue;
                 }
