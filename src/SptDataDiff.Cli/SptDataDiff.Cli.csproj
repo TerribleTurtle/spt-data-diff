@@ -6,6 +6,7 @@
     <ToolCommandName>spt-data-diff</ToolCommandName>
     <PackageId>SptDataDiff.Cli</PackageId>
     <Description>CLI tool for snapshotting and semantically diffing SPT server data.</Description>
+    <PackageTags>spt;spt-data-diff;tarkov;diff;cli;modding;json-schema</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 

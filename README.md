@@ -11,11 +11,13 @@ It tracks items, economy, configs, locations, quests, and traders using English 
 
 Download a standalone archive for `win-x64`, `linux-x64`, or `osx-arm64` from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) and extract the binary. No .NET runtime install is required.
 
-Or install the global .NET tool from the `.nupkg` attached to a release (requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)):
+Or install the global .NET tool from NuGet.org (requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)):
 
 ```bash
-dotnet tool install --global --add-source ./path-to-nupkg-dir SptDataDiff.Cli
+dotnet tool install --global SptDataDiff.Cli
 ```
+
+To install from a release `.nupkg` file instead, run `dotnet tool install --global --add-source ./path-to-nupkg-dir SptDataDiff.Cli`.
 
 ## Usage
 
@@ -40,6 +42,29 @@ spt-data-diff diff "./spt_412.json.gz" "./spt_416.json.gz" \
 ```
 
 Run `spt-data-diff --help` for the full flag list and exit codes. JSON output and watch profiles validate against [`schemas/diff-report.v1.schema.json`](schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](schemas/watch-profile.v1.schema.json).
+
+### Watch profiles
+
+Save mod scan paths, parent filters, explicit IDs, and SPT config rules in a `.jsonc` file (`--watch ./mod.watch.jsonc`):
+
+```jsonc
+{
+  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v1.schema.json",
+  "schemaVersion": 1,
+  // Relative scanDirs resolve from this watch file's directory
+  "scanDirs": ["./src"],
+  "watchedParents": ["Key"],
+  "watchedIds": ["100000000000000000000001"],
+  "ignoredIds": ["1000000000000000000000ff"],
+  "watchedProps": ["Weight", "MaximumNumberOfUsage"],
+  "watchedConfigs": ["location.json:looseLootMultiplier", "item.json:blacklist"]
+}
+```
+
+- **Scan paths and self-skip:** Relative `scanDirs` resolve from the watch file's directory, and the active watch profile file itself is skipped so IDs inside `mod.watch.jsonc` do not inflate scan counts or provenance.
+- **Directory exclusions:** Omitting `excludeDirs` (or setting `null`) skips `.*`, `bin`, `obj`, `dist`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to include test folders); providing an array replaces that default list.
+- **Ignored IDs:** `ignoredIds` suppresses custom or intentionally excluded 24-hex MongoIds from `BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, and `watchedProps` alerts.
+- **Property and config scope:** `watchedProps` checks items matched by `scanDirs`, `watchedIds`, or `watchedParents` subtrees (or all modified items when no entity scope is configured), and `watchedConfigs` monitors SPT config files or `file.json:path` selectors.
 
 ## Build from source
 
