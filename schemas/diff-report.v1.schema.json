@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/TerribleTurtle/spt-data-diff/schemas/diff-report.v1.schema.json",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/diff-report.v1.schema.json",
   "title": "spt-data-diff DiffReport (v1)",
-  "description": "Semantic diff and mod impact report emitted by spt-data-diff.",
+  "description": "Semantic diff and mod impact report (schemaVersion 1) emitted by spt-data-diff for Single Player Tarkov (SPT_Data).",
   "type": "object",
   "additionalProperties": false,
   "required": [

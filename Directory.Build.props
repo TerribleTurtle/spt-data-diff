@@ -8,11 +8,12 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <DebugType>embedded</DebugType>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Authors>TerribleTurtle</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerribleTurtle/spt-data-diff</RepositoryUrl>
     <PackageProjectUrl>https://github.com/TerribleTurtle/spt-data-diff</PackageProjectUrl>
+    <PackageReleaseNotes>See https://github.com/TerribleTurtle/spt-data-diff/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
