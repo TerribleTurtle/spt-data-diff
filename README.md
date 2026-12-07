@@ -4,78 +4,104 @@
 [![Release](https://img.shields.io/github/v/release/TerribleTurtle/spt-data-diff)](https://github.com/TerribleTurtle/spt-data-diff/releases/latest)
 [![NuGet](https://img.shields.io/nuget/v/SptDataDiff.Cli)](https://www.nuget.org/packages/SptDataDiff.Cli)
 
-`spt-data-diff` is a .NET 10 CLI tool and library for Single Player Tarkov (SPT / Escape from Tarkov) modders. It snapshots SPT 3.11+ server data (auto-resolving SPT install roots, `SPT_Data`, 3.11 `SPT_Data/Server`, 5.0 `SPT_Runtime/SPT_Data`, and `database/` across SPT 3.11 through 5.0+), diffs version updates, and checks how updates affect a mod's referenced 24-hex MongoIds and SPT configs.
+`spt-data-diff` helps Single Player Tarkov (SPT / Escape from Tarkov) modders port and maintain mods across **any older -> newer SPT 3.11+ version pair** (`3.11 -> 4.0`, `4.0 -> 4.1`, `4.1 -> 5.0+`, or multi-major jumps like `3.11 -> 5.0+`). Point it at your old and new SPT data plus your mod folder to immediately see which referenced 24-hex MongoIds or SPT config keys broke, moved, or changed.
 
-It tracks `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and curated `bots` using English names from `en.json`. Snapshots compress `SPT_Data` into a `< 10 MB` `.json.gz` file (`schemaVersion: 2`) so directory and snapshot diffs stay identical.
+> **Scope: Game Data Checker (What It Checks vs. What It Cannot Check)**
+> - **CAN check (server game data):** Literal 24-hex MongoIds across items, parent categories, quests, traders, maps, handbook categories, hideout areas/recipes/customisations, weapon presets, suits, and slot prototypes; removed or reparented items; concrete `before -> after` changes across `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and `bots`; and watched SPT config keys.
+> - **CANNOT check (code & runtime hooks):** C# or TypeScript API signature changes, BepInEx or Harmony IL client patches, symbolic constants like `ItemTpl.*` (unless you watch their item categories via `watchedParents` or IDs via `watchedIds`), or compiled `.dll` binaries (always scan your mod's **source or config folder**, not a compiled `BepInEx\plugins` output folder).
+
+## What You Need Before Running
+
+1. **Old SPT server data** and **new SPT server data**: each side can be a live SPT folder (`C:\SPT`, `SPT_Data`, 3.11 `SPT_Data\Server`, 5.0 `SPT_Runtime\SPT_Data`, `Aki_Data\Server`, or `database\`) **or** a lightweight `< 10 MB` `.json.gz` snapshot saved before you deleted an old SPT install. (No BSG or SPT game files are shipped with this tool.)
+2. **Your mod's source or config directory** (scans `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`).
 
 ## Install
 
-Download a standalone archive (`spt-data-diff-<version>-win-x64.zip`, `linux-x64`, or `osx-arm64`) plus `checksums.txt` from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) and extract the binary. No .NET runtime install is required.
+Download a standalone archive (`spt-data-diff-<version>-win-x64.zip`, `linux-x64`, or `osx-arm64`) from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) and extract `spt-data-diff.exe` onto your `PATH`. No .NET runtime install is required.
 
 Or install the global .NET tool from [NuGet.org](https://www.nuget.org/packages/SptDataDiff.Cli) (requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)):
 
-```bash
+```powershell
 dotnet tool install --global SptDataDiff.Cli
 ```
 
-To install from the release `.nupkg` asset instead, run `dotnet tool install --global --add-source ./path-to-nupkg-dir SptDataDiff.Cli`.
+## Quickstart (Windows PowerShell)
 
-## Quickstart
+*(Commands below use Windows PowerShell paths; Linux and macOS paths work identically.)*
 
-### 1. Snapshot `SPT_Data` outside your mod repo
+### 1. Check your mod in one command (zero config)
 
-Install `spt-data-diff`, then save a `.json.gz` baseline from your read-only SPT install or `SPT_Data` directory to a folder outside your mod repo (do not commit snapshots to git). If upgrading from `0.1.x`–`0.3.0`, re-run `snapshot` once to upgrade `schemaVersion: 1` baselines to `schemaVersion: 2` (existing `schemaVersion: 1` `mod.watch.jsonc` files continue to work unchanged):
+`cd` into your mod's source repository and compare your old SPT install (or `.json.gz` snapshot) against the new SPT install:
 
-```bash
-spt-data-diff snapshot "/path/to/SPT/SPT_Data" "/path/to/snapshots/spt_416.json.gz"
+```powershell
+cd C:\Dev\MyMod
+spt-data-diff check "C:\SPT_311" "C:\SPT_500"
 ```
 
-### 2. Initialize a watch profile and run a day-one self-diff
+Or pass your mod folder explicitly and save the full Markdown report to disk while printing a concise summary in your terminal:
 
-From your mod root, generate [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) and diff the baseline snapshot against itself with `--exit-code` to check every referenced 24-hex MongoId today:
+```powershell
+spt-data-diff check "C:\Snapshots\spt_416.json.gz" "C:\SPT_500" "C:\Dev\MyMod" -o ".\porting-report.md"
+```
 
-```bash
+`check` automatically discovers `mod.watch.jsonc` inside `[mod-dir]` if present (otherwise scanning `[mod-dir]` directly), focuses the report on `## Mod Impact`, and safely excludes saved report files so re-runs never self-poison.
+
+### 2. Save a `< 10 MB` baseline snapshot before deleting an old SPT install
+
+Save compressed `.json.gz` baselines to a folder **outside** your mod git repo so you can diff against old SPT versions anytime without keeping multi-GB installs around:
+
+```powershell
+spt-data-diff snapshot "C:\SPT_500" "C:\Snapshots\spt_500.json.gz"
+```
+
+*(Upgrading from `0.1.x`–`0.3.0`? Re-run `snapshot` once to regenerate `schemaVersion: 2` `.json.gz` baselines; existing `v1` `mod.watch.jsonc` files continue to work unchanged.)*
+
+### 3. Optional: Create `mod.watch.jsonc` for custom IDs, item categories & SPT configs
+
+If your mod creates custom 24-hex IDs, modifies whole item categories (like keys or armor plates without hardcoding every hex ID), or reads SPT `configs/*.json` files, initialize a starter [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) in your mod root:
+
+```powershell
+cd C:\Dev\MyMod
 spt-data-diff init
-spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/snapshots/spt_416.json.gz" \
-  --watch "./mod.watch.jsonc" \
-  --exit-code
+spt-data-diff check "C:\SPT_500" "C:\SPT_500" --exit-code
 ```
 
-With identical inputs, all nine data sections are empty: `--exit-code` returns `0` when every scanned ID resolves, or `1` if a `BrokenId` is found. Check the reported `file:line` before touching `ignoredIds`. Only ignore IDs that your mod defines itself, never a mistyped BSG or SPT template ID.
+Running `check` with identical before/after inputs verifies every 24-hex ID in your mod today (`--exit-code` returns `0` when clean or `1` when alerts exist). Add IDs that **your mod defines itself** to `ignoredIds` — never ignore a mistyped BSG or SPT template ID.
 
-### 3. Diff the next SPT update and read Mod Impact
+## Sample Output & Alert Glossary
 
-Compare your baseline snapshot against the new SPT release (`SPT_Data` directory or `.json.gz` snapshot) with `--watch` and read the `## Mod Impact` section (`BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, `Reparented`):
+When `-o` writes a report file, `spt-data-diff` prints a quick triage summary to your terminal:
 
-```bash
-spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/SPT_New/SPT_Data" \
-  --watch "./mod.watch.jsonc"
+```text
+Wrote Markdown report (schemaVersion: 2) to 'C:\Dev\MyMod\porting-report.md'.
+Status: Mod impact alerts detected (2 action required, 1 review, 0 informational).
+Mod Impact: 6 file(s) scanned, 14/15 ID(s) verified, 3 alert(s).
+  Action Required: 2 (Removed: 1, BrokenId: 0, Reparented: 1)
+  Review Changes:  1 (Modified)
+  Informational:   0 (NewWatchedDescendant)
+Next: Open 'C:\Dev\MyMod\porting-report.md' for file:line provenance, before -> after deltas, and fix hints.
 ```
 
-Major-version Markdown reports surface `## Mod Impact` first with urgency tiers (`Action Required`, `Review Changes`, `Informational`), tailored fix hints, and `0`-file/`.dll` scan warnings, resolve 24-hex IDs to display names across set diffs, quests, traders, hideout, globals, and bots, roll up identical `>= 100`-item `_props` and mirrored item spine edits (such as `RarityPvE` or `MaximumNumberOfUsage`) plus parent hierarchy migrations, and cap `Verified References` and high-cardinality `Economy`, `Locations`, `Traders`, `Quests`, and `Bots` lists at 25 entries (retaining top movers); pass `--full` to expand every section in Markdown (`--format json` is always 100% lossless).
+Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:line` provenance, resolved English names, `before -> after` values, and fix hints:
 
-Across SPT updates, `--exit-code` returns `1` on any rendered section change, not only mod alerts. In CI, check `impact.alerts` via `--format json` (or narrow sections with `--section` and `--parent`):
+| Alert Kind | Urgency Tier | What It Means | What To Do |
+|---|---|---|---|
+| `Removed` | **Action Required** | An item, quest, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
+| `BrokenId` | **Action Required** | A 24-hex ID (or watched config file) does not exist in `<before>` or `<after>`. | Fix the typo if it meant a vanilla SPT/EFT ID, or add it to `ignoredIds` in `mod.watch.jsonc` if your mod creates that custom ID. |
+| `Reparented` | **Action Required** | A watched item changed `_parent`, exited a `watchedParents` category, or gained an intermediate parent node. | Re-check `IsOfBaseclass` / parent-tree filters and slot compatibility rules. |
+| `Modified` | **Review Changes** | Data changed on a referenced entity, `watchedProps` field, or `watchedConfigs` selector (shown with `before -> after` deltas). | Review the changed stats, prices, quest conditions, loot, or config values to verify your mod's balance and logic still hold. |
+| `NewWatchedDescendant` | **Informational** | New SPT items were added under one of your `watchedParents` categories. | Check whether your mod needs per-item overrides, blacklist rules, or pricing for the new items. |
 
-```bash
-spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/snapshots/spt_500.json.gz" \
-  --watch "./mod.watch.jsonc" \
-  --format json \
-  --out "./diff-report.json"
-```
+## Watch Profiles (`mod.watch.jsonc`)
 
-Run `spt-data-diff --help` (or `spt-data-diff init --help`) for the full flag list (including `--section`, `--parent`, `--full`, `--scan-dir`, `--min-price-pct`, `--min-price-rub`, and `--min-loot-pct`) and exit codes. JSON reports (`schemaVersion: 2`) validate against [`schemas/diff-report.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v2.schema.json), and watch profiles (`schemaVersion` `1` or `2`) validate against [`schemas/watch-profile.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v2.schema.json) (legacy `v1` schema files remain available at [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json)).
-
-### Watch profiles
-
-`spt-data-diff init` writes a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) (`schemaVersion: 2`; `schemaVersion: 1` profiles remain supported) with `"scanDirs": ["."]`. Add parent filters, explicit or ignored IDs, item properties, or SPT config selectors for what your mod touches:
+`spt-data-diff init` generates a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) (`schemaVersion: 2`; `schemaVersion: 1` profiles remain supported):
 
 ```jsonc
 {
   "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json",
   "schemaVersion": 2,
-  // Relative scanDirs resolve from this watch file's directory
   "scanDirs": ["./src"],
-  "watchedParents": ["Key", "Headwear"],
+  "watchedParents": ["Key", "ArmorPlate"],
   "watchedIds": ["100000000000000000000001"],
   "ignoredIds": ["1000000000000000000000ff"],
   "watchedProps": ["Weight", "MaximumNumberOfUsage"],
@@ -83,28 +109,45 @@ Run `spt-data-diff --help` (or `spt-data-diff init --help`) for the full flag li
 }
 ```
 
-- **Scan paths, file types, and self-skip:** Relative `scanDirs` resolve from the watch file's directory, scan `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml` files with extension-aware comment stripping, and automatically skip the active watch profile plus generated `DiffReport`, `WatchProfile`, and `SptSnapshot` JSON artifacts so saved reports never poison later runs.
-- **Directory exclusions:** Omitting `excludeDirs` (or setting `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to include test folders); providing an array replaces that default list.
-- **Entity catalog & reparenting alerts:** Verified 24-hex references cover `Item`, `Node`, `ItemPrototype`, `Quest`, `Trader`, `Location`, `HandbookCategory`, `Suit`, `HideoutArea`, `HideoutRecipe`, `HideoutCustomisation`, and `ItemPreset`. `Reparented` alerts fire when a watched item's `_parent` changes, an item exits a `watchedParents` subtree (such as `Info -> QuestItem`), or an intermediate node is inserted inside a `watchedParents` subtree (such as `Headwear -> Helmet`).
-- **Ignored IDs:** `ignoredIds` suppresses custom or intentionally excluded 24-hex MongoIds from `BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, `Reparented`, and `watchedProps` alerts.
-- **Property, config, and alert details:** `watchedProps` checks items matched by `scanDirs`, `watchedIds`, or `watchedParents` subtrees (or all modified items when no entity scope is configured), and `watchedConfigs` monitors `configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]` (auto-stripping optional `SPT_Runtime/`, `SPT_Data/`, `Aki_Data/`, `Server/`, `configs/`, and `database/` prefixes across SPT 3.11–5.0+ layouts). Alerts sort by urgency (`Removed -> BrokenId -> Reparented -> Modified -> NewWatchedDescendant`), group into `Action Required`, `Review Changes`, and `Informational` with tailored fix hints, and include concrete `before -> after` deltas.
+- **Scanned files & self-skip:** Relative `scanDirs` resolve from the watch file's folder (cross-drive `init --out` emits rooted paths automatically), strip comments across `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`, and skip the active watch file, `--out` targets, and generated `spt-data-diff` JSON artifacts. If `0` source/config files are found (for example, pointing at a `.dll`-only folder), a warning is emitted to `stderr` and the report.
+- **Default excluded folders:** Omitting `excludeDirs` (or `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to scan test folders; setting an `excludeDirs` array replaces the defaults).
+- **Categories, properties & SPT configs:** `watchedParents` accepts template `_name` category names (such as `"Key"` or `"Headwear"`) or 24-hex parent node IDs; `watchedProps` monitors item fields across scoped items; and `watchedConfigs` monitors `configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]` (auto-normalizing `SPT_Runtime/`, `SPT_Data/`, `Aki_Data/`, `Server/`, `configs/`, and `database/` prefixes across SPT 3.11–5.0+).
 
-## Build from source
+## Power-User `diff`, CI Gating & JSON Schemas
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) with no third-party runtime packages.
+Use `spt-data-diff diff <before> <after>` when you want the full 9-section SPT server changelog (`items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, `bots`) or fine-grained section and subtree slices:
 
-```bash
-dotnet build SptDataDiff.slnx -c Release
-dotnet test SptDataDiff.slnx -c Release --no-build
-dotnet pack src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release --no-build -o ./artifacts
-dotnet tool install --global --add-source ./artifacts SptDataDiff.Cli
+```powershell
+# Full 9-section SPT changelog + Mod Impact, gating CI strictly on mod alerts:
+spt-data-diff diff "C:\Snapshots\spt_311.json.gz" "C:\Snapshots\spt_500.json.gz" --watch ".\mod.watch.jsonc" --exit-on-alerts -o ".\full-diff.md"
+
+# Slice to Mod Impact + Items & Quests under the Key template tree:
+spt-data-diff diff "C:\Snapshots\spt_416.json.gz" "C:\SPT_500" --watch ".\mod.watch.jsonc" -s impact,items,quests --parent Key
+
+# Lossless machine-readable JSON v2 report (impact-only or full 9-section):
+spt-data-diff check "C:\Snapshots\spt_416.json.gz" "C:\Snapshots\spt_500.json.gz" . -f json -o ".\impact.json" --exit-code
+```
+
+- **Noise compaction vs. `--full`:** Default Markdown rolls up identical `>= 100`-item property transitions and caps high-cardinality lists at 25 entries (retaining top movers). Pass `--full` to expand every Markdown table and list; `--format json` is always 100% lossless.
+- **Exit codes:** `0` = clean (or gating flag omitted), `1` = gated alerts (`check --exit-code` / `diff --exit-on-alerts`) or any rendered diff/alert (`diff --exit-code`), `2` = invalid CLI arguments or missing/malformed input. Run `spt-data-diff --help` or `spt-data-diff <command> --help` for all flags.
+- **JSON Schemas:** JSON reports (`schemaVersion: 2`) validate against [`schemas/diff-report.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v2.schema.json), and watch profiles (`schemaVersion` `1` or `2`) validate against [`schemas/watch-profile.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v2.schema.json) (legacy `v1` schemas remain at [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json)).
+
+## Build from Source
+
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) with zero third-party runtime packages.
+
+```powershell
+dotnet build .\SptDataDiff.slnx -c Release
+dotnet test .\SptDataDiff.slnx -c Release --no-build
+dotnet pack .\src\SptDataDiff.Cli\SptDataDiff.Cli.csproj -c Release --no-build -o .\artifacts
+dotnet tool install --global --add-source .\artifacts SptDataDiff.Cli
 ```
 
 See [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/CONTRIBUTING.md) for development workflow and live SPT smoke tests, and [CHANGELOG.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/CHANGELOG.md) for release notes.
 
-## Data policy
+## Data Policy
 
-This repo ships no BSG or SPT game files, locales, snapshots, or hardcoded BSG MongoIds. Point the CLI at your local `SPT_Data` folder or `.json.gz` snapshots.
+This repository ships zero BSG or SPT game files, locale dumps, snapshots, or hardcoded BSG MongoIds. Point the CLI at your local SPT folders or `.json.gz` snapshots.
 
 ## License
 

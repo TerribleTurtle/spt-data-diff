@@ -5,8 +5,8 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>spt-data-diff</ToolCommandName>
     <PackageId>SptDataDiff.Cli</PackageId>
-    <Description>Global .NET 10 CLI tool for Single Player Tarkov (SPT 3.11+ / 4.x / 5.0+ / Escape from Tarkov) to snapshot SPT_Data, diff 9 server data sections, and check mod MongoId, reparenting, and config impact.</Description>
-    <PackageTags>spt;sptarkov;single-player-tarkov;escape-from-tarkov;tarkov;spt-data;spt-data-diff;dotnet-tool;cli;diff;modding;json-schema</PackageTags>
+    <Description>CLI tool for Single Player Tarkov (SPT 3.11-5.0+ / Escape from Tarkov) modders to check broken, removed, reparented, or modified MongoIds and SPT configs when porting mods across SPT updates, plus snapshot and diff SPT_Data.</Description>
+    <PackageTags>spt;sptarkov;single-player-tarkov;escape-from-tarkov;tarkov;spt-data;spt-data-diff;dotnet-tool;cli;diff;modding;porting;json-schema</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 

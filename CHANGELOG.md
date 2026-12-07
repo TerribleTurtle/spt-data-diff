@@ -4,10 +4,12 @@ All notable changes to `spt-data-diff` are documented in this file.
 
 ## [0.4.0] - 2026-12-07
 
-SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `hideout`/`globals`/`bots` diff sections, major-version Markdown rollups (`--full`), and expanded Mod Impact alerts.
+SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `spt-data-diff check` one-command mod porting workflow, `hideout`/`globals`/`bots` diff sections, major-version Markdown rollups (`--full`), and urgency-grouped Mod Impact alerts.
 
 ### Added
 
+- `check` command (`spt-data-diff check <before> <after> [mod-dir]`) defaulting `[mod-dir]` to `.`, auto-discovering `<mod-dir>/mod.watch.jsonc`, rendering Mod Impact only by default, and exiting `1` on `--exit-code` strictly when actionable Mod Impact alerts exist.
+- `diff --impact-only`, `-s|--section impact` (combinable as `-s impact,items`), and `--exit-on-alerts` flags, plus concise terminal `stdout` summaries when `-o|--out` writes a report file, `stderr` `ScanWarning` diagnostics on `0`-file / `.dll`-only scan directories, and `--out` `ExcludedOutputFiles` wiring.
 - SPT 5.0 Quest and Location diff coverage: `isStoryQuest`, `notDisplayedQuest`, `inBufferZoneOnly`, `StoryChapterId` (`mainQuests.json` + `mainQuestNotes.json`), `Conditions.AutoStart`, pruned `quests.json[id].localization.en` English name fallback seeding, `LocationUnlock` / `TraderDialogueUnlock` / `CompletableItem` resolution, 5.0 map flags, `AccessRequirements` (`access.menu_*`/`transit_*`), 1-to-1 `BossSpawns` (`BossLocationSpawn[]`), and `Extracts` (`exits`, `secretExits`, `allExtracts.json`).
 - Three new diff sections (`--section hideout,globals,bots`) with `--parent` template subtree slicing:
   - `hideout`: `settings.json`, `areas.json` (stripping ephemeral bonus/improvement IDs and retaining `hideout_area_<type>_name` locales), `production.json` (`recipes` and `scavRecipes`, including bare `QuestComplete` requirements), and `customisation.json` (stripping ephemeral condition IDs).
@@ -21,7 +23,8 @@ SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `hideout`/`globals`/`bots` d
 
 ### Changed
 
-- Bumped snapshot and diff report `schemaVersion` to `2` with actionable regeneration and `.json.gz` gzip diagnostics; `WatchProfileLoader` and `ImpactAnalyzer` accept both `schemaVersion` `1` and `2`, `spt-data-diff init` emits `schemaVersion: 2`, and `SptDataLoader.TryResolveDataPaths` auto-resolves SPT `3.11` through `5.0+` install roots (`SPT_Data`, `SPT_Data/Server`, `SPT_Runtime/SPT_Data`, `Aki_Data/Server`, and `database/`) with modded 3.11 reader fallbacks (blank optional int strings, array-root `production.json` + optional `hideout/scavcase.json`, symmetric string/object `composedKey`) and resolved `DataRoot` `--out` overlap protection.
+- Bumped snapshot and diff report `schemaVersion` to `2` with actionable regeneration and `.json.gz` gzip diagnostics; `WatchProfileLoader` and `ImpactAnalyzer` accept both `schemaVersion` `1` and `2`, `spt-data-diff init` emits `schemaVersion: 2` (with cross-drive / cross-root `scanDirs` support), and `SptDataLoader.TryResolveDataPaths` auto-resolves SPT `3.11` through `5.0+` install roots (`SPT_Data`, `SPT_Data/Server`, `SPT_Runtime/SPT_Data`, `Aki_Data/Server`, and `database/`) with modded 3.11 reader fallbacks (blank optional int strings, array-root `production.json` + optional `hideout/scavcase.json`, symmetric string/object `composedKey`) and resolved `DataRoot` `--out` overlap protection.
+- Updated CLI `--help` and usage error output with contextual per-subcommand help, exit-code documentation (`0`, `1`, `2`), and a concise `0`-argument PowerShell overview, refreshed `SptDataDiff.Cli` NuGet package metadata around mod porting, and rewrote `README.md` with Windows PowerShell quickstart commands, an upfront CAN/CANNOT scope guide, sample output, and an alert glossary.
 
 ## [0.3.0] - 2026-12-06
 
