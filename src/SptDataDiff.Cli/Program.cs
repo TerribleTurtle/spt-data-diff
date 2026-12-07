@@ -234,7 +234,7 @@ public static class Program
 
         var rendered = cmd.Format == OutputFormat.Json
             ? JsonDiffRenderer.Render(report, indented: true) + "\n"
-            : MarkdownDiffRenderer.Render(report);
+            : MarkdownDiffRenderer.Render(report, effectiveOptions.FullMarkdown);
 
         if (fullOutPath is not null)
         {
@@ -330,6 +330,7 @@ public static class Program
         writer.WriteLine("      --min-loot-pct <num>       Minimum relative loot change % for location diffs");
         writer.WriteLine("      --scan-dir <dir>           Scan mod folder for referenced 24-hex MongoIds (repeatable)");
         writer.WriteLine("      --include-tests            Include tests/*Tests* directories during mod scans");
+        writer.WriteLine("      --full                     Expand bulk property rollups and full loose-loot lists in Markdown");
         writer.WriteLine($"  -w, --watch <file.jsonc>       Load watch profile (.json or .jsonc, schemaVersion: {SchemaConstants.MinSupportedWatchProfileSchemaVersion} or {SchemaConstants.CurrentSchemaVersion})");
         writer.WriteLine("      --exit-code                Exit 1 when rendered diffs or impact alerts exist (0 if clean)");
     }

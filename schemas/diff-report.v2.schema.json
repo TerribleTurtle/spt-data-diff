@@ -207,14 +207,59 @@
         "propsChanges": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } }
       }
     },
+    "itemReparentingGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemCount", "itemIds"],
+      "properties": {
+        "beforeParentId": { "$ref": "#/$defs/nullableMongoId" },
+        "beforeParentDisplayName": { "$ref": "#/$defs/nullableString" },
+        "afterParentId": { "$ref": "#/$defs/nullableMongoId" },
+        "afterParentDisplayName": { "$ref": "#/$defs/nullableString" },
+        "itemCount": { "type": "integer", "minimum": 1 },
+        "itemIds": { "type": "array", "items": { "$ref": "#/$defs/mongoId" } }
+      }
+    },
+    "bulkPropertyRollup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind", "itemCount"],
+      "properties": {
+        "path": { "type": "string" },
+        "kind": { "$ref": "#/$defs/jsonChangeKind" },
+        "itemCount": { "type": "integer", "minimum": 1 },
+        "beforeValue": {},
+        "afterValue": {},
+        "setAdded": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+            { "type": "null" }
+          ]
+        },
+        "setRemoved": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+            { "type": "null" }
+          ]
+        },
+        "multisetDeltas": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/multisetCountDelta" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
     "itemsDiffSection": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["added", "removed", "modified"],
+      "required": ["added", "removed", "modified", "reparentings", "bulkPropertyRollups"],
       "properties": {
         "added": { "type": "array", "items": { "$ref": "#/$defs/itemSummaryEntry" } },
         "removed": { "type": "array", "items": { "$ref": "#/$defs/itemSummaryEntry" } },
-        "modified": { "type": "array", "items": { "$ref": "#/$defs/itemModification" } }
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/itemModification" } },
+        "reparentings": { "type": "array", "items": { "$ref": "#/$defs/itemReparentingGroup" } },
+        "bulkPropertyRollups": { "type": "array", "items": { "$ref": "#/$defs/bulkPropertyRollup" } }
       }
     },
     "handbookCategoryEntry": {

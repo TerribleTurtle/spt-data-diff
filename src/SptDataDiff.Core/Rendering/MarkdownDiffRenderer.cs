@@ -10,7 +10,15 @@ namespace SptDataDiff.Core.Rendering;
 
 public static class MarkdownDiffRenderer
 {
-    public static string Render(DiffReport report)
+    public const int DefaultLooseLootMarkdownCap = 25;
+
+    public static string Render(DiffReport report, DiffOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return Render(report, options.FullMarkdown);
+    }
+
+    public static string Render(DiffReport report, bool fullMarkdown = false)
     {
         ArgumentNullException.ThrowIfNull(report);
 
@@ -55,7 +63,7 @@ public static class MarkdownDiffRenderer
         if (report.Items is { HasChanges: true } items)
         {
             Line(sb);
-            RenderItemsSection(sb, items);
+            RenderItemsSection(sb, items, fullMarkdown);
         }
 
         if (report.Economy is { HasChanges: true } economy)
@@ -73,7 +81,7 @@ public static class MarkdownDiffRenderer
         if (report.Locations is { HasChanges: true } locations)
         {
             Line(sb);
-            RenderLocationsSection(sb, locations);
+            RenderLocationsSection(sb, locations, fullMarkdown);
         }
 
         if (report.Quests is { HasChanges: true } quests)
@@ -209,7 +217,7 @@ public static class MarkdownDiffRenderer
         }
     }
 
-    private static void RenderItemsSection(StringBuilder sb, ItemsDiffSection items)
+    private static void RenderItemsSection(StringBuilder sb, ItemsDiffSection items, bool fullMarkdown)
     {
         Line(sb, "## Items");
 
@@ -241,26 +249,104 @@ public static class MarkdownDiffRenderer
             }
         }
 
+        if (items.Reparentings.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Parent Hierarchy Migrations");
+            Line(sb);
+            Line(sb, "| From Parent | To Parent | Items |");
+            Line(sb, "|---|---|---|");
+            foreach (var group in items.Reparentings)
+            {
+                var fromCell = FormatParentTableCell(group.BeforeParentId, group.BeforeParentDisplayName);
+                var toCell = FormatParentTableCell(group.AfterParentId, group.AfterParentDisplayName);
+                Line(sb, $"| {fromCell} | {toCell} | {IntStr(group.ItemCount)} |");
+            }
+        }
+
+        if (items.BulkPropertyRollups.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Bulk Schema Property Rollups");
+            Line(sb);
+            Line(sb, "| Property | Change | Value | Items |");
+            Line(sb, "|---|---|---|---|");
+            foreach (var rollup in items.BulkPropertyRollups)
+            {
+                var propCell = $"`{EscapeTableCell(EscapeInlineCode("_props." + rollup.Path))}`";
+                var valueCell = FormatRollupValueCell(rollup);
+                Line(sb, $"| {propCell} | {rollup.Kind} | {valueCell} | {IntStr(rollup.ItemCount)} |");
+            }
+        }
+
         if (items.Modified.Count > 0)
         {
+            var rolledUpKeys = new HashSet<PropertyChangeSignatureKey>();
+            if (!fullMarkdown && items.BulkPropertyRollups.Count > 0)
+            {
+                foreach (var rollup in items.BulkPropertyRollups)
+                {
+                    rolledUpKeys.Add(ItemsDiffEngine.CreateSignatureKey(rollup));
+                }
+            }
+
             Line(sb);
             Line(sb, "### Modified Items");
             Line(sb);
+
+            var collapsedBulkOnlyCount = 0;
             foreach (var mod in items.Modified)
             {
+                IReadOnlyList<JsonValueChange> visibleProps = rolledUpKeys.Count == 0
+                    ? mod.PropsChanges
+                    : mod.PropsChanges
+                        .Where(pc => !rolledUpKeys.Contains(ItemsDiffEngine.CreateSignatureKey(pc)))
+                        .ToArray();
+
+                if (!fullMarkdown && mod.SpineChanges.Count == 0 && visibleProps.Count == 0)
+                {
+                    collapsedBulkOnlyCount++;
+                    continue;
+                }
+
                 Line(sb, $"- **{EscapeInlineText(mod.DisplayName)}** ({EscapeInlineText(mod.ShortName)}) - `{mod.Id.Value}` [{mod.Type}]");
                 foreach (var sc in mod.SpineChanges)
                 {
                     Line(sb, $"  - `{EscapeInlineCode(sc.Field)}`: `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
                 }
 
-                foreach (var pc in mod.PropsChanges)
+                foreach (var pc in visibleProps)
                 {
                     Line(sb, $"  - {FormatJsonValueChange("_props." + pc.Path, pc)}");
                 }
             }
+
+            if (collapsedBulkOnlyCount > 0)
+            {
+                Line(
+                    sb,
+                    $"- _... {IntStr(collapsedBulkOnlyCount)} item(s) with only bulk rolled-up property changes omitted (pass `--full` to expand)._");
+            }
         }
     }
+
+    private static string FormatParentTableCell(MongoId? parentId, string? parentDisplayName) =>
+        parentId is { } pid
+            ? $"{EscapeTableCell(parentDisplayName ?? pid.Value)} (`{pid.Value}`)"
+            : "none";
+
+    private static string FormatRollupValueCell(BulkPropertyRollup rollup) =>
+        rollup.Kind switch
+        {
+            JsonChangeKind.Added => $"`{EscapeTableCell(FormatJsonPreview(rollup.AfterValue))}`",
+            JsonChangeKind.Removed => $"was `{EscapeTableCell(FormatJsonPreview(rollup.BeforeValue))}`",
+            JsonChangeKind.Modified =>
+                $"`{EscapeTableCell(FormatJsonPreview(rollup.BeforeValue))}` -> `{EscapeTableCell(FormatJsonPreview(rollup.AfterValue))}`",
+            JsonChangeKind.SetChanged =>
+                $"+{IntStr(rollup.SetAdded?.Count ?? 0)} / -{IntStr(rollup.SetRemoved?.Count ?? 0)}",
+            JsonChangeKind.MultisetChanged => EscapeTableCell(FormatMultisetDeltas(rollup.MultisetDeltas)),
+            _ => rollup.Kind.ToString(),
+        };
 
     private static void RenderEconomySection(StringBuilder sb, EconomyDiffSection econ)
     {
@@ -383,7 +469,7 @@ public static class MarkdownDiffRenderer
         }
     }
 
-    private static void RenderLocationsSection(StringBuilder sb, LocationsDiffSection locations)
+    private static void RenderLocationsSection(StringBuilder sb, LocationsDiffSection locations, bool fullMarkdown)
     {
         Line(sb, "## Locations");
 
@@ -506,21 +592,69 @@ public static class MarkdownDiffRenderer
 
             if (map.LooseLoot is { HasChanges: true } ll)
             {
-                foreach (var sp in ll.AddedSpawnpoints)
+                var visibleAdded = !fullMarkdown && ll.AddedSpawnpoints.Count > DefaultLooseLootMarkdownCap
+                    ? ll.AddedSpawnpoints
+                        .OrderByDescending(static sp => sp.Summary.ExpectedSpawns)
+                        .ThenByDescending(static sp => sp.Summary.ExpectedUnits)
+                        .ThenByDescending(static sp => sp.Summary.SpawnpointCount)
+                        .ThenBy(static sp => sp.ItemId)
+                        .Take(DefaultLooseLootMarkdownCap)
+                    : ll.AddedSpawnpoints;
+
+                foreach (var sp in visibleAdded)
                 {
                     Line(sb, $"- **LooseLoot [Added]** {EscapeInlineText(sp.DisplayName)} (`{sp.ItemId.Value}`): points={IntStr(sp.Summary.SpawnpointCount)}, expectedSpawns={NumStr(sp.Summary.ExpectedSpawns)}, expectedUnits={NumStr(sp.Summary.ExpectedUnits)}");
                 }
 
-                foreach (var sp in ll.RemovedSpawnpoints)
+                if (!fullMarkdown && ll.AddedSpawnpoints.Count > DefaultLooseLootMarkdownCap)
+                {
+                    Line(
+                        sb,
+                        $"- _... {IntStr(ll.AddedSpawnpoints.Count - DefaultLooseLootMarkdownCap)} more LooseLoot [Added] spawnpoint item(s) omitted (pass `--full` to expand)._");
+                }
+
+                var visibleRemoved = !fullMarkdown && ll.RemovedSpawnpoints.Count > DefaultLooseLootMarkdownCap
+                    ? ll.RemovedSpawnpoints
+                        .OrderByDescending(static sp => sp.Summary.ExpectedSpawns)
+                        .ThenByDescending(static sp => sp.Summary.ExpectedUnits)
+                        .ThenByDescending(static sp => sp.Summary.SpawnpointCount)
+                        .ThenBy(static sp => sp.ItemId)
+                        .Take(DefaultLooseLootMarkdownCap)
+                    : ll.RemovedSpawnpoints;
+
+                foreach (var sp in visibleRemoved)
                 {
                     Line(sb, $"- **LooseLoot [Removed]** {EscapeInlineText(sp.DisplayName)} (`{sp.ItemId.Value}`): was points={IntStr(sp.Summary.SpawnpointCount)}, expectedSpawns={NumStr(sp.Summary.ExpectedSpawns)}");
                 }
 
-                foreach (var sp in ll.ModifiedSpawnpoints)
+                if (!fullMarkdown && ll.RemovedSpawnpoints.Count > DefaultLooseLootMarkdownCap)
+                {
+                    Line(
+                        sb,
+                        $"- _... {IntStr(ll.RemovedSpawnpoints.Count - DefaultLooseLootMarkdownCap)} more LooseLoot [Removed] spawnpoint item(s) omitted (pass `--full` to expand)._");
+                }
+
+                var visibleModified = !fullMarkdown && ll.ModifiedSpawnpoints.Count > DefaultLooseLootMarkdownCap
+                    ? ll.ModifiedSpawnpoints
+                        .OrderByDescending(static sp => Math.Abs(sp.After.ExpectedSpawns - sp.Before.ExpectedSpawns))
+                        .ThenByDescending(static sp => Math.Abs(sp.After.ExpectedUnits - sp.Before.ExpectedUnits))
+                        .ThenByDescending(static sp => Math.Abs(sp.After.SpawnpointCount - sp.Before.SpawnpointCount))
+                        .ThenBy(static sp => sp.ItemId)
+                        .Take(DefaultLooseLootMarkdownCap)
+                    : ll.ModifiedSpawnpoints;
+
+                foreach (var sp in visibleModified)
                 {
                     Line(
                         sb,
                         $"- **LooseLoot [Modified]** {EscapeInlineText(sp.DisplayName)} (`{sp.ItemId.Value}`): points {IntStr(sp.Before.SpawnpointCount)} -> {IntStr(sp.After.SpawnpointCount)}, expectedSpawns {NumStr(sp.Before.ExpectedSpawns)} -> {NumStr(sp.After.ExpectedSpawns)}, expectedUnits {NumStr(sp.Before.ExpectedUnits)} -> {NumStr(sp.After.ExpectedUnits)}");
+                }
+
+                if (!fullMarkdown && ll.ModifiedSpawnpoints.Count > DefaultLooseLootMarkdownCap)
+                {
+                    Line(
+                        sb,
+                        $"- _... {IntStr(ll.ModifiedSpawnpoints.Count - DefaultLooseLootMarkdownCap)} more LooseLoot [Modified] spawnpoint item(s) omitted (pass `--full` to expand)._");
                 }
 
                 foreach (var fp in ll.AddedForced)

@@ -36,6 +36,8 @@ public sealed record DiffOptions
 
     public bool IncludeTests { get; init; }
 
+    public bool FullMarkdown { get; init; }
+
     public string? WatchProfilePath { get; init; }
 
     public Impact.WatchProfile? WatchProfile { get; init; }

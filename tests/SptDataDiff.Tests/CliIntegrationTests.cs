@@ -578,6 +578,120 @@ public sealed class CliIntegrationTests
         }
     }
 
+    [Fact]
+    public void Diff_Full_Flag_Expands_Bulk_Rollups_And_LooseLoot_Top25_While_Json_Stays_Lossless_And_Identical()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        var (helpExit, helpOut, helpErr) = RunCli("diff", "--help");
+        Assert.Equal(0, helpExit);
+        Assert.Empty(helpErr);
+        Assert.Contains("--full", helpOut, StringComparison.Ordinal);
+
+        // Add 101 synthetic items to before & after items.json so 100 get RagfairLevelToTrade=0 and 1 outlier gets 4,
+        // plus 28 loose loot spawnpoints on bigmap in afterDir so default Markdown truncates to top 25 movers.
+        var beforeItemsPath = Path.Combine(beforeDir, "database", "templates", "items.json");
+        var afterItemsPath = Path.Combine(afterDir, "database", "templates", "items.json");
+        var beforeItemsObj = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(beforeItemsPath, Encoding.UTF8))!;
+        var afterItemsObj = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(afterItemsPath, Encoding.UTF8))!;
+
+        for (var i = 0; i < 101; i++)
+        {
+            var id = $"10000000000000000000{(0x3000 + i):x4}";
+            var ragfairLevel = i == 100 ? 4 : 0;
+            using var bDoc = JsonDocument.Parse($$"""
+            {
+              "_id": "{{id}}",
+              "_name": "cli_bulk_{{i:D3}}",
+              "_parent": "{{TestSptDataBuilder.MechKeyNodeId}}",
+              "_type": "Item",
+              "_props": { "Weight": 0.1 }
+            }
+            """);
+            using var aDoc = JsonDocument.Parse($$"""
+            {
+              "_id": "{{id}}",
+              "_name": "cli_bulk_{{i:D3}}",
+              "_parent": "{{TestSptDataBuilder.MechKeyNodeId}}",
+              "_type": "Item",
+              "_props": { "Weight": 0.1, "RagfairLevelToTrade": {{ragfairLevel}} }
+            }
+            """);
+            beforeItemsObj[id] = bDoc.RootElement.Clone();
+            afterItemsObj[id] = aDoc.RootElement.Clone();
+        }
+
+        File.WriteAllText(beforeItemsPath, JsonSerializer.Serialize(beforeItemsObj), new UTF8Encoding(false));
+        File.WriteAllText(afterItemsPath, JsonSerializer.Serialize(afterItemsObj), new UTF8Encoding(false));
+
+        var afterLoosePath = Path.Combine(afterDir, "database", "locations", "shoreline", "looseLoot.json");
+        using var looseBaseDoc = JsonDocument.Parse(File.ReadAllText(afterLoosePath, Encoding.UTF8));
+        var spawnpoints = new List<JsonElement>();
+        foreach (var sp in looseBaseDoc.RootElement.GetProperty("spawnpoints").EnumerateArray())
+        {
+            spawnpoints.Add(sp.Clone());
+        }
+
+        for (var i = 0; i < 28; i++)
+        {
+            var id = $"10000000000000000000{(0x3000 + i):x4}";
+            var prob = (0.01 + (i * 0.02)).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            using var spDoc = JsonDocument.Parse($$"""
+            {
+              "probability": {{prob}},
+              "template": {
+                "Id": "sp_extra_{{i:D2}}",
+                "IsAlwaysSpawn": false,
+                "Items": [{ "_id": "e0000000000000000000{{i:x4}}", "_tpl": "{{id}}" }]
+              },
+              "itemDistribution": [{ "composedKey": { "key": "e0000000000000000000{{i:x4}}" }, "relativeProbability": 1 }]
+            }
+            """);
+            spawnpoints.Add(spDoc.RootElement.Clone());
+        }
+
+        var updatedLoose = new Dictionary<string, object?>
+        {
+            ["spawnpoints"] = spawnpoints,
+            ["spawnpointsForced"] = looseBaseDoc.RootElement.GetProperty("spawnpointsForced").Clone(),
+        };
+        File.WriteAllText(afterLoosePath, JsonSerializer.Serialize(updatedLoose), new UTF8Encoding(false));
+
+        var (defExit, defMd, defErr) = RunCli("diff", beforeDir, afterDir);
+        Assert.Equal(0, defExit);
+        Assert.Empty(defErr);
+        Assert.Contains("### Bulk Schema Property Rollups", defMd, StringComparison.Ordinal);
+        Assert.Contains("100 item(s) with only bulk rolled-up property changes omitted", defMd, StringComparison.Ordinal);
+        Assert.Contains("100000000000000000003064", defMd, StringComparison.Ordinal); // outlier index 100 (0x3064)
+        Assert.DoesNotContain("- **cli_bulk_000**", defMd, StringComparison.Ordinal);
+        Assert.Contains("3 more LooseLoot [Added] spawnpoint item(s) omitted", defMd, StringComparison.Ordinal);
+        // Lowest mover i=0 (0x3000, prob 0.01) omitted from top 25; highest mover i=27 (0x301b, prob 0.55) included
+        Assert.DoesNotContain("`100000000000000000003000`): points=", defMd, StringComparison.Ordinal);
+        Assert.Contains("`10000000000000000000301b`): points=", defMd, StringComparison.Ordinal);
+
+        var (fullExit, fullMd, fullErr) = RunCli("diff", beforeDir, afterDir, "--full");
+        Assert.Equal(0, fullExit);
+        Assert.Empty(fullErr);
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.Contains("`100000000000000000003000` [Item]", fullMd, StringComparison.Ordinal);
+        Assert.Contains("`100000000000000000003000`): points=", fullMd, StringComparison.Ordinal);
+
+        var (jsonExit1, jsonDefault, jsonErr1) = RunCli("diff", beforeDir, afterDir, "--format", "json");
+        var (jsonExit2, jsonFull, jsonErr2) = RunCli("diff", beforeDir, afterDir, "--format", "json", "--full");
+        Assert.Equal(0, jsonExit1);
+        Assert.Equal(0, jsonExit2);
+        Assert.Empty(jsonErr1);
+        Assert.Empty(jsonErr2);
+        Assert.Equal(jsonDefault, jsonFull);
+
+        using var reportDoc = JsonDocument.Parse(jsonDefault);
+        Assert.Equal(101, reportDoc.RootElement.GetProperty("items").GetProperty("modified").GetArrayLength());
+        Assert.Equal(1, reportDoc.RootElement.GetProperty("items").GetProperty("bulkPropertyRollups").GetArrayLength());
+    }
+
     private static (int ExitCode, string Stdout, string Stderr) RunCli(params string[] args)
     {
         using var stdout = new StringWriter();

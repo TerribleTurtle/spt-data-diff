@@ -88,13 +88,42 @@ public sealed record ItemModification(
     IReadOnlyList<ScalarFieldChange> SpineChanges,
     IReadOnlyList<JsonValueChange> PropsChanges);
 
+public sealed record ItemReparentingGroup(
+    MongoId? BeforeParentId,
+    string? BeforeParentDisplayName,
+    MongoId? AfterParentId,
+    string? AfterParentDisplayName,
+    int ItemCount,
+    IReadOnlyList<MongoId> ItemIds);
+
+public sealed record BulkPropertyRollup(
+    string Path,
+    JsonChangeKind Kind,
+    int ItemCount,
+    JsonElement? BeforeValue = null,
+    JsonElement? AfterValue = null,
+    IReadOnlyList<MongoId>? SetAdded = null,
+    IReadOnlyList<MongoId>? SetRemoved = null,
+    IReadOnlyList<MultisetCountDelta>? MultisetDeltas = null);
+
 public sealed record ItemsDiffSection(
     IReadOnlyList<ItemSummaryEntry> Added,
     IReadOnlyList<ItemSummaryEntry> Removed,
-    IReadOnlyList<ItemModification> Modified)
+    IReadOnlyList<ItemModification> Modified,
+    IReadOnlyList<ItemReparentingGroup>? Reparentings = null,
+    IReadOnlyList<BulkPropertyRollup>? BulkPropertyRollups = null)
 {
+    public IReadOnlyList<ItemReparentingGroup> Reparentings { get; init; } = Reparentings ?? [];
+
+    public IReadOnlyList<BulkPropertyRollup> BulkPropertyRollups { get; init; } = BulkPropertyRollups ?? [];
+
     [JsonIgnore]
-    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+    public bool HasChanges =>
+        Added.Count > 0
+        || Removed.Count > 0
+        || Modified.Count > 0
+        || Reparentings.Count > 0
+        || BulkPropertyRollups.Count > 0;
 }
 
 // --- 2. Economy ---

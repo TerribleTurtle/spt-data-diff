@@ -1,11 +1,21 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using SptDataDiff.Core.Models;
 
 namespace SptDataDiff.Core.Diffing;
 
+internal readonly record struct PropertyChangeSignatureKey(
+    string Path,
+    JsonChangeKind Kind,
+    string BeforeSignature,
+    string AfterSignature);
+
 public static class ItemsDiffEngine
 {
+    public const int BulkRollupMinItems = 100;
+
     public static ItemsDiffSection Diff(
         SptSnapshot before,
         SptSnapshot after,
@@ -26,6 +36,7 @@ public static class ItemsDiffEngine
         var added = new List<ItemSummaryEntry>();
         var removed = new List<ItemSummaryEntry>();
         var modified = new List<ItemModification>();
+        var reparentingBuckets = new Dictionary<(MongoId? BeforeParentId, MongoId? AfterParentId), List<MongoId>>();
 
         foreach (var id in allIds)
         {
@@ -50,6 +61,18 @@ public static class ItemsDiffEngine
                 var (spineChanges, mirroredChangedProps) = DiffSpine(bItem!, aItem!, names);
                 var propsChanges = JsonElementDiffer.DiffItemProps(bItem!.Props, aItem!.Props, mirroredChangedProps);
 
+                if (bItem.ParentId != aItem.ParentId)
+                {
+                    var key = (bItem.ParentId, aItem.ParentId);
+                    if (!reparentingBuckets.TryGetValue(key, out var groupIds))
+                    {
+                        groupIds = [];
+                        reparentingBuckets[key] = groupIds;
+                    }
+
+                    groupIds.Add(id);
+                }
+
                 if (spineChanges.Count > 0 || propsChanges.Count > 0)
                 {
                     modified.Add(new ItemModification(
@@ -64,7 +87,277 @@ public static class ItemsDiffEngine
             }
         }
 
-        return new ItemsDiffSection(added, removed, modified);
+        var reparentings = BuildReparentingGroups(reparentingBuckets, names);
+        var bulkPropertyRollups = BuildBulkPropertyRollups(modified);
+
+        return new ItemsDiffSection(added, removed, modified, reparentings, bulkPropertyRollups);
+    }
+
+    internal static PropertyChangeSignatureKey CreateSignatureKey(JsonValueChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        return CreateSignatureKeyCore(
+            change.Path,
+            change.Kind,
+            change.BeforeValue,
+            change.AfterValue,
+            change.SetAdded,
+            change.SetRemoved,
+            change.MultisetDeltas);
+    }
+
+    internal static PropertyChangeSignatureKey CreateSignatureKey(BulkPropertyRollup rollup)
+    {
+        ArgumentNullException.ThrowIfNull(rollup);
+        return CreateSignatureKeyCore(
+            rollup.Path,
+            rollup.Kind,
+            rollup.BeforeValue,
+            rollup.AfterValue,
+            rollup.SetAdded,
+            rollup.SetRemoved,
+            rollup.MultisetDeltas);
+    }
+
+    private static List<ItemReparentingGroup> BuildReparentingGroups(
+        Dictionary<(MongoId? BeforeParentId, MongoId? AfterParentId), List<MongoId>> buckets,
+        DiffNameResolver names)
+    {
+        if (buckets.Count == 0)
+        {
+            return [];
+        }
+
+        return buckets
+            .Select(kvp => new ItemReparentingGroup(
+                BeforeParentId: kvp.Key.BeforeParentId,
+                BeforeParentDisplayName: kvp.Key.BeforeParentId is { } bp ? names.GetItemName(bp) : null,
+                AfterParentId: kvp.Key.AfterParentId,
+                AfterParentDisplayName: kvp.Key.AfterParentId is { } ap ? names.GetItemName(ap) : null,
+                ItemCount: kvp.Value.Count,
+                ItemIds: kvp.Value))
+            .OrderByDescending(static g => g.ItemCount)
+            .ThenBy(static g => g.BeforeParentId?.Value ?? string.Empty, StringComparer.Ordinal)
+            .ThenBy(static g => g.AfterParentId?.Value ?? string.Empty, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static List<BulkPropertyRollup> BuildBulkPropertyRollups(List<ItemModification> modified)
+    {
+        if (modified.Count < BulkRollupMinItems)
+        {
+            return [];
+        }
+
+        var groups = new Dictionary<PropertyChangeSignatureKey, (JsonValueChange Sample, HashSet<MongoId> ItemIds)>();
+
+        foreach (var item in modified)
+        {
+            foreach (var change in item.PropsChanges)
+            {
+                var sig = CreateSignatureKey(change);
+                if (!groups.TryGetValue(sig, out var bucket))
+                {
+                    bucket = (change, []);
+                    groups[sig] = bucket;
+                }
+
+                bucket.ItemIds.Add(item.Id);
+            }
+        }
+
+        var rollups = new List<(PropertyChangeSignatureKey Key, BulkPropertyRollup Rollup)>();
+        foreach (var (sig, (sample, itemIds)) in groups)
+        {
+            if (itemIds.Count < BulkRollupMinItems)
+            {
+                continue;
+            }
+
+            rollups.Add((
+                sig,
+                new BulkPropertyRollup(
+                    Path: sample.Path,
+                    Kind: sample.Kind,
+                    ItemCount: itemIds.Count,
+                    BeforeValue: sample.BeforeValue is { } bv ? CanonicalizeNumericAwareElement(bv) : null,
+                    AfterValue: sample.AfterValue is { } av ? CanonicalizeNumericAwareElement(av) : null,
+                    SetAdded: sample.SetAdded is { } sa ? sa.Order().ToArray() : null,
+                    SetRemoved: sample.SetRemoved is { } sr ? sr.Order().ToArray() : null,
+                    MultisetDeltas: sample.MultisetDeltas is { } md
+                        ? md.OrderBy(static d => d.Element, StringComparer.Ordinal).ToArray()
+                        : null)));
+        }
+
+        if (rollups.Count == 0)
+        {
+            return [];
+        }
+
+        return rollups
+            .OrderByDescending(static x => x.Rollup.ItemCount)
+            .ThenBy(static x => x.Key.Path, StringComparer.Ordinal)
+            .ThenBy(static x => x.Key.Kind)
+            .ThenBy(static x => x.Key.BeforeSignature, StringComparer.Ordinal)
+            .ThenBy(static x => x.Key.AfterSignature, StringComparer.Ordinal)
+            .Select(static x => x.Rollup)
+            .ToList();
+    }
+
+    private static PropertyChangeSignatureKey CreateSignatureKeyCore(
+        string path,
+        JsonChangeKind kind,
+        JsonElement? beforeValue,
+        JsonElement? afterValue,
+        IReadOnlyList<MongoId>? setAdded,
+        IReadOnlyList<MongoId>? setRemoved,
+        IReadOnlyList<MultisetCountDelta>? multisetDeltas)
+    {
+        return kind switch
+        {
+            JsonChangeKind.Added => new PropertyChangeSignatureKey(
+                path,
+                kind,
+                string.Empty,
+                FormatCanonicalOptionalElement(afterValue)),
+            JsonChangeKind.Removed => new PropertyChangeSignatureKey(
+                path,
+                kind,
+                FormatCanonicalOptionalElement(beforeValue),
+                string.Empty),
+            JsonChangeKind.Modified => new PropertyChangeSignatureKey(
+                path,
+                kind,
+                FormatCanonicalOptionalElement(beforeValue),
+                FormatCanonicalOptionalElement(afterValue)),
+            JsonChangeKind.SetChanged => new PropertyChangeSignatureKey(
+                path,
+                kind,
+                FormatSortedMongoIds(setRemoved),
+                FormatSortedMongoIds(setAdded)),
+            JsonChangeKind.MultisetChanged => new PropertyChangeSignatureKey(
+                path,
+                kind,
+                string.Empty,
+                FormatCanonicalMultisetDeltas(multisetDeltas)),
+            _ => new PropertyChangeSignatureKey(
+                path,
+                kind,
+                FormatCanonicalOptionalElement(beforeValue),
+                FormatCanonicalOptionalElement(afterValue)),
+        };
+    }
+
+    private static string FormatCanonicalOptionalElement(JsonElement? element) =>
+        element is { } el ? CanonicalNumericAwareJsonText(el) : "<none>";
+
+    private static string FormatSortedMongoIds(IReadOnlyList<MongoId>? ids) =>
+        ids is null || ids.Count == 0
+            ? string.Empty
+            : string.Join(',', ids.Order().Select(static id => id.Value));
+
+    private static string FormatCanonicalMultisetDeltas(IReadOnlyList<MultisetCountDelta>? deltas) =>
+        deltas is null || deltas.Count == 0
+            ? string.Empty
+            : string.Join(
+                ';',
+                deltas
+                    .OrderBy(static d => d.Element, StringComparer.Ordinal)
+                    .Select(static d => string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{d.Element}:{d.BeforeCount}->{d.AfterCount}")));
+
+    private static JsonElement CanonicalizeNumericAwareElement(JsonElement element)
+    {
+        var buffer = new ArrayBufferWriter<byte>(128);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            WriteCanonicalNumericAwareElement(writer, element);
+        }
+
+        using var doc = JsonDocument.Parse(buffer.WrittenMemory);
+        return doc.RootElement.Clone();
+    }
+
+    private static string CanonicalNumericAwareJsonText(JsonElement element)
+    {
+        var buffer = new ArrayBufferWriter<byte>(128);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            WriteCanonicalNumericAwareElement(writer, element);
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void WriteCanonicalNumericAwareElement(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                writer.WriteStartObject();
+                var props = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var prop in element.EnumerateObject())
+                {
+                    props[prop.Name] = prop.Value;
+                }
+
+                foreach (var (name, val) in props)
+                {
+                    writer.WritePropertyName(name);
+                    WriteCanonicalNumericAwareElement(writer, val);
+                }
+
+                writer.WriteEndObject();
+                break;
+            }
+
+            case JsonValueKind.Array:
+            {
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                {
+                    WriteCanonicalNumericAwareElement(writer, item);
+                }
+
+                writer.WriteEndArray();
+                break;
+            }
+
+            case JsonValueKind.Number:
+            {
+                if (element.TryGetDecimal(out var dec))
+                {
+                    if (dec == 0m)
+                    {
+                        dec = 0m;
+                    }
+
+                    var formatted = dec.ToString("0.#############################", CultureInfo.InvariantCulture);
+                    writer.WriteRawValue(formatted, skipInputValidation: true);
+                }
+                else if (element.TryGetDouble(out var dbl) && double.IsFinite(dbl))
+                {
+                    if (dbl == 0.0)
+                    {
+                        dbl = 0.0;
+                    }
+
+                    writer.WriteRawValue(dbl.ToString("R", CultureInfo.InvariantCulture), skipInputValidation: true);
+                }
+                else
+                {
+                    element.WriteTo(writer);
+                }
+
+                break;
+            }
+
+            default:
+                element.WriteTo(writer);
+                break;
+        }
     }
 
     private static ItemSummaryEntry ToSummary(ItemTemplate item, DiffNameResolver names) =>

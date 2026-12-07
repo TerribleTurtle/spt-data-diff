@@ -92,6 +92,8 @@ public sealed class RenderingAndSchemaTests
 
         // All 6 domain sections rendered with English names
         Assert.Contains("## Items", markdown, StringComparison.Ordinal);
+        Assert.Contains("### Parent Hierarchy Migrations", markdown, StringComparison.Ordinal);
+        Assert.Contains("### Bulk Schema Property Rollups", markdown, StringComparison.Ordinal);
         Assert.Contains("Dorm room 206 key", markdown, StringComparison.Ordinal);
         Assert.Contains("SetChanged", markdown, StringComparison.Ordinal);
         Assert.Contains("MultisetChanged", markdown, StringComparison.Ordinal);
@@ -417,6 +419,92 @@ public sealed class RenderingAndSchemaTests
         }
     }
 
+    [Fact]
+    public void MarkdownDiffRenderer_Truncates_PerMap_LooseLoot_Sublists_To_Top_25_Movers_By_Default_And_Expands_With_Full()
+    {
+        var added = new List<LooseSpawnEntry>();
+        var removed = new List<LooseSpawnEntry>();
+        var modified = new List<LooseSpawnModification>();
+
+        for (var i = 0; i < 28; i++)
+        {
+            var addId = FakeId(0x5100 + i);
+            added.Add(new LooseSpawnEntry(
+                addId,
+                $"Added_{i:D2}",
+                new LooseSpawnSummary(1, 0, 1.0, 0.10 + (i * 0.10), 0.10 + (i * 0.10), 0.5, [])));
+        }
+
+        for (var i = 0; i < 27; i++)
+        {
+            var remId = FakeId(0x5200 + i);
+            removed.Add(new LooseSpawnEntry(
+                remId,
+                $"Removed_{i:D2}",
+                new LooseSpawnSummary(1, 0, 1.0, 0.05 + (i * 0.10), 0.05 + (i * 0.10), 0.5, [])));
+        }
+
+        for (var i = 0; i < 30; i++)
+        {
+            var modId = FakeId(0x5300 + i);
+            var delta = (i % 2 == 0 ? 1.0 : -1.0) * (0.02 + (i * 0.05));
+            modified.Add(new LooseSpawnModification(
+                modId,
+                $"Modified_{i:D2}",
+                new LooseSpawnSummary(2, 0, 1.0, 2.0, 2.0, 0.5, []),
+                new LooseSpawnSummary(2, 0, 1.0, 2.0 + delta, 2.0 + delta, 0.5, [])));
+        }
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: null,
+            Locations: new LocationsDiffSection(
+                AddedMaps: [],
+                RemovedMaps: [],
+                ModifiedMaps:
+                [
+                    new LocationModification(
+                        "tarkovstreets",
+                        "Streets of Tarkov",
+                        Base: null,
+                        StaticLoot: null,
+                        StaticAmmo: null,
+                        LooseLoot: new LooseLootDiff(added, removed, modified, [], [], []),
+                        StaticContainers: null),
+                ]),
+            Quests: null,
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: null);
+
+        var defaultMd = MarkdownDiffRenderer.Render(report);
+        Assert.Contains("3 more LooseLoot [Added] spawnpoint item(s) omitted", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("2 more LooseLoot [Removed] spawnpoint item(s) omitted", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("5 more LooseLoot [Modified] spawnpoint item(s) omitted", defaultMd, StringComparison.Ordinal);
+
+        // Lowest movers omitted, highest absolute movers (including negative delta i=29!) retained
+        Assert.DoesNotContain("Added_00", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("Added_27", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("Removed_00", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("Removed_26", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("Modified_00", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("Modified_04", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("Modified_05", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("Modified_29", defaultMd, StringComparison.Ordinal);
+
+        var fullMd = MarkdownDiffRenderer.Render(report, new DiffOptions { FullMarkdown = true });
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.Contains("Added_00", fullMd, StringComparison.Ordinal);
+        Assert.Contains("Removed_00", fullMd, StringComparison.Ordinal);
+        Assert.Contains("Modified_00", fullMd, StringComparison.Ordinal);
+    }
+
     private static string? ResolvePwshExecutable()
     {
         var candidates = OperatingSystem.IsWindows()
@@ -478,11 +566,13 @@ public sealed class RenderingAndSchemaTests
     private static DiffReport BuildComprehensiveDiffReport()
     {
         using var emptyDoc = JsonDocument.Parse("{}");
+        using var zeroDoc = JsonDocument.Parse("0");
         using var numBeforeDoc = JsonDocument.Parse("10");
         using var numAfterDoc = JsonDocument.Parse("25");
         using var nullDoc = JsonDocument.Parse("null");
 
         var emptyObj = emptyDoc.RootElement.Clone();
+        var zeroNum = zeroDoc.RootElement.Clone();
         var beforeNum = numBeforeDoc.RootElement.Clone();
         var afterNum = numAfterDoc.RootElement.Clone();
         var nullEl = nullDoc.RootElement.Clone();
@@ -536,6 +626,24 @@ public sealed class RenderingAndSchemaTests
                             JsonChangeKind.MultisetChanged,
                             MultisetDeltas: [new MultisetCountDelta("slot_a", 1, 2)]),
                     ]),
+            ],
+            Reparentings:
+            [
+                new ItemReparentingGroup(
+                    TestSptDataBuilder.KeyNodeId,
+                    "Key",
+                    TestSptDataBuilder.MechKeyNodeId,
+                    "Mechanical keys",
+                    1,
+                    [TestSptDataBuilder.Dorm206KeyId]),
+            ],
+            BulkPropertyRollups:
+            [
+                new BulkPropertyRollup(
+                    "RagfairLevelToTrade",
+                    JsonChangeKind.Added,
+                    120,
+                    AfterValue: zeroNum),
             ]);
 
         var economy = new EconomyDiffSection(

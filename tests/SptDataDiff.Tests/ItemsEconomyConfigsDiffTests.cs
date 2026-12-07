@@ -3,6 +3,7 @@ using SptDataDiff.Core;
 using SptDataDiff.Core.Diffing;
 using SptDataDiff.Core.Loading;
 using SptDataDiff.Core.Models;
+using SptDataDiff.Core.Rendering;
 using SptDataDiff.Core.Resolution;
 using SptDataDiff.Tests.Fixtures;
 
@@ -901,5 +902,127 @@ public sealed class ItemsEconomyConfigsDiffTests
         }
         """);
         Assert.Empty(JsonElementDiffer.DiffConfigElements(before, after));
+    }
+
+    [Fact]
+    public void ItemsDiffEngine_Emits_Lossless_Reparentings_And_BulkPropertyRollups_At_100_Item_Threshold_And_Compacts_Default_Markdown()
+    {
+        var rootId = FakeId(0x1f00);
+        var parentA = FakeId(0x1f01);
+        var parentB = FakeId(0x1f02);
+
+        var locales = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [$"{rootId} Name"] = "Item Root",
+            [$"{parentA} Name"] = "Info Parent",
+            [$"{parentB} Name"] = "QuestItem Parent",
+        };
+
+        var beforeItems = new Dictionary<MongoId, ItemTemplate>
+        {
+            [rootId] = MakeItem(rootId, "ItemRoot", null, type: "Node"),
+            [parentA] = MakeItem(parentA, "InfoNode", rootId, type: "Node"),
+            [parentB] = MakeItem(parentB, "QuestItemNode", rootId, type: "Node"),
+        };
+        var afterItems = new Dictionary<MongoId, ItemTemplate>(beforeItems);
+
+        // 100 items get RagfairLevelToTrade = 0 (50 as int 0, 50 as float 0.0 to prove numeric canonical grouping):
+        // - indices 0..94 (95 items): bulk-only under parentA
+        // - indices 95..97 (3 items): bulk prop + reparented parentA -> parentB
+        // - index 98 (1 item): bulk prop + reparented null -> parentA
+        // - index 99 (1 item): bulk prop + outlier Weight 1 -> 2.5 under parentA
+        for (var i = 0; i < 100; i++)
+        {
+            var id = FakeId(0x2000 + i);
+            locales[$"{id} Name"] = $"Bulk Item {i:D3}";
+            locales[$"{id} ShortName"] = $"B{i:D3}";
+
+            MongoId? bParent = i == 98 ? null : parentA;
+            MongoId? aParent = i is >= 95 and <= 97 ? parentB : parentA;
+
+            var ragfairToken = (i % 2 == 0) ? "0" : "0.0";
+            var afterProps = i == 99
+                ? $$"""{"Weight": 2.5, "RagfairLevelToTrade": {{ragfairToken}}}"""
+                : $$"""{"Weight": 1, "RagfairLevelToTrade": {{ragfairToken}}}""";
+
+            beforeItems[id] = MakeItem(id, $"bulk_item_{i:D3}", bParent, propsJson: """{"Weight": 1}""");
+            afterItems[id] = MakeItem(id, $"bulk_item_{i:D3}", aParent, propsJson: afterProps);
+        }
+
+        // 5 outlier items get RagfairLevelToTrade = 2 (below BulkRollupMinItems = 100 -> must NOT roll up)
+        for (var i = 0; i < 5; i++)
+        {
+            var id = FakeId(0x2100 + i);
+            locales[$"{id} Name"] = $"TierTwo Item {i}";
+            locales[$"{id} ShortName"] = $"T2_{i}";
+            beforeItems[id] = MakeItem(id, $"tiertwo_{i}", parentA, propsJson: """{"Weight": 1}""");
+            afterItems[id] = MakeItem(id, $"tiertwo_{i}", parentA, propsJson: """{"Weight": 1, "RagfairLevelToTrade": 2}""");
+        }
+
+        var beforeSnap = EmptySnapshot(locales: locales, items: beforeItems);
+        var afterSnap = EmptySnapshot(locales: locales, items: afterItems);
+
+        var report = SptDiffEngine.Diff(beforeSnap, afterSnap);
+        Assert.NotNull(report.Items);
+
+        // 1. JSON model remains 100% lossless across all 105 modified items
+        Assert.Equal(105, report.Items!.Modified.Count);
+        Assert.Equal(100, ItemsDiffEngine.BulkRollupMinItems);
+
+        // 2. BulkPropertyRollups captures the 100-item RagfairLevelToTrade=0 group and excludes the 5-item RagfairLevelToTrade=2 group
+        var rollup = Assert.Single(report.Items.BulkPropertyRollups);
+        Assert.Equal("RagfairLevelToTrade", rollup.Path);
+        Assert.Equal(JsonChangeKind.Added, rollup.Kind);
+        Assert.Equal(100, rollup.ItemCount);
+        Assert.True(rollup.AfterValue.HasValue);
+        Assert.Equal(0, rollup.AfterValue!.Value.GetInt32());
+
+        // 3. Reparentings groups parentA -> parentB (3 items) and null -> parentA (1 item), sorted by ItemCount desc
+        Assert.Equal(2, report.Items.Reparentings.Count);
+        Assert.Equal(parentA, report.Items.Reparentings[0].BeforeParentId);
+        Assert.Equal("Info Parent", report.Items.Reparentings[0].BeforeParentDisplayName);
+        Assert.Equal(parentB, report.Items.Reparentings[0].AfterParentId);
+        Assert.Equal("QuestItem Parent", report.Items.Reparentings[0].AfterParentDisplayName);
+        Assert.Equal(3, report.Items.Reparentings[0].ItemCount);
+        Assert.Equal([FakeId(0x2000 + 95), FakeId(0x2000 + 96), FakeId(0x2000 + 97)], report.Items.Reparentings[0].ItemIds);
+
+        Assert.Null(report.Items.Reparentings[1].BeforeParentId);
+        Assert.Null(report.Items.Reparentings[1].BeforeParentDisplayName);
+        Assert.Equal(parentA, report.Items.Reparentings[1].AfterParentId);
+        Assert.Equal(1, report.Items.Reparentings[1].ItemCount);
+        Assert.Equal([FakeId(0x2000 + 98)], report.Items.Reparentings[1].ItemIds);
+
+        // 4. Default compacted Markdown renders rollup tables, collapses the 95 bulk-only items, and retains all outliers & reparented spine items
+        var defaultMd = MarkdownDiffRenderer.Render(report);
+        Assert.Contains("### Parent Hierarchy Migrations", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("### Bulk Schema Property Rollups", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("| `_props.RagfairLevelToTrade` | Added | `0` | 100 |", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("95 item(s) with only bulk rolled-up property changes omitted", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("**Bulk Item 000**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("**Bulk Item 095**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("**Bulk Item 098**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("**Bulk Item 099**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("`_props.Weight` (**Modified**): `1` -> `2.5`", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("**TierTwo Item 0**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("`_props.RagfairLevelToTrade` (**Added**): `2`", defaultMd, StringComparison.Ordinal);
+
+        // 5. --full Markdown expands all 105 items including Bulk Item 000 and its _props.RagfairLevelToTrade line
+        var fullMd = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+        Assert.Contains("### Parent Hierarchy Migrations", fullMd, StringComparison.Ordinal);
+        Assert.Contains("### Bulk Schema Property Rollups", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.Contains("**Bulk Item 000**", fullMd, StringComparison.Ordinal);
+        Assert.Contains("`_props.RagfairLevelToTrade` (**Added**): `0`", fullMd, StringComparison.Ordinal);
+
+        // 6. --parent slicing to QuestItemNode includes only the 3 reparented items (< 100 -> 0 bulk rollups)
+        var slicedReport = SptDiffEngine.Diff(
+            beforeSnap,
+            afterSnap,
+            new DiffOptions { ParentFilters = ["QuestItemNode"] });
+        Assert.NotNull(slicedReport.Items);
+        Assert.Equal(3, slicedReport.Items!.Modified.Count);
+        Assert.Empty(slicedReport.Items.BulkPropertyRollups);
+        var slicedReparent = Assert.Single(slicedReport.Items.Reparentings);
+        Assert.Equal(3, slicedReparent.ItemCount);
     }
 }

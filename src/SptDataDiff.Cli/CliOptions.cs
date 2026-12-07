@@ -237,6 +237,7 @@ internal static class CliOptionsParser
         double minPriceRub = 0.0;
         double minLootPct = 0.0;
         var includeTests = false;
+        var fullMarkdown = false;
         string? watchProfilePath = null;
         var exitCodeOnDiff = false;
         var endOfOptions = false;
@@ -344,6 +345,10 @@ internal static class CliOptionsParser
                         includeTests = ParseFlagBool(optName, inlineVal);
                         break;
 
+                    case "--full":
+                        fullMarkdown = ParseFlagBool(optName, inlineVal);
+                        break;
+
                     case "-w":
                     case "--watch":
                     {
@@ -391,6 +396,7 @@ internal static class CliOptionsParser
             MinLootPct = minLootPct,
             ScanDirs = scanDirs,
             IncludeTests = includeTests,
+            FullMarkdown = fullMarkdown,
             WatchProfilePath = watchProfilePath,
         };
 
