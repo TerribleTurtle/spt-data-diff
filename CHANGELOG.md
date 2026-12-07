@@ -2,6 +2,23 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [0.5.0] - 2026-12-07
+
+Snapshot-backed symbolic resolution for `Traders.*`, `HideoutAreas.*` (TypeScript and C# PascalCase), and profile-free SPT configs (`ConfigTypes.*` and C# `<Stem>Config` DI types), plus `Node`-first template hierarchy resolution (`schemaVersion: 2`).
+
+### Added
+
+- Line-accurate symbolic `SourceProvenance` (`SymbolicReference` and `SymbolicConfigProvenance`) in `ModDirectoryScanner` across comment-stripped `.cs`, `.ts`, and `.js` files, adding C# PascalCase `HideoutAreas.<Member>` detection and closed-set detection for the 28 SPT `<Stem>Config` DI types in `.cs` files importing `SPTarkov.Server.Core.Models.Spt.Config` (or fully-qualified `SPTarkov.Server.Core.Models.Spt.Config.<Stem>Config`) with string-literal and member-declaration false-positive guards.
+- Snapshot-backed `SymbolicSnapshotResolver` and `ImpactAnalyzer` resolution with zero hardcoded BSG MongoIds:
+  - Resolves `Traders.*` (`UPPER_SNAKE_CASE`) against `Locales["{id} Nickname"]` and `Base.Nickname` (including `LIGHTHOUSEKEEPER -> Lightkeeper` and `BTR -> BTR Driver` across SPT 3.11–5.0+ nickname shifts).
+  - Resolves TypeScript `UPPER_SNAKE_CASE` and C# PascalCase `HideoutAreas.*` (`HideoutAreas.WaterCloset`, `IntelligenceCenter`, `AirFilteringUnit`, `ChristmasIllumination`) via integer `HideoutAreaEntry.Type` (`0..27`), silently skipping sentinel (`NOTSET = -1`) and inactive (`CHRISTMAS_TREE = 21`) areas and respecting `WatchProfile.IgnoredIds`.
+  - Auto-evaluates scanned `ConfigTypes.*` and C# `<Stem>Config` files against `configs/*.json` with `file:line` provenance strictly when `mod.watch.jsonc` is absent (`profile is null`), leaving `WatchProfile.WatchedConfigs` as the sole config source of truth when a watch profile is active.
+  - Maps `BaseClasses.*` symbols to canonical `Node._name` suggestions in `[JsonIgnore]` `SymbolicReferenceHint` alongside `[JsonIgnore]` `ResolvedSymbolicSummary` notes in Markdown `## Mod Impact` and `-o` terminal summaries without altering `schemas/*.schema.json`.
+
+### Changed
+
+- Updated `TemplateHierarchy.ResolveMatchingRoots` and `ResolveSubtree` to prefer category `Node` templates over same-named `Item` templates (such as the `"AmmoBox"` category `Node` vs. the `"Wooden ammo box"` `LootContainer` `Item`), falling back to `Item` matches only when no `Node` matches the query.
+
 ## [0.4.0] - 2026-12-07
 
 SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `spt-data-diff check` one-command mod porting workflow, `hideout`/`globals`/`bots` diff sections, clothing and item sub-slot MongoId coverage, JSON self-ID `BrokenId` suppression and symbolic enum hints, major-version Markdown rollups (`--full`), and urgency-grouped Mod Impact alerts.
