@@ -23,8 +23,8 @@ body:
     id: spt-versions
     attributes:
       label: SPT Version(s)
-      description: SPT version(s) being snapshotted or diffed.
-      placeholder: "e.g. 4.0.12 -> 4.1.6 or 4.1.6 -> 5.0.0"
+      description: SPT version(s) being checked, snapshotted, or diffed.
+      placeholder: "e.g. 3.11.4 -> 5.0.0 or 4.1.6 -> 5.0.0"
     validations:
       required: true
 
@@ -44,6 +44,7 @@ body:
     attributes:
       label: Command / Input Mode
       options:
+        - check (mod porting impact check)
         - init (mod.watch.jsonc)
         - snapshot (SPT_Data -> .json.gz)
         - diff (dir <-> dir)
@@ -58,7 +59,7 @@ body:
     attributes:
       label: Command & Options
       description: Exact command or watch profile structure (trim local personal paths if needed).
-      placeholder: "spt-data-diff diff ./before.json.gz ./SPT_Data --parent Key --exit-code"
+      placeholder: 'spt-data-diff check "C:\Snapshots\spt_416.json.gz" "C:\SPT_500" . --exit-code'
       render: shell
     validations:
       required: true

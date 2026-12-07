@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Pure .NET 10 library for snapshotting and semantically diffing SPT server data.</Description>
+    <Description>Pure .NET 10 library for snapshotting, semantically diffing, and analyzing mod porting impact across Single Player Tarkov (SPT 3.11-5.0+) server data.</Description>
   </PropertyGroup>
 
 </Project>

@@ -12,22 +12,22 @@ Bug fixes, tests, and pull requests are welcome. This project is independently m
 Run the full Release build, test suite, and tool package check from the repository root:
 
 ```powershell
-dotnet build SptDataDiff.slnx -c Release
-dotnet test SptDataDiff.slnx -c Release --no-build
-dotnet pack src/SptDataDiff.Cli/SptDataDiff.Cli.csproj -c Release --no-build -o ./artifacts
+dotnet build .\SptDataDiff.slnx -c Release
+dotnet test .\SptDataDiff.slnx -c Release --no-build
+dotnet pack .\src\SptDataDiff.Cli\SptDataDiff.Cli.csproj -c Release --no-build -o .\artifacts
 ```
 
 Without a local SPT install, the live smoke test skips cleanly while all synthetic unit, diff, schema, and CLI tests run.
 
 ### Live SPT parity tests (optional)
 
-To run the read-only live `SPT_Data` parity tests (`LiveSptSmokeTests`), set `SPT_DATA_DIR` (plus optional `SPT_50_DATA_DIR` for cross-version `4.x -> 5.0` parity and `SPT_MOD_SCAN_DIR` for live mod impact verification) in your shell or a local gitignored `.env` file:
+To run the read-only live `SPT_Data` parity tests (`LiveSptSmokeTests`), set `SPT_DATA_DIR` (plus optional `SPT_50_DATA_DIR` for cross-version parity and `SPT_MOD_SCAN_DIR` for live mod impact verification; each path auto-resolves SPT 3.11–5.0+ install folders, `SPT_Data`, `SPT_Data\Server`, `SPT_Runtime\SPT_Data`, or `database\`) in your shell or a local gitignored `.env` file:
 
 ```powershell
-$env:SPT_DATA_DIR = "C:\Path\To\SPT_4x\SPT_Data"
-$env:SPT_50_DATA_DIR = "C:\Path\To\SPT_50\SPT_Data"
+$env:SPT_DATA_DIR = "C:\Path\To\SPT_311_Or_4x"
+$env:SPT_50_DATA_DIR = "C:\Path\To\SPT_50"
 $env:SPT_MOD_SCAN_DIR = "C:\Path\To\YourMod"
-dotnet test SptDataDiff.slnx -c Release
+dotnet test .\SptDataDiff.slnx -c Release
 ```
 
 Live smoke tests never write inside `SPT_Data`. Temporary `.json.gz` snapshots go to your system temp directory and are deleted after the test finishes.
@@ -37,6 +37,7 @@ Live smoke tests never write inside `SPT_Data`. Temporary `.json.gz` snapshots g
 - Keep `SptDataDiff.Core` and `SptDataDiff.Cli` on pure .NET 10 BCL with zero third-party runtime NuGet packages.
 - Solution-wide `Directory.Build.props` enables nullable reference types, `latest-recommended` analyzers, and `TreatWarningsAsErrors`.
 - Never commit BSG or SPT game files, `en.json` locales, `.json.gz` snapshots, `.env` files, or real BSG MongoIds. Use synthetic 24-hex IDs such as `10000000000000000000xxxx` in test fixtures.
+- Keep `examples/mod.watch.jsonc` byte-identical to `spt-data-diff init .` and preserve `schemas/*.v1.schema.json` alongside `schemas/*.v2.schema.json`.
 - Add or update tests for bug fixes, parser edge cases, and diff rules.
 
 ## Pull requests and releases
@@ -56,7 +57,7 @@ To cut a release (maintainers):
 2. Merge to `main` and confirm CI passes.
 3. Push an annotated tag matching `Directory.Build.props`:
 
-```bash
+```powershell
 git tag -a v0.4.0 -m "Release v0.4.0"
 git push origin v0.4.0
 ```

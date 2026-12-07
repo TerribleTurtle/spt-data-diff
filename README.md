@@ -23,7 +23,11 @@ Or install the global .NET tool from [NuGet.org](https://www.nuget.org/packages/
 
 ```powershell
 dotnet tool install --global SptDataDiff.Cli
+# Upgrade an existing install:
+dotnet tool update --global SptDataDiff.Cli
 ```
+
+To install offline from a release `.nupkg` asset instead, run `dotnet tool install --global --add-source .\path-to-nupkg-dir SptDataDiff.Cli`.
 
 ## Quickstart (Windows PowerShell)
 
@@ -83,6 +87,23 @@ Next: Open 'C:\Dev\MyMod\porting-report.md' for file:line provenance, before -> 
 ```
 
 Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:line` provenance, resolved English names, `before -> after` values, and fix hints:
+
+```markdown
+#### Action Required (2)
+
+- **[Removed]** `100000000000000000000001` - Dorm room 206 key (Item) [src/LootConfig.cs:14]
+  - removed in after snapshot (was Item 'Dorm room 206 key')
+  - **Fix hint:** Remove or replace this ID in your mod; it no longer exists in the target SPT version.
+- **[Reparented]** `100000000000000000000002` - Custom armor plate (Item) [src/Plates.cs:28]
+  - items: ParentId: Armor (`100000000000000000000010`) -> ArmorPlate (`100000000000000000000011`)
+  - **Fix hint:** Verify any parent-category checks, subtree filters, or slot/container rules in your mod still match the new parent.
+
+#### Review Changes (1)
+
+- **[Modified]** `100000000000000000000003` - Factory exit key (Item) [src/Keys.cs:9]
+  - items: MaximumNumberOfUsage: 20 -> 40; economy: flea price: 45,000 -> 65,000 RUB (+44.44%)
+  - **Fix hint:** Review the before -> after changes above to confirm your mod's assumptions or overrides are still valid.
+```
 
 | Alert Kind | Urgency Tier | What It Means | What To Do |
 |---|---|---|---|
