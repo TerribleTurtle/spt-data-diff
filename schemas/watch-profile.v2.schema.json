@@ -43,7 +43,7 @@
     },
     "watchedParents": {
       "type": "array",
-      "description": "Template _name values or 24-hex MongoIds whose item subtrees are monitored for new descendants and watchedProps changes.",
+      "description": "Template _name values or 24-hex MongoIds whose item subtrees are monitored for new descendants, subtree exits or intra-subtree reparentings, and watchedProps changes.",
       "items": {
         "type": "string",
         "minLength": 1
@@ -73,7 +73,7 @@
     },
     "watchedConfigs": {
       "type": "array",
-      "description": "SPT config file or sub-path selectors (for example 'item.json:blacklist' or 'location.json') monitored for removals or changes.",
+      "description": "SPT config file or sub-path selectors (for example 'item.json:blacklist', 'location.json', 'globals.json:RagFair.minUserLevel', or 'bots/core.json:SAVAGE_KILL_DIST') monitored for removals or changes.",
       "items": {
         "type": "string",
         "minLength": 1

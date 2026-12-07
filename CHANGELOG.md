@@ -4,7 +4,7 @@ All notable changes to `spt-data-diff` are documented in this file.
 
 ## [0.4.0] - 2026-12-07
 
-SPT 5.0 compatibility (`schemaVersion: 2`), `hideout`/`globals`/`bots` diff sections, major-version Markdown rollups (`--full`), and expanded Mod Impact alerts.
+SPT 4.0.x–5.0+ compatibility (`schemaVersion: 2`), `hideout`/`globals`/`bots` diff sections, major-version Markdown rollups (`--full`), and expanded Mod Impact alerts.
 
 ### Added
 
@@ -19,7 +19,7 @@ SPT 5.0 compatibility (`schemaVersion: 2`), `hideout`/`globals`/`bots` diff sect
 
 ### Changed
 
-- Bumped snapshot and diff report `schemaVersion` to `2` with actionable regeneration guidance when loading legacy `v1` `.json.gz` snapshots; `WatchProfileLoader` and `ImpactAnalyzer` accept both `schemaVersion` `1` and `2`, and `spt-data-diff init` now emits `schemaVersion: 2`.
+- Bumped snapshot and diff report `schemaVersion` to `2` with actionable regeneration guidance when loading legacy `v1` `.json.gz` snapshots; `WatchProfileLoader` and `ImpactAnalyzer` accept both `schemaVersion` `1` and `2`, `spt-data-diff init` emits `schemaVersion: 2`, and live snapshot/diff loaders support SPT `4.0.x`, `4.1.x`, and `5.0+` `SPT_Data` layouts.
 
 ## [0.3.0] - 2026-12-06
 

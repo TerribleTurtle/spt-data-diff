@@ -5,7 +5,7 @@ Bug fixes, tests, and pull requests are welcome. This project is independently m
 ## Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Optional: a local SPT 4.1+ installation for read-only live `SPT_Data` parity tests
+- Optional: a local SPT 4.0+ (`4.0.x`, `4.1.x`, or `5.0+`) installation for read-only live `SPT_Data` parity tests
 
 ## Build and test
 
@@ -21,10 +21,11 @@ Without a local SPT install, the live smoke test skips cleanly while all synthet
 
 ### Live SPT parity tests (optional)
 
-To run the read-only live `SPT_Data` parity test (`LiveSptSmokeTests`), set `SPT_DATA_DIR` (and optionally `SPT_MOD_SCAN_DIR`) in your shell or a local gitignored `.env` file:
+To run the read-only live `SPT_Data` parity tests (`LiveSptSmokeTests`), set `SPT_DATA_DIR` (plus optional `SPT_50_DATA_DIR` for cross-version `4.x -> 5.0` parity and `SPT_MOD_SCAN_DIR` for live mod impact verification) in your shell or a local gitignored `.env` file:
 
 ```powershell
-$env:SPT_DATA_DIR = "C:\Path\To\SPT\SPT_Runtime\SPT_Data"
+$env:SPT_DATA_DIR = "C:\Path\To\SPT_4x\SPT_Data"
+$env:SPT_50_DATA_DIR = "C:\Path\To\SPT_50\SPT_Data"
 $env:SPT_MOD_SCAN_DIR = "C:\Path\To\YourMod"
 dotnet test SptDataDiff.slnx -c Release
 ```
@@ -56,8 +57,8 @@ To cut a release (maintainers):
 3. Push an annotated tag matching `Directory.Build.props`:
 
 ```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
+git tag -a v0.4.0 -m "Release v0.4.0"
+git push origin v0.4.0
 ```
 
 The release workflow validates tag parity against `Directory.Build.props`, runs tests on Ubuntu and Windows, publishes single-file zips (`win-x64`, `linux-x64`, `osx-arm64`) and `SptDataDiff.Cli.<version>.nupkg`, generates `checksums.txt` and build provenance attestations, creates the GitHub Release from `CHANGELOG.md`, pushes `SptDataDiff.Cli.<version>.nupkg` to NuGet.org via OIDC Trusted Publishing (`NUGET_USER`, or `NUGET_API_KEY` fallback), and scans release archives on VirusTotal (when `VT_API_KEY` is configured). If a GitHub Release already exists, running the `Release` workflow manually from `main` with `overwrite` unchecked retries only the NuGet.org push.

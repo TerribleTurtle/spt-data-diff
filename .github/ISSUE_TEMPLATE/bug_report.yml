@@ -15,7 +15,7 @@ body:
     attributes:
       label: spt-data-diff Version
       description: Output of `spt-data-diff --version`.
-      placeholder: "0.1.0 (schemaVersion: 1)"
+      placeholder: "0.4.0 (schemaVersion: 2)"
     validations:
       required: true
 
@@ -24,7 +24,7 @@ body:
     attributes:
       label: SPT Version(s)
       description: SPT version(s) being snapshotted or diffed.
-      placeholder: "e.g. 4.1.6 -> 4.1.7"
+      placeholder: "e.g. 4.0.12 -> 4.1.6 or 4.1.6 -> 5.0.0"
     validations:
       required: true
 
@@ -44,6 +44,7 @@ body:
     attributes:
       label: Command / Input Mode
       options:
+        - init (mod.watch.jsonc)
         - snapshot (SPT_Data -> .json.gz)
         - diff (dir <-> dir)
         - diff (snap <-> dir)

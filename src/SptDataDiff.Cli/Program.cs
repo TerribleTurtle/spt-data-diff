@@ -150,11 +150,11 @@ public static class Program
         sb.Append("  \"watchedParents\": [],\n");
         sb.Append("  // Extra 24-hex MongoIds to verify and monitor alongside scanned references.\n");
         sb.Append("  \"watchedIds\": [],\n");
-        sb.Append("  // Custom mod-defined 24-hex MongoIds suppressed from BrokenId and change alerts.\n");
+        sb.Append("  // Custom mod-defined 24-hex MongoIds suppressed from BrokenId, Reparented, and change alerts.\n");
         sb.Append("  \"ignoredIds\": [],\n");
         sb.Append("  // Item spine or _props fields monitored across scoped items (e.g. [\"Weight\", \"MaximumNumberOfUsage\"]).\n");
         sb.Append("  \"watchedProps\": [],\n");
-        sb.Append("  // SPT config files or selectors monitored for changes (e.g. [\"item.json:blacklist\", \"location.json\"]).\n");
+        sb.Append("  // SPT config files or selectors monitored for changes (e.g. [\"item.json:blacklist\", \"globals.json:RagFair.minUserLevel\", \"bots/core.json\"]).\n");
         sb.Append("  \"watchedConfigs\": []\n");
         sb.Append("}\n");
         return sb.ToString();

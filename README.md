@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/TerribleTurtle/spt-data-diff)](https://github.com/TerribleTurtle/spt-data-diff/releases/latest)
 [![NuGet](https://img.shields.io/nuget/v/SptDataDiff.Cli)](https://www.nuget.org/packages/SptDataDiff.Cli)
 
-`spt-data-diff` is a .NET 10 CLI tool and library for Single Player Tarkov (SPT / Escape from Tarkov) modders. It snapshots SPT 4.1.6+ and SPT 5.0+ server data (`SPT_Data`), diffs version updates, and checks how updates affect a mod's referenced 24-hex MongoIds and SPT configs.
+`spt-data-diff` is a .NET 10 CLI tool and library for Single Player Tarkov (SPT / Escape from Tarkov) modders. It snapshots SPT 4.0+ server data (`SPT_Data`, verified across SPT 4.0.x, 4.1.x, and 5.0+), diffs version updates, and checks how updates affect a mod's referenced 24-hex MongoIds and SPT configs.
 
 It tracks `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and curated `bots` using English names from `en.json`. Snapshots compress `SPT_Data` into a `< 10 MB` `.json.gz` file (`schemaVersion: 2`) so directory and snapshot diffs stay identical.
 
@@ -24,7 +24,7 @@ To install from the release `.nupkg` asset instead, run `dotnet tool install --g
 
 ### 1. Snapshot `SPT_Data` outside your mod repo
 
-Install `spt-data-diff`, then save a `.json.gz` baseline from your read-only `SPT_Data` directory to a folder outside your mod repo (do not commit snapshots to git):
+Install `spt-data-diff`, then save a `.json.gz` baseline from your read-only `SPT_Data` directory to a folder outside your mod repo (do not commit snapshots to git). If upgrading from `0.1.x`–`0.3.0`, re-run `snapshot` once to upgrade `schemaVersion: 1` baselines to `schemaVersion: 2` (existing `schemaVersion: 1` `mod.watch.jsonc` files continue to work unchanged):
 
 ```bash
 spt-data-diff snapshot "/path/to/SPT/SPT_Data" "/path/to/snapshots/spt_416.json.gz"
