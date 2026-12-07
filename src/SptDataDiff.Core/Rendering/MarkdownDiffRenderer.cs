@@ -337,20 +337,27 @@ public static class MarkdownDiffRenderer
             var collapsedBulkOnlyCount = 0;
             foreach (var mod in items.Modified)
             {
+                IReadOnlyList<ScalarFieldChange> visibleSpine = rolledUpKeys.Count == 0
+                    ? mod.SpineChanges
+                    : mod.SpineChanges
+                        .Where(sc => !ItemsDiffEngine.TryCreateMirroredSpineSignatureKey(sc, out var key)
+                            || !rolledUpKeys.Contains(key))
+                        .ToArray();
+
                 IReadOnlyList<JsonValueChange> visibleProps = rolledUpKeys.Count == 0
                     ? mod.PropsChanges
                     : mod.PropsChanges
                         .Where(pc => !rolledUpKeys.Contains(ItemsDiffEngine.CreateSignatureKey(pc)))
                         .ToArray();
 
-                if (!fullMarkdown && mod.SpineChanges.Count == 0 && visibleProps.Count == 0)
+                if (!fullMarkdown && visibleSpine.Count == 0 && visibleProps.Count == 0)
                 {
                     collapsedBulkOnlyCount++;
                     continue;
                 }
 
                 Line(sb, $"- **{EscapeInlineText(mod.DisplayName)}** ({EscapeInlineText(mod.ShortName)}) - `{mod.Id.Value}` [{mod.Type}]");
-                foreach (var sc in mod.SpineChanges)
+                foreach (var sc in visibleSpine)
                 {
                     Line(sb, $"  - `{EscapeInlineCode(sc.Field)}`: `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
                 }

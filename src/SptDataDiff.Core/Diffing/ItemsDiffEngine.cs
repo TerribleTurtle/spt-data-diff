@@ -119,6 +119,102 @@ public static class ItemsDiffEngine
             rollup.MultisetDeltas);
     }
 
+    internal static bool TryCreateMirroredSpineSignatureKey(
+        ScalarFieldChange spineChange,
+        out PropertyChangeSignatureKey key)
+    {
+        if (TryCreateMirroredSpineChange(spineChange, out var jsonChange))
+        {
+            key = CreateSignatureKey(jsonChange);
+            return true;
+        }
+
+        key = default;
+        return false;
+    }
+
+    private static bool TryCreateMirroredSpineChange(ScalarFieldChange spineChange, out JsonValueChange change)
+    {
+        ArgumentNullException.ThrowIfNull(spineChange);
+
+        string? propsPath;
+        bool isStringValue;
+        switch (spineChange.Field)
+        {
+            case "Width":
+                propsPath = "Width";
+                isStringValue = false;
+                break;
+            case "Height":
+                propsPath = "Height";
+                isStringValue = false;
+                break;
+            case "QuestItem":
+                propsPath = "QuestItem";
+                isStringValue = false;
+                break;
+            case "RarityPvE":
+                propsPath = "RarityPvE";
+                isStringValue = true;
+                break;
+            case "MaxUses":
+                propsPath = "MaximumNumberOfUsage";
+                isStringValue = false;
+                break;
+            case "CanSellOnRagfair":
+                propsPath = "CanSellOnRagfair";
+                isStringValue = false;
+                break;
+            case "CanRequireOnRagfair":
+                propsPath = "CanRequireOnRagfair";
+                isStringValue = false;
+                break;
+            default:
+                change = null!;
+                return false;
+        }
+
+        var beforeEl = ParseSpineScalarToJsonElement(spineChange.Before, isStringValue);
+        var afterEl = ParseSpineScalarToJsonElement(spineChange.After, isStringValue);
+        if (beforeEl is null && afterEl is null)
+        {
+            change = null!;
+            return false;
+        }
+
+        var kind = beforeEl is null
+            ? JsonChangeKind.Added
+            : afterEl is null
+                ? JsonChangeKind.Removed
+                : JsonChangeKind.Modified;
+
+        change = new JsonValueChange(
+            Path: propsPath,
+            Kind: kind,
+            BeforeValue: beforeEl,
+            AfterValue: afterEl,
+            SetAdded: null,
+            SetRemoved: null,
+            MultisetDeltas: null);
+        return true;
+    }
+
+    private static JsonElement? ParseSpineScalarToJsonElement(string? rawValue, bool isStringValue)
+    {
+        if (rawValue is null)
+        {
+            return null;
+        }
+
+        if (isStringValue)
+        {
+            return JsonSerializer.SerializeToElement(rawValue);
+        }
+
+        using var doc = JsonDocument.Parse(rawValue);
+        return doc.RootElement.Clone();
+    }
+
     private static List<ItemReparentingGroup> BuildReparentingGroups(
         Dictionary<(MongoId? BeforeParentId, MongoId? AfterParentId), List<MongoId>> buckets,
         DiffNameResolver names)
@@ -153,6 +249,23 @@ public static class ItemsDiffEngine
 
         foreach (var item in modified)
         {
+            foreach (var spineChange in item.SpineChanges)
+            {
+                if (!TryCreateMirroredSpineChange(spineChange, out var mirroredChange))
+                {
+                    continue;
+                }
+
+                var sig = CreateSignatureKey(mirroredChange);
+                if (!groups.TryGetValue(sig, out var bucket))
+                {
+                    bucket = (mirroredChange, []);
+                    groups[sig] = bucket;
+                }
+
+                bucket.ItemIds.Add(item.Id);
+            }
+
             foreach (var change in item.PropsChanges)
             {
                 var sig = CreateSignatureKey(change);

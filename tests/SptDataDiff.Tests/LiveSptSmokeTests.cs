@@ -365,7 +365,7 @@ public sealed class LiveSptSmokeTests
     }
 
     private static bool IsValidSptDataDir(string path) =>
-        Directory.Exists(path) && Directory.Exists(Path.Combine(path, "database"));
+        SptDataDiff.Core.Loading.SptDataLoader.TryResolveDataPaths(path, out _);
 
     private static string? ReadEnvOrDotEnv(string repoRoot, string key)
     {

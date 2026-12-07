@@ -170,7 +170,7 @@ public static class Program
                 $"Output path '{fullOutPath}' is an existing directory; expected a '.json.gz' file path.");
         }
 
-        EnsureOutputDoesNotOverlapInput(fullOutPath, fullSptDataDir);
+        EnsureOutputDoesNotOverlapInput(fullOutPath, ResolveOverlapGuardTarget(fullSptDataDir));
 
         var snapshot = SptDataLoader.LoadFromDirectory(fullSptDataDir);
         SnapshotCodec.Save(snapshot, fullOutPath);
@@ -202,8 +202,8 @@ public static class Program
                     $"Output path '{fullOutPath}' is an existing directory; expected a file path.");
             }
 
-            EnsureOutputDoesNotOverlapInput(fullOutPath, fullBeforePath);
-            EnsureOutputDoesNotOverlapInput(fullOutPath, fullAfterPath);
+            EnsureOutputDoesNotOverlapInput(fullOutPath, ResolveOverlapGuardTarget(fullBeforePath));
+            EnsureOutputDoesNotOverlapInput(fullOutPath, ResolveOverlapGuardTarget(fullAfterPath));
             if (fullWatchPath is not null)
             {
                 EnsureOutputDoesNotOverlapInput(fullOutPath, fullWatchPath);
@@ -253,6 +253,11 @@ public static class Program
 
         return cmd.ExitCodeOnDiff && report.HasChangesOrAlerts ? 1 : 0;
     }
+
+    private static string ResolveOverlapGuardTarget(string fullInputPath) =>
+        SptDataLoader.TryResolveDataPaths(fullInputPath, out var resolved)
+            ? resolved.DataRoot
+            : fullInputPath;
 
     private static void EnsureOutputDoesNotOverlapInput(string fullOutputPath, string rawInputPath)
     {

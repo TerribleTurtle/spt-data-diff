@@ -841,7 +841,7 @@ internal static class LocationReader
 
             if (string.IsNullOrEmpty(parentId))
             {
-                var composedKey = LoaderJsonHelpers.ReadOptionalString(itemEl, "composedKey");
+                var composedKey = ReadComposedKey(itemEl);
                 var joinKey = !string.IsNullOrEmpty(composedKey) ? composedKey : itemId;
                 if (!string.IsNullOrEmpty(joinKey))
                 {
@@ -871,13 +871,7 @@ internal static class LocationReader
                 continue;
             }
 
-            string? distKey = null;
-            if (LoaderJsonHelpers.TryGetPropertyCaseInsensitive(distEl, "composedKey", out var ckObj)
-                && ckObj.ValueKind == JsonValueKind.Object)
-            {
-                distKey = LoaderJsonHelpers.ReadOptionalString(ckObj, "key", caseInsensitive: true);
-            }
-
+            var distKey = ReadComposedKey(distEl);
             if (string.IsNullOrEmpty(distKey))
             {
                 continue;
@@ -970,6 +964,22 @@ internal static class LocationReader
                 }
             }
         }
+    }
+
+    private static string? ReadComposedKey(JsonElement obj)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(obj, "composedKey", out var ckEl)
+            || ckEl.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (ckEl.ValueKind == JsonValueKind.Object)
+        {
+            return LoaderJsonHelpers.ReadOptionalString(ckEl, "key", caseInsensitive: true);
+        }
+
+        return LoaderJsonHelpers.ReadOptionalString(obj, "composedKey", caseInsensitive: true);
     }
 
     private static void ProcessForcedSpawnpoint(

@@ -5,7 +5,7 @@ Bug fixes, tests, and pull requests are welcome. This project is independently m
 ## Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Optional: a local SPT 4.0+ (`4.0.x`, `4.1.x`, or `5.0+`) installation for read-only live `SPT_Data` parity tests
+- Optional: a local SPT 3.11+ (`3.11.x`, `4.0.x`, `4.1.x`, or `5.0+`) installation for read-only live `SPT_Data` parity tests
 
 ## Build and test
 

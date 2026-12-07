@@ -1025,4 +1025,99 @@ public sealed class ItemsEconomyConfigsDiffTests
         var slicedReparent = Assert.Single(slicedReport.Items.Reparentings);
         Assert.Equal(3, slicedReparent.ItemCount);
     }
+
+    [Fact]
+    public void ItemsDiffEngine_RollsUp_Bulk_Mirrored_Spine_Props_And_Collapses_Default_Markdown()
+    {
+        var rootId = FakeId(0x0001);
+        var parentA = FakeId(0x0010);
+        var parentB = FakeId(0x0020);
+
+        var locales = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [$"{rootId} Name"] = "Item Root",
+            [$"{parentA} Name"] = "Keys Parent",
+            [$"{parentB} Name"] = "Special Keys Parent",
+        };
+
+        var beforeItems = new Dictionary<MongoId, ItemTemplate>
+        {
+            [rootId] = MakeItem(rootId, "ItemRoot", null, type: "Node"),
+            [parentA] = MakeItem(parentA, "KeysNode", rootId, type: "Node"),
+            [parentB] = MakeItem(parentB, "SpecialKeysNode", rootId, type: "Node"),
+        };
+        var afterItems = new Dictionary<MongoId, ItemTemplate>(beforeItems);
+
+        // 100 items gain mirrored _props spine fields RarityPvE="Common" and MaximumNumberOfUsage=40:
+        // - indices 0..97 (98 items): bulk mirrored spine changes only
+        // - index 98 (1 item): bulk mirrored spine changes + reparented parentA -> parentB
+        // - index 99 (1 item): bulk mirrored spine changes + outlier Width 1 -> 2
+        for (var i = 0; i < 100; i++)
+        {
+            var id = FakeId(0x2500 + i);
+            locales[$"{id} Name"] = $"Spine Bulk Item {i:D3}";
+            locales[$"{id} ShortName"] = $"SB{i:D3}";
+
+            var aParent = i == 98 ? parentB : parentA;
+            var afterWidth = i == 99 ? 2 : 1;
+
+            beforeItems[id] = MakeItem(
+                id,
+                $"spine_bulk_{i:D3}",
+                parentA,
+                propsJson: """{"Width": 1}""") with
+            {
+                RarityPvE = null,
+            };
+            afterItems[id] = MakeItem(
+                id,
+                $"spine_bulk_{i:D3}",
+                aParent,
+                maxUses: 40,
+                propsJson: $$"""{"Width": {{afterWidth}}, "RarityPvE": "Common", "MaximumNumberOfUsage": 40}""") with
+            {
+                Width = afterWidth,
+                RarityPvE = "Common",
+            };
+        }
+
+        var beforeSnap = EmptySnapshot(locales: locales, items: beforeItems);
+        var afterSnap = EmptySnapshot(locales: locales, items: afterItems);
+
+        var report = SptDiffEngine.Diff(beforeSnap, afterSnap);
+        Assert.NotNull(report.Items);
+        Assert.Equal(100, report.Items!.Modified.Count);
+
+        // PropsChanges must remain empty (mirrored props are on SpineChanges, never duplicated in PropsChanges)
+        Assert.All(report.Items.Modified, static m => Assert.Empty(m.PropsChanges));
+
+        Assert.Equal(2, report.Items.BulkPropertyRollups.Count);
+        var maxUsesRollup = Assert.Single(report.Items.BulkPropertyRollups, r => r.Path == "MaximumNumberOfUsage");
+        Assert.Equal(JsonChangeKind.Added, maxUsesRollup.Kind);
+        Assert.Equal(100, maxUsesRollup.ItemCount);
+        Assert.Equal(40, maxUsesRollup.AfterValue!.Value.GetInt32());
+
+        var rarityRollup = Assert.Single(report.Items.BulkPropertyRollups, r => r.Path == "RarityPvE");
+        Assert.Equal(JsonChangeKind.Added, rarityRollup.Kind);
+        Assert.Equal(100, rarityRollup.ItemCount);
+        Assert.Equal("Common", rarityRollup.AfterValue!.Value.GetString());
+
+        var defaultMd = MarkdownDiffRenderer.Render(report);
+        Assert.Contains("| `_props.RarityPvE` | Added | `\"Common\"` | 100 |", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("| `_props.MaximumNumberOfUsage` | Added | `40` | 100 |", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("98 item(s) with only bulk rolled-up property changes omitted", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("**Spine Bulk Item 000**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("**Spine Bulk Item 098**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("`ParentId`:", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("**Spine Bulk Item 099**", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("`Width`: `1` -> `2`", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("`RarityPvE`: `null` -> `Common`", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("`MaxUses`: `null` -> `40`", defaultMd, StringComparison.Ordinal);
+
+        var fullMd = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.Contains("**Spine Bulk Item 000**", fullMd, StringComparison.Ordinal);
+        Assert.Contains("`RarityPvE`: `null` -> `Common`", fullMd, StringComparison.Ordinal);
+        Assert.Contains("`MaxUses`: `null` -> `40`", fullMd, StringComparison.Ordinal);
+    }
 }

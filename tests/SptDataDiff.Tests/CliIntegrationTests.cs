@@ -692,6 +692,58 @@ public sealed class CliIntegrationTests
         Assert.Equal(1, reportDoc.RootElement.GetProperty("items").GetProperty("bulkPropertyRollups").GetArrayLength());
     }
 
+    [Fact]
+    public void Cli_Guards_Resolved_DataRoot_Against_DirectDatabase_Overlap_While_Allowing_UserMods_Output()
+    {
+        using var builder = new TestSptDataBuilder();
+        var canonicalDir = builder.BuildDefaultDataset();
+
+        var installRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_install_{Guid.NewGuid():N}");
+        try
+        {
+            var sptDataDir = Path.Combine(installRoot, "SPT_Data");
+            CopyDirRecursive(canonicalDir, sptDataDir);
+            var modDir = Path.Combine(installRoot, "user", "mods", "MyMod");
+            Directory.CreateDirectory(modDir);
+
+            // 1. Passing <SPT_Data>/database directly must STILL block writing into sibling <SPT_Data>/configs
+            var directDatabaseArg = Path.Combine(sptDataDir, "database");
+            var evilConfigOut = Path.Combine(sptDataDir, "configs", "overwritten.json");
+            var (badExit, _, badErr) = RunCli("diff", canonicalDir, directDatabaseArg, "--format", "json", "--out", evilConfigOut);
+            Assert.Equal(2, badExit);
+            Assert.Contains("must not write inside input SPT_Data directory", badErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(evilConfigOut));
+
+            // 2. Passing <installRoot> must allow writing a report inside <installRoot>/user/mods/MyMod (outside SPT_Data)
+            var safeModReportOut = Path.Combine(modDir, "porting-report.md");
+            var (okExit, _, okErr) = RunCli("diff", canonicalDir, installRoot, "--out", safeModReportOut);
+            Assert.Equal(0, okExit);
+            Assert.Empty(okErr);
+            Assert.True(File.Exists(safeModReportOut));
+        }
+        finally
+        {
+            if (Directory.Exists(installRoot))
+            {
+                Directory.Delete(installRoot, recursive: true);
+            }
+        }
+    }
+
+    private static void CopyDirRecursive(string sourceDir, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+        {
+            File.Copy(file, Path.Combine(destinationDir, Path.GetFileName(file)), overwrite: true);
+        }
+
+        foreach (var subDir in Directory.GetDirectories(sourceDir))
+        {
+            CopyDirRecursive(subDir, Path.Combine(destinationDir, Path.GetFileName(subDir)));
+        }
+    }
+
     private static (int ExitCode, string Stdout, string Stderr) RunCli(params string[] args)
     {
         using var stdout = new StringWriter();

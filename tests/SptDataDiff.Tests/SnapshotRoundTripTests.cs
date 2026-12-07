@@ -1219,6 +1219,207 @@ public sealed class SnapshotRoundTripTests
         Assert.Equal(jsonA, jsonReloaded);
     }
 
+    [Fact]
+    public void Loader_AutoResolves_Spt311_Spt50_InstallRoot_And_DirectDatabase_Layouts_Identically()
+    {
+        using var canonicalBuilder = new TestSptDataBuilder();
+        var canonicalDir = canonicalBuilder.BuildDefaultDataset();
+        var canonicalSnap = InputSourceResolver.Resolve(canonicalDir);
+
+        using var msCanonical = new MemoryStream();
+        SnapshotCodec.Save(canonicalSnap, msCanonical);
+        var canonicalJson = DecompressUtf8(msCanonical.ToArray());
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_layouts_{Guid.NewGuid():N}");
+        try
+        {
+            // 1. SPT 3.11 layout: <install>/SPT_Data/Server/{database,configs}
+            var spt311Install = Path.Combine(tempRoot, "spt311");
+            CopyDirectory(canonicalDir, Path.Combine(spt311Install, "SPT_Data", "Server"));
+
+            // 2. SPT 5.0 runtime layout: <install>/SPT_Runtime/SPT_Data/{database,configs}
+            var spt50Install = Path.Combine(tempRoot, "spt50");
+            CopyDirectory(canonicalDir, Path.Combine(spt50Install, "SPT_Runtime", "SPT_Data"));
+
+            // 3. Legacy 3.x Aki_Data layout: <install>/Aki_Data/Server/{database,configs}
+            var akiInstall = Path.Combine(tempRoot, "aki3x");
+            CopyDirectory(canonicalDir, Path.Combine(akiInstall, "Aki_Data", "Server"));
+
+            string[] candidateInputs =
+            [
+                spt311Install,
+                Path.Combine(spt311Install, "SPT_Data"),
+                Path.Combine(spt311Install, "SPT_Data", "Server"),
+                Path.Combine(spt311Install, "SPT_Data", "Server", "database"),
+                spt50Install,
+                Path.Combine(spt50Install, "SPT_Runtime"),
+                akiInstall,
+                Path.Combine(akiInstall, "Aki_Data"),
+                Path.Combine(canonicalDir, "database"),
+            ];
+
+            foreach (var input in candidateInputs)
+            {
+                var snap = InputSourceResolver.Resolve(input);
+                Assert.NotEmpty(snap.Configs);
+
+                using var ms = new MemoryStream();
+                SnapshotCodec.Save(snap, ms);
+                Assert.Equal(canonicalJson, DecompressUtf8(ms.ToArray()));
+            }
+
+            var emptyUnrelated = Path.Combine(tempRoot, "empty_folder");
+            Directory.CreateDirectory(emptyUnrelated);
+            var ex = Assert.Throws<DirectoryNotFoundException>(() => InputSourceResolver.Resolve(emptyUnrelated));
+            Assert.Contains("SPT_Data", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Loader_Handles_Modded_311_ArrayProduction_ScavCaseFallback_StringComposedKey_And_BlankOptionalInts()
+    {
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+
+        // 1. Blank optional int strings across items, traders, and quests
+        var itemsPath = Path.Combine(dir, "database", "templates", "items.json");
+        using (var itemsDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(itemsPath)))
+        {
+            var dict = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, System.Text.Json.JsonElement>>(itemsDoc.RootElement.GetRawText())!;
+            dict[TestSptDataBuilder.Id(0x99).Value] = System.Text.Json.JsonDocument.Parse(
+                $$"""
+                {
+                  "_id": "{{TestSptDataBuilder.Id(0x99)}}",
+                  "_name": "blank_int_item",
+                  "_parent": "{{TestSptDataBuilder.RootNodeId}}",
+                  "_type": "Item",
+                  "_props": {
+                    "Width": "",
+                    "Height": "   ",
+                    "MaximumNumberOfUsage": ""
+                  }
+                }
+                """).RootElement.Clone();
+            File.WriteAllText(itemsPath, System.Text.Json.JsonSerializer.Serialize(dict), new UTF8Encoding(false));
+        }
+
+        var praporBasePath = Path.Combine(dir, "database", "traders", TestSptDataBuilder.TraderPraporId.Value, "base.json");
+        var praporBaseText = File.ReadAllText(praporBasePath)
+            .Replace("\"price_rate\": 0", "\"price_rate\": \"\"", StringComparison.Ordinal);
+        File.WriteAllText(praporBasePath, praporBaseText, new UTF8Encoding(false));
+
+        // 2. Top-level array production.json + separate hideout/scavcase.json fallback
+        var prodPath = Path.Combine(dir, "database", "hideout", "production.json");
+        using (var prodDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(prodPath)))
+        {
+            var recipesJson = prodDoc.RootElement.GetProperty("recipes").GetRawText();
+            var scavJson = prodDoc.RootElement.GetProperty("scavRecipes").GetRawText();
+            File.WriteAllText(prodPath, recipesJson, new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(dir, "database", "hideout", "scavcase.json"),
+                scavJson,
+                new UTF8Encoding(false));
+        }
+
+        // 3. Asymmetric string vs object composedKey in looseLoot.json
+        var loosePath = Path.Combine(dir, "database", "locations", "terminal", "looseLoot.json");
+        File.WriteAllText(
+            loosePath,
+            $$"""
+            {
+              "spawnpoints": [
+                {
+                  "locationId": "term_sp_1",
+                  "probability": 0.5,
+                  "template": {
+                    "Id": "term_loot_1",
+                    "IsAlwaysSpawn": false,
+                    "Items": [
+                      { "_id": "{{TestSptDataBuilder.Id(0xe1)}}", "_tpl": "{{TestSptDataBuilder.Dorm206KeyId}}", "composedKey": { "key": "ck_obj_to_str" } }
+                    ]
+                  },
+                  "itemDistribution": [
+                    { "composedKey": "ck_obj_to_str", "relativeProbability": 10 }
+                  ]
+                },
+                {
+                  "locationId": "term_sp_2",
+                  "probability": 0.5,
+                  "template": {
+                    "Id": "term_loot_2",
+                    "IsAlwaysSpawn": false,
+                    "Items": [
+                      { "_id": "{{TestSptDataBuilder.Id(0xe2)}}", "_tpl": "{{TestSptDataBuilder.AmmoItemId}}", "composedKey": "ck_str_to_obj" }
+                    ]
+                  },
+                  "itemDistribution": [
+                    { "composedKey": { "key": "ck_str_to_obj" }, "relativeProbability": 10 }
+                  ]
+                }
+              ],
+              "spawnpointsForced": []
+            }
+            """,
+            new UTF8Encoding(false));
+
+        var snap = SptDataLoader.LoadFromDirectory(dir);
+
+        var blankItem = snap.Items[TestSptDataBuilder.Id(0x99)];
+        Assert.Null(blankItem.Width);
+        Assert.Null(blankItem.Height);
+        Assert.Null(blankItem.MaxUses);
+        Assert.Equal(0, snap.Traders[TestSptDataBuilder.TraderPraporId].Base.Repair!.PriceRate);
+
+        Assert.True(snap.Hideout.Recipes.ContainsKey(TestSptDataBuilder.HideoutRecipeRifleId));
+        Assert.True(snap.Hideout.ScavRecipes.ContainsKey(TestSptDataBuilder.HideoutScavRecipeId));
+
+        var termLoose = snap.Locations["terminal"].LooseLoot.Spawnpoints;
+        Assert.Equal(0.5, termLoose[TestSptDataBuilder.Dorm206KeyId].ExpectedSpawns);
+        Assert.Equal(0.5, termLoose[TestSptDataBuilder.AmmoItemId].ExpectedSpawns);
+    }
+
+    [Fact]
+    public void SnapshotCodec_Rejects_NonGzip_File_With_Actionable_Path_And_Snapshot_Hint()
+    {
+        var plainJsonPath = Path.Combine(Path.GetTempPath(), $"not_a_snapshot_{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(plainJsonPath, """{"schemaVersion": 2}""", new UTF8Encoding(false));
+            var ex = Assert.Throws<InvalidDataException>(() => InputSourceResolver.Resolve(plainJsonPath));
+            Assert.Contains(Path.GetFileName(plainJsonPath), ex.Message, StringComparison.Ordinal);
+            Assert.Contains(".json.gz", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("spt-data-diff snapshot", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (File.Exists(plainJsonPath))
+            {
+                File.Delete(plainJsonPath);
+            }
+        }
+    }
+
+    private static void CopyDirectory(string sourceDir, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+        {
+            File.Copy(file, Path.Combine(destinationDir, Path.GetFileName(file)), overwrite: true);
+        }
+
+        foreach (var subDir in Directory.GetDirectories(sourceDir))
+        {
+            CopyDirectory(subDir, Path.Combine(destinationDir, Path.GetFileName(subDir)));
+        }
+    }
+
     private static string DecompressUtf8(byte[] gzipBytes)
     {
         using var input = new MemoryStream(gzipBytes);

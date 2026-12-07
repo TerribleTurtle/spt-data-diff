@@ -6,8 +6,62 @@ using SptDataDiff.Core.Models;
 
 namespace SptDataDiff.Core.Loading;
 
+public readonly record struct ResolvedSptDataPaths(string DataRoot, string DatabaseDir);
+
 public static class SptDataLoader
 {
+    public static bool TryResolveDataPaths(string inputPath, out ResolvedSptDataPaths resolved)
+    {
+        if (string.IsNullOrWhiteSpace(inputPath))
+        {
+            resolved = default;
+            return false;
+        }
+
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(inputPath));
+        if (!Directory.Exists(fullRoot))
+        {
+            resolved = default;
+            return false;
+        }
+
+        ReadOnlySpan<string> candidateSubpaths =
+        [
+            string.Empty,
+            "Server",
+            "SPT_Data",
+            Path.Combine("SPT_Data", "Server"),
+            Path.Combine("SPT_Runtime", "SPT_Data"),
+            Path.Combine("SPT_Runtime", "SPT_Data", "Server"),
+            Path.Combine("Aki_Data", "Server"),
+            "Aki_Data",
+        ];
+
+        foreach (var sub in candidateSubpaths)
+        {
+            var candidateRoot = sub.Length == 0 ? fullRoot : Path.Combine(fullRoot, sub);
+            var candidateDb = Path.Combine(candidateRoot, "database");
+            if (Directory.Exists(candidateDb))
+            {
+                resolved = new ResolvedSptDataPaths(candidateRoot, candidateDb);
+                return true;
+            }
+        }
+
+        if (string.Equals(Path.GetFileName(fullRoot), "database", StringComparison.OrdinalIgnoreCase)
+            && (Directory.Exists(Path.Combine(fullRoot, "templates"))
+                || File.Exists(Path.Combine(fullRoot, "globals.json"))))
+        {
+            var parentDir = Path.GetDirectoryName(fullRoot);
+            var dataRoot = string.IsNullOrEmpty(parentDir) ? fullRoot : parentDir;
+            resolved = new ResolvedSptDataPaths(dataRoot, fullRoot);
+            return true;
+        }
+
+        resolved = default;
+        return false;
+    }
+
     public static SptSnapshot LoadFromDirectory(string sptDataPath)
     {
         ArgumentNullException.ThrowIfNull(sptDataPath);
@@ -18,13 +72,14 @@ public static class SptDataLoader
             throw new DirectoryNotFoundException($"SPT_Data directory not found: '{fullRoot}'.");
         }
 
-        var databaseDir = Path.Combine(fullRoot, "database");
-        if (!Directory.Exists(databaseDir))
+        if (!TryResolveDataPaths(fullRoot, out var resolved))
         {
-            throw new DirectoryNotFoundException($"Missing 'database' directory under '{fullRoot}'.");
+            throw new DirectoryNotFoundException(
+                $"Missing 'database' directory under '{fullRoot}' (also checked SPT_Data, SPT_Data/Server, and SPT_Runtime/SPT_Data layouts). Point to an SPT install root, SPT_Data directory, or '.json.gz' snapshot.");
         }
 
-        var (configs, configReferencedIds) = ConfigReader.ReadConfigs(fullRoot);
+        var databaseDir = resolved.DatabaseDir;
+        var (configs, configReferencedIds) = ConfigReader.ReadConfigs(resolved.DataRoot);
         var (items, economy) = ItemEconomyReader.ReadItemsAndEconomy(databaseDir);
         var locations = LocationReader.ReadLocations(databaseDir);
         var traders = TraderReader.ReadTraders(databaseDir);
@@ -258,6 +313,11 @@ internal static class LoaderJsonHelpers
             : obj.TryGetProperty(name, out el);
 
         if (!found || el.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (el.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(el.GetString()))
         {
             return null;
         }

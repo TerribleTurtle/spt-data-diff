@@ -20,7 +20,9 @@ public static class HideoutReader
 
         var settings = ReadSettings(Path.Combine(hideoutDir, "settings.json"));
         var areas = ReadAreas(Path.Combine(hideoutDir, "areas.json"));
-        var (recipes, scavRecipes) = ReadProduction(Path.Combine(hideoutDir, "production.json"));
+        var (recipes, scavRecipes) = ReadProduction(
+            Path.Combine(hideoutDir, "production.json"),
+            Path.Combine(hideoutDir, "scavcase.json"));
         var (custGlobals, custSlots) = ReadCustomisation(Path.Combine(hideoutDir, "customisation.json"));
 
         return new HideoutSection(
@@ -305,104 +307,139 @@ public static class HideoutReader
 
     private static (
         SortedDictionary<MongoId, HideoutRecipeEntry> Recipes,
-        SortedDictionary<MongoId, HideoutScavRecipeEntry> ScavRecipes) ReadProduction(string productionPath)
+        SortedDictionary<MongoId, HideoutScavRecipeEntry> ScavRecipes) ReadProduction(
+        string productionPath,
+        string scavCaseFallbackPath)
     {
         var recipes = new SortedDictionary<MongoId, HideoutRecipeEntry>();
         var scavRecipes = new SortedDictionary<MongoId, HideoutScavRecipeEntry>();
-        if (!File.Exists(productionPath))
-        {
-            return (recipes, scavRecipes);
-        }
 
-        using var doc = LoaderJsonHelpers.ParseFile(productionPath);
-        var root = doc.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
+        if (File.Exists(productionPath))
         {
-            throw new InvalidDataException($"Expected JSON object root in '{productionPath}'.");
-        }
-
-        if (root.TryGetProperty("recipes", out var recipesArr) && recipesArr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var el in recipesArr.EnumerateArray())
+            using var doc = LoaderJsonHelpers.ParseFile(productionPath);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
             {
-                if (el.ValueKind != JsonValueKind.Object)
+                if (root.TryGetProperty("recipes", out var recipesArr) && recipesArr.ValueKind == JsonValueKind.Array)
                 {
-                    continue;
+                    PopulateRecipes(recipesArr, recipes);
                 }
 
-                var idOpt = ReadOptionalMongoId(el, "_id");
-                var endProductOpt = ReadOptionalMongoId(el, "endProduct");
-                if (idOpt is not { } id || endProductOpt is not { } endProduct)
+                if (root.TryGetProperty("scavRecipes", out var scavArr) && scavArr.ValueKind == JsonValueKind.Array)
                 {
-                    continue;
+                    PopulateScavRecipes(scavArr, scavRecipes);
                 }
-
-                var areaType = LoaderJsonHelpers.ReadIntAllowString(el, "areaType");
-                var count = LoaderJsonHelpers.ReadIntAllowString(el, "count", defaultValue: 1);
-                var productionTime = LoaderJsonHelpers.RoundCanonical(
-                    LoaderJsonHelpers.ReadDoubleAllowString(el, "productionTime"));
-                var productionLimitCount = LoaderJsonHelpers.ReadIntAllowString(el, "productionLimitCount");
-                var continuous = LoaderJsonHelpers.ReadOptionalBool(el, "continuous") ?? false;
-                var locked = LoaderJsonHelpers.ReadOptionalBool(el, "locked") ?? false;
-                var needFuel = LoaderJsonHelpers.ReadOptionalBool(el, "needFuelForAllProductionTime") ?? false;
-                var isEncoded = LoaderJsonHelpers.ReadOptionalBool(el, "isEncoded") ?? false;
-                var isCodeProduction = LoaderJsonHelpers.ReadOptionalBool(el, "isCodeProduction") ?? false;
-
-                // Canonicalize requirements without assuming optional properties like questId exist on QuestComplete
-                var requirements = ReadCanonicalElementList(el, "requirements", stripIdProperty: true);
-
-                recipes[id] = new HideoutRecipeEntry(
-                    Id: id,
-                    AreaType: areaType,
-                    EndProduct: endProduct,
-                    Count: count,
-                    ProductionTime: productionTime,
-                    ProductionLimitCount: productionLimitCount,
-                    Continuous: continuous,
-                    Locked: locked,
-                    NeedFuelForAllProductionTime: needFuel,
-                    IsEncoded: isEncoded,
-                    IsCodeProduction: isCodeProduction,
-                    Requirements: requirements);
+            }
+            else if (root.ValueKind == JsonValueKind.Array)
+            {
+                PopulateRecipes(root, recipes);
+            }
+            else
+            {
+                throw new InvalidDataException($"Expected JSON object or array root in '{productionPath}'.");
             }
         }
 
-        if (root.TryGetProperty("scavRecipes", out var scavArr) && scavArr.ValueKind == JsonValueKind.Array)
+        if (scavRecipes.Count == 0 && File.Exists(scavCaseFallbackPath))
         {
-            foreach (var el in scavArr.EnumerateArray())
+            using var scavDoc = LoaderJsonHelpers.ParseFile(scavCaseFallbackPath);
+            var scavRoot = scavDoc.RootElement;
+            if (scavRoot.ValueKind == JsonValueKind.Array)
             {
-                if (el.ValueKind != JsonValueKind.Object || ReadOptionalMongoId(el, "_id") is not { } id)
-                {
-                    continue;
-                }
-
-                var productionTime = LoaderJsonHelpers.RoundCanonical(
-                    LoaderJsonHelpers.ReadDoubleAllowString(el, "productionTime"));
-                var requirements = ReadCanonicalElementList(el, "requirements", stripIdProperty: true);
-                var endProducts = new SortedDictionary<string, ScavRecipeProductRange>(StringComparer.Ordinal);
-
-                if (el.TryGetProperty("endProducts", out var epObj) && epObj.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var prop in epObj.EnumerateObject())
-                    {
-                        if (prop.Value.ValueKind == JsonValueKind.Object)
-                        {
-                            var min = LoaderJsonHelpers.ReadIntAllowString(prop.Value, "min");
-                            var max = LoaderJsonHelpers.ReadIntAllowString(prop.Value, "max");
-                            endProducts[prop.Name] = new ScavRecipeProductRange(min, max);
-                        }
-                    }
-                }
-
-                scavRecipes[id] = new HideoutScavRecipeEntry(
-                    Id: id,
-                    ProductionTime: productionTime,
-                    Requirements: requirements,
-                    EndProducts: endProducts);
+                PopulateScavRecipes(scavRoot, scavRecipes);
+            }
+            else if (scavRoot.ValueKind == JsonValueKind.Object
+                && scavRoot.TryGetProperty("scavRecipes", out var scavArr)
+                && scavArr.ValueKind == JsonValueKind.Array)
+            {
+                PopulateScavRecipes(scavArr, scavRecipes);
             }
         }
 
         return (recipes, scavRecipes);
+    }
+
+    private static void PopulateRecipes(JsonElement recipesArr, SortedDictionary<MongoId, HideoutRecipeEntry> recipes)
+    {
+        foreach (var el in recipesArr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var idOpt = ReadOptionalMongoId(el, "_id");
+            var endProductOpt = ReadOptionalMongoId(el, "endProduct");
+            if (idOpt is not { } id || endProductOpt is not { } endProduct)
+            {
+                continue;
+            }
+
+            var areaType = LoaderJsonHelpers.ReadIntAllowString(el, "areaType");
+            var count = LoaderJsonHelpers.ReadIntAllowString(el, "count", defaultValue: 1);
+            var productionTime = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "productionTime"));
+            var productionLimitCount = LoaderJsonHelpers.ReadIntAllowString(el, "productionLimitCount");
+            var continuous = LoaderJsonHelpers.ReadOptionalBool(el, "continuous") ?? false;
+            var locked = LoaderJsonHelpers.ReadOptionalBool(el, "locked") ?? false;
+            var needFuel = LoaderJsonHelpers.ReadOptionalBool(el, "needFuelForAllProductionTime") ?? false;
+            var isEncoded = LoaderJsonHelpers.ReadOptionalBool(el, "isEncoded") ?? false;
+            var isCodeProduction = LoaderJsonHelpers.ReadOptionalBool(el, "isCodeProduction") ?? false;
+
+            // Canonicalize requirements without assuming optional properties like questId exist on QuestComplete
+            var requirements = ReadCanonicalElementList(el, "requirements", stripIdProperty: true);
+
+            recipes[id] = new HideoutRecipeEntry(
+                Id: id,
+                AreaType: areaType,
+                EndProduct: endProduct,
+                Count: count,
+                ProductionTime: productionTime,
+                ProductionLimitCount: productionLimitCount,
+                Continuous: continuous,
+                Locked: locked,
+                NeedFuelForAllProductionTime: needFuel,
+                IsEncoded: isEncoded,
+                IsCodeProduction: isCodeProduction,
+                Requirements: requirements);
+        }
+    }
+
+    private static void PopulateScavRecipes(
+        JsonElement scavArr,
+        SortedDictionary<MongoId, HideoutScavRecipeEntry> scavRecipes)
+    {
+        foreach (var el in scavArr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object || ReadOptionalMongoId(el, "_id") is not { } id)
+            {
+                continue;
+            }
+
+            var productionTime = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "productionTime"));
+            var requirements = ReadCanonicalElementList(el, "requirements", stripIdProperty: true);
+            var endProducts = new SortedDictionary<string, ScavRecipeProductRange>(StringComparer.Ordinal);
+
+            if (el.TryGetProperty("endProducts", out var epObj) && epObj.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in epObj.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        var min = LoaderJsonHelpers.ReadIntAllowString(prop.Value, "min");
+                        var max = LoaderJsonHelpers.ReadIntAllowString(prop.Value, "max");
+                        endProducts[prop.Name] = new ScavRecipeProductRange(min, max);
+                    }
+                }
+            }
+
+            scavRecipes[id] = new HideoutScavRecipeEntry(
+                Id: id,
+                ProductionTime: productionTime,
+                Requirements: requirements,
+                EndProducts: endProducts);
+        }
     }
 
     private static (

@@ -57,6 +57,15 @@ public static class SnapshotCodec
         }
 
         using var fs = File.OpenRead(fullPath);
+        var b0 = fs.ReadByte();
+        var b1 = fs.ReadByte();
+        if (b0 != 0x1F || b1 != 0x8B)
+        {
+            throw new InvalidDataException(
+                $"File '{fullPath}' is not a valid gzip-compressed '.json.gz' snapshot. Pass an SPT install / SPT_Data directory or create a snapshot with 'spt-data-diff snapshot <spt-data-dir> <out.json.gz>'.");
+        }
+
+        fs.Position = 0;
         return Load(fs);
     }
 
