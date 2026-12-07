@@ -1906,7 +1906,8 @@
         "BrokenId",
         "Removed",
         "Modified",
-        "NewWatchedDescendant"
+        "NewWatchedDescendant",
+        "Reparented"
       ]
     },
     "sourceProvenance": {

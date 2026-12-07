@@ -93,6 +93,27 @@ public static class ImpactAnalyzer
         var verifiedIds = new List<VerifiedEntityRef>();
         var alerts = new List<ImpactAlert>();
         var alertedModifiedIds = new HashSet<MongoId>();
+        var reparentedById = new SortedDictionary<MongoId, (string EntityKind, string DisplayName, List<SourceProvenance> Provenance, List<string> Details)>();
+
+        void AddReparentedAlert(
+            MongoId targetId,
+            string entityKind,
+            string displayName,
+            IEnumerable<SourceProvenance> provenances,
+            string detail)
+        {
+            if (!reparentedById.TryGetValue(targetId, out var bucket))
+            {
+                bucket = (entityKind, displayName, [], []);
+                reparentedById[targetId] = bucket;
+            }
+
+            bucket.Provenance.AddRange(provenances);
+            if (!bucket.Details.Contains(detail, StringComparer.Ordinal))
+            {
+                bucket.Details.Add(detail);
+            }
+        }
 
         // 1. Validate & check mutations for all referenced MongoIds (scanDirs + watchedIds)
         foreach (var (id, rawProvenance) in combinedRefs)
@@ -131,6 +152,19 @@ public static class ImpactAnalyzer
                 DisplayName: aInfo.DisplayName,
                 Provenance: provenance));
 
+            if (inBefore
+                && unslicedState.Before.Items.TryGetValue(id, out var bWatchedItem)
+                && unslicedState.After.Items.TryGetValue(id, out var aWatchedItem)
+                && bWatchedItem.ParentId != aWatchedItem.ParentId)
+            {
+                AddReparentedAlert(
+                    id,
+                    aInfo.EntityKind,
+                    aInfo.DisplayName,
+                    provenance,
+                    $"Item parent changed: {FormatParentRef(bWatchedItem.ParentId, unslicedState.Names)} -> {FormatParentRef(aWatchedItem.ParentId, unslicedState.Names)}.");
+            }
+
             if (inBefore && unslicedMutations.TryGetValue(id, out var changeDetails) && changeDetails.Count > 0)
             {
                 alertedModifiedIds.Add(id);
@@ -158,6 +192,7 @@ public static class ImpactAnalyzer
                 ignoredSet,
                 hasPreIgnoreEntityScope,
                 alertedModifiedIds,
+                AddReparentedAlert,
                 alerts);
 
             EvaluateWatchedConfigs(
@@ -165,6 +200,17 @@ public static class ImpactAnalyzer
                 profile,
                 watchProv,
                 alerts);
+        }
+
+        foreach (var (reparentedId, rep) in reparentedById)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.Reparented,
+                Target: reparentedId.Value,
+                EntityKind: rep.EntityKind,
+                DisplayName: rep.DisplayName,
+                Provenance: NormalizeProvenance(rep.Provenance),
+                Details: rep.Details));
         }
 
         // Sort alerts deterministically: Kind -> Target
@@ -224,6 +270,7 @@ public static class ImpactAnalyzer
         HashSet<MongoId> ignoredSet,
         bool hasPreIgnoreEntityScope,
         HashSet<MongoId> alertedModifiedIds,
+        Action<MongoId, string, string, IEnumerable<SourceProvenance>, string> addReparentedAlert,
         List<ImpactAlert> alerts)
     {
         var beforeHierarchy = TemplateHierarchy.FromSnapshot(state.Before);
@@ -258,6 +305,37 @@ public static class ImpactAnalyzer
             var aSub = afterHierarchy.ResolveSubtree(parentQuery);
             watchedSubtreeUnion.UnionWith(bSub);
             watchedSubtreeUnion.UnionWith(aSub);
+
+            foreach (var id in bSub)
+            {
+                if (ignoredSet.Contains(id)
+                    || !state.Before.Items.TryGetValue(id, out var bItem)
+                    || !state.After.Items.TryGetValue(id, out var aItem))
+                {
+                    continue;
+                }
+
+                var kind = string.Equals(aItem.Type, "Node", StringComparison.OrdinalIgnoreCase) ? "Node" : "Item";
+                var displayName = state.Names.GetItemName(id);
+                if (!aSub.Contains(id))
+                {
+                    addReparentedAlert(
+                        id,
+                        kind,
+                        displayName,
+                        watchProv,
+                        $"Moved out of watched parent '{parentQuery}' subtree ({FormatParentRef(bItem.ParentId, state.Names)} -> {FormatParentRef(aItem.ParentId, state.Names)}).");
+                }
+                else if (bItem.ParentId != aItem.ParentId)
+                {
+                    addReparentedAlert(
+                        id,
+                        kind,
+                        displayName,
+                        watchProv,
+                        $"Direct parent changed within watched parent '{parentQuery}' subtree ({FormatParentRef(bItem.ParentId, state.Names)} -> {FormatParentRef(aItem.ParentId, state.Names)}).");
+                }
+            }
 
             foreach (var id in aSub)
             {
@@ -402,6 +480,19 @@ public static class ImpactAnalyzer
             var rawFile = colonIdx >= 0 ? selector[..colonIdx].Trim() : selector;
             var subPath = colonIdx >= 0 ? selector[(colonIdx + 1)..].Trim() : null;
 
+            var normalizedTargetFile = rawFile.Replace('\\', '/');
+            if (IsGlobalsConfigFile(normalizedTargetFile))
+            {
+                EvaluateWatchedGlobalsSelector(state, selector, subPath, seenSelectors, watchProv, alerts);
+                continue;
+            }
+
+            if (IsBotsCoreConfigFile(normalizedTargetFile))
+            {
+                EvaluateWatchedBotsCoreSelector(state, selector, subPath, seenSelectors, watchProv, alerts);
+                continue;
+            }
+
             var requestedFileName = rawFile.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
                 ? rawFile
                 : $"{rawFile}.json";
@@ -544,6 +635,584 @@ public static class ImpactAnalyzer
         }
     }
 
+    private static string FormatParentRef(MongoId? parentId, DiffNameResolver names) =>
+        parentId is { } pid ? $"{names.GetItemName(pid)} ({pid.Value})" : "none";
+
+    private static bool IsGlobalsConfigFile(string normalizedFile) =>
+        string.Equals(normalizedFile, "globals.json", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(normalizedFile, "globals", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(normalizedFile, "database/globals.json", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(normalizedFile, "database/globals", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsBotsCoreConfigFile(string normalizedFile) =>
+        string.Equals(normalizedFile, "bots/core.json", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(normalizedFile, "bots/core", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(normalizedFile, "database/bots/core.json", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(normalizedFile, "database/bots/core", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasJsonObjectProperties(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        using var enumerator = element.EnumerateObject();
+        return enumerator.MoveNext();
+    }
+
+    private static bool HasAnyGlobalsContent(GlobalsSection globals) =>
+        HasJsonObjectProperties(globals.Config)
+        || globals.Mastering.Count > 0
+        || globals.ItemPresets.Count > 0
+        || globals.BotPresets.Count > 0
+        || globals.WeaponScatterings.Count > 0
+        || globals.LocationInfection.Count > 0;
+
+    private static void EvaluateWatchedGlobalsSelector(
+        UnslicedDiffState state,
+        string selector,
+        string? subPath,
+        HashSet<string> seenSelectors,
+        IReadOnlyList<SourceProvenance> watchProv,
+        List<ImpactAlert> alerts)
+    {
+        var dedupKey = string.IsNullOrEmpty(subPath)
+            ? "GLOBALS.JSON"
+            : $"GLOBALS.JSON:{subPath}";
+        if (!seenSelectors.Add(dedupKey))
+        {
+            return;
+        }
+
+        var hasBefore = HasAnyGlobalsContent(state.Before.Globals);
+        var hasAfter = HasAnyGlobalsContent(state.After.Globals);
+
+        if (!hasBefore && !hasAfter)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.BrokenId,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: "globals.json",
+                Provenance: watchProv,
+                Details: ["Watched config file 'globals.json' does not exist in before or after snapshot."]));
+            return;
+        }
+
+        if (hasBefore && !hasAfter)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.Removed,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: "globals.json",
+                Provenance: watchProv,
+                Details: ["Watched config file 'globals.json' was removed."]));
+            return;
+        }
+
+        if (string.IsNullOrEmpty(subPath))
+        {
+            if (!hasBefore && hasAfter)
+            {
+                alerts.Add(new ImpactAlert(
+                    Kind: ImpactAlertKind.Modified,
+                    Target: selector,
+                    EntityKind: "Config",
+                    DisplayName: "globals.json",
+                    Provenance: watchProv,
+                    Details: ["Watched config file 'globals.json' was added."]));
+            }
+            else if (state.Globals.HasChanges)
+            {
+                alerts.Add(new ImpactAlert(
+                    Kind: ImpactAlertKind.Modified,
+                    Target: selector,
+                    EntityKind: "Config",
+                    DisplayName: "globals.json",
+                    Provenance: watchProv,
+                    Details: BuildGlobalsWholeFileSummaryDetails(state.Globals)));
+            }
+
+            return;
+        }
+
+        if (string.Equals(subPath, "config", StringComparison.OrdinalIgnoreCase))
+        {
+            var details = new List<string>();
+            foreach (var c in state.Globals.ConfigChanges.Take(10))
+            {
+                details.Add($"globals (config): {c.Path} ({c.Kind})");
+            }
+
+            var masteringCount = state.Globals.AddedMastering.Count + state.Globals.RemovedMastering.Count + state.Globals.ModifiedMastering.Count;
+            if (masteringCount > 0)
+            {
+                details.Add($"globals (config.Mastering): {masteringCount.ToString(CultureInfo.InvariantCulture)} entry change(s)");
+            }
+
+            if (details.Count > 0)
+            {
+                alerts.Add(new ImpactAlert(ImpactAlertKind.Modified, selector, "Config", selector, watchProv, details));
+            }
+
+            return;
+        }
+
+        if (TryMatchPrefixedSubSelector(subPath, ["Mastering", "config.Mastering"], out var masteringKey))
+        {
+            EvaluateDictionaryDomainSelector(
+                selector,
+                "globals (Mastering)",
+                masteringKey,
+                k => state.Before.Globals.Mastering.ContainsKey(k),
+                k => state.After.Globals.Mastering.ContainsKey(k),
+                hasBefore,
+                hasAfter,
+                () => state.Globals.AddedMastering.Select(static x => $"added '{x.Name}'")
+                    .Concat(state.Globals.RemovedMastering.Select(static x => $"removed '{x.Name}'"))
+                    .Concat(state.Globals.ModifiedMastering.Select(static x => $"modified '{x.Name}'"))
+                    .ToList(),
+                k => state.Globals.ModifiedMastering.Any(m => string.Equals(m.Name, k, StringComparison.Ordinal))
+                    ? [$"globals (Mastering): '{k}' modified"]
+                    : [],
+                watchProv,
+                alerts);
+            return;
+        }
+
+        if (TryMatchPrefixedSubSelector(subPath, ["ItemPresets"], out var presetKey))
+        {
+            EvaluateDictionaryDomainSelector(
+                selector,
+                "globals (ItemPresets)",
+                presetKey,
+                k => MongoId.TryParse(k, out var pid) && state.Before.Globals.ItemPresets.ContainsKey(pid),
+                k => MongoId.TryParse(k, out var pid) && state.After.Globals.ItemPresets.ContainsKey(pid),
+                hasBefore,
+                hasAfter,
+                () => state.Globals.AddedItemPresets.Select(static x => $"added '{x.DisplayName}' ({x.Id.Value})")
+                    .Concat(state.Globals.RemovedItemPresets.Select(static x => $"removed '{x.DisplayName}' ({x.Id.Value})"))
+                    .Concat(state.Globals.ModifiedItemPresets.Select(static x => $"modified '{x.DisplayName}' ({x.Id.Value})"))
+                    .ToList(),
+                k => MongoId.TryParse(k, out var pid)
+                    && state.Globals.ModifiedItemPresets.FirstOrDefault(m => m.Id == pid) is { } mp
+                    ? [$"globals (ItemPresets): '{mp.DisplayName}' ({mp.Id.Value}) modified"]
+                    : [],
+                watchProv,
+                alerts);
+            return;
+        }
+
+        if (TryMatchPrefixedSubSelector(subPath, ["bot_presets", "BotPresets"], out var botPresetKey))
+        {
+            EvaluateDictionaryDomainSelector(
+                selector,
+                "globals (bot_presets)",
+                botPresetKey,
+                k => state.Before.Globals.BotPresets.ContainsKey(k),
+                k => state.After.Globals.BotPresets.ContainsKey(k),
+                hasBefore,
+                hasAfter,
+                () => state.Globals.AddedBotPresets.Select(static x => $"added '{x}'")
+                    .Concat(state.Globals.RemovedBotPresets.Select(static x => $"removed '{x}'"))
+                    .Concat(state.Globals.ModifiedBotPresets.Select(static x => $"modified '{x.Key}'"))
+                    .ToList(),
+                k => state.Globals.ModifiedBotPresets.FirstOrDefault(m => string.Equals(m.Key, k, StringComparison.Ordinal)) is { } mb
+                    ? mb.Changes.Take(10).Select(c => $"globals (bot_presets[{k}]): {c.Path} ({c.Kind})").ToList()
+                    : [],
+                watchProv,
+                alerts);
+            return;
+        }
+
+        if (TryMatchPrefixedSubSelector(subPath, ["BotWeaponScatterings", "WeaponScatterings", "config.BotWeaponScatterings", "config.WeaponScatterings"], out var scatterKey))
+        {
+            EvaluateDictionaryDomainSelector(
+                selector,
+                "globals (BotWeaponScatterings)",
+                scatterKey,
+                k => state.Before.Globals.WeaponScatterings.ContainsKey(k),
+                k => state.After.Globals.WeaponScatterings.ContainsKey(k),
+                hasBefore,
+                hasAfter,
+                () => state.Globals.AddedWeaponScatterings.Select(static x => $"added '{x.Name}'")
+                    .Concat(state.Globals.RemovedWeaponScatterings.Select(static x => $"removed '{x.Name}'"))
+                    .Concat(state.Globals.ModifiedWeaponScatterings.Select(static x => $"modified '{x.Name}'"))
+                    .ToList(),
+                k => state.Globals.ModifiedWeaponScatterings.Any(m => string.Equals(m.Name, k, StringComparison.Ordinal))
+                    ? [$"globals (BotWeaponScatterings): '{k}' modified"]
+                    : [],
+                watchProv,
+                alerts);
+            return;
+        }
+
+        if (TryMatchPrefixedSubSelector(subPath, ["LocationInfection"], out var locInfKey))
+        {
+            EvaluateDictionaryDomainSelector(
+                selector,
+                "globals (LocationInfection)",
+                locInfKey,
+                k => state.Before.Globals.LocationInfection.ContainsKey(k),
+                k => state.After.Globals.LocationInfection.ContainsKey(k),
+                hasBefore,
+                hasAfter,
+                () => state.Globals.LocationInfectionChanges
+                    .Select(static c => $"globals (LocationInfection): {c.Field} ({c.Before ?? "null"} -> {c.After ?? "null"})")
+                    .ToList(),
+                k => state.Globals.LocationInfectionChanges.FirstOrDefault(c => string.Equals(c.Field, k, StringComparison.Ordinal)) is { } ch
+                    ? [$"globals (LocationInfection): {ch.Field} ({ch.Before ?? "null"} -> {ch.After ?? "null"})"]
+                    : [],
+                watchProv,
+                alerts);
+            return;
+        }
+
+        var cfgSubPath = subPath.StartsWith("config.", StringComparison.OrdinalIgnoreCase)
+            ? subPath["config.".Length..]
+            : subPath;
+
+        EvaluateJsonConfigChangesSelector(
+            selector,
+            "globals (config)",
+            state.Before.Globals.Config,
+            state.After.Globals.Config,
+            cfgSubPath,
+            state.Globals.ConfigChanges,
+            watchProv,
+            alerts);
+    }
+
+    private static List<string> BuildGlobalsWholeFileSummaryDetails(GlobalsDiffSection globals)
+    {
+        var details = new List<string>();
+        if (globals.ConfigChanges.Count > 0)
+        {
+            details.Add($"globals (config): {globals.ConfigChanges.Count.ToString(CultureInfo.InvariantCulture)} change(s)");
+        }
+
+        var mastering = globals.AddedMastering.Count + globals.RemovedMastering.Count + globals.ModifiedMastering.Count;
+        if (mastering > 0)
+        {
+            details.Add($"globals (Mastering): {mastering.ToString(CultureInfo.InvariantCulture)} entry change(s)");
+        }
+
+        var presets = globals.AddedItemPresets.Count + globals.RemovedItemPresets.Count + globals.ModifiedItemPresets.Count;
+        if (presets > 0)
+        {
+            details.Add($"globals (ItemPresets): {presets.ToString(CultureInfo.InvariantCulture)} preset change(s)");
+        }
+
+        var botPresets = globals.AddedBotPresets.Count + globals.RemovedBotPresets.Count + globals.ModifiedBotPresets.Count;
+        if (botPresets > 0)
+        {
+            details.Add($"globals (bot_presets): {botPresets.ToString(CultureInfo.InvariantCulture)} preset change(s)");
+        }
+
+        var scatter = globals.AddedWeaponScatterings.Count + globals.RemovedWeaponScatterings.Count + globals.ModifiedWeaponScatterings.Count;
+        if (scatter > 0)
+        {
+            details.Add($"globals (BotWeaponScatterings): {scatter.ToString(CultureInfo.InvariantCulture)} entry change(s)");
+        }
+
+        if (globals.LocationInfectionChanges.Count > 0)
+        {
+            details.Add($"globals (LocationInfection): {globals.LocationInfectionChanges.Count.ToString(CultureInfo.InvariantCulture)} map change(s)");
+        }
+
+        return details;
+    }
+
+    private static bool TryMatchPrefixedSubSelector(
+        string subPath,
+        IReadOnlyList<string> prefixes,
+        out string? key)
+    {
+        foreach (var prefix in prefixes)
+        {
+            if (string.Equals(subPath, prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                key = null;
+                return true;
+            }
+
+            if (subPath.StartsWith($"{prefix}.", StringComparison.OrdinalIgnoreCase))
+            {
+                var tail = subPath[(prefix.Length + 1)..].Trim();
+                if (tail.Length > 0)
+                {
+                    key = tail;
+                    return true;
+                }
+            }
+
+            if (subPath.StartsWith($"{prefix}[", StringComparison.OrdinalIgnoreCase)
+                && subPath.EndsWith(']'))
+            {
+                var tail = subPath[(prefix.Length + 1)..^1].Trim();
+                if (tail.Length > 0)
+                {
+                    key = tail;
+                    return true;
+                }
+            }
+        }
+
+        key = null;
+        return false;
+    }
+
+    private static void EvaluateDictionaryDomainSelector(
+        string selector,
+        string domainLabel,
+        string? itemKey,
+        Func<string, bool> existsInBefore,
+        Func<string, bool> existsInAfter,
+        bool domainExistsInBefore,
+        bool domainExistsInAfter,
+        Func<List<string>> getWholeDomainChanges,
+        Func<string, List<string>> getSingleKeyChanges,
+        IReadOnlyList<SourceProvenance> watchProv,
+        List<ImpactAlert> alerts)
+    {
+        if (itemKey is null)
+        {
+            if (!domainExistsInBefore && !domainExistsInAfter)
+            {
+                alerts.Add(new ImpactAlert(
+                    ImpactAlertKind.BrokenId,
+                    selector,
+                    "Config",
+                    selector,
+                    watchProv,
+                    [$"Watched config path '{selector}' does not exist in before or after snapshot."]));
+                return;
+            }
+
+            var allChanges = getWholeDomainChanges();
+            if (allChanges.Count > 0)
+            {
+                var capped = CapDetails(allChanges, prefix: $"{domainLabel}: ");
+                alerts.Add(new ImpactAlert(ImpactAlertKind.Modified, selector, "Config", selector, watchProv, capped));
+            }
+
+            return;
+        }
+
+        var inB = existsInBefore(itemKey);
+        var inA = existsInAfter(itemKey);
+        if (!inB && !inA)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.BrokenId,
+                selector,
+                "Config",
+                selector,
+                watchProv,
+                [$"Watched config path '{selector}' does not exist in before or after snapshot."]));
+            return;
+        }
+
+        if (inB && !inA)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.Removed,
+                selector,
+                "Config",
+                selector,
+                watchProv,
+                [$"Watched config path '{selector}' was removed."]));
+            return;
+        }
+
+        if (!inB && inA)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.Modified,
+                selector,
+                "Config",
+                selector,
+                watchProv,
+                [$"Watched config path '{selector}' was added."]));
+            return;
+        }
+
+        var keyDetails = getSingleKeyChanges(itemKey);
+        if (keyDetails.Count > 0)
+        {
+            alerts.Add(new ImpactAlert(ImpactAlertKind.Modified, selector, "Config", selector, watchProv, keyDetails));
+        }
+    }
+
+    private static List<string> CapDetails(List<string> raw, string prefix)
+    {
+        const int MaxDetailLines = 10;
+        var list = raw.Take(MaxDetailLines).Select(x => prefix + x).ToList();
+        if (raw.Count > MaxDetailLines)
+        {
+            list.Add($"... (+{(raw.Count - MaxDetailLines).ToString(CultureInfo.InvariantCulture)} more)");
+        }
+
+        return list;
+    }
+
+    private static void EvaluateWatchedBotsCoreSelector(
+        UnslicedDiffState state,
+        string selector,
+        string? subPath,
+        HashSet<string> seenSelectors,
+        IReadOnlyList<SourceProvenance> watchProv,
+        List<ImpactAlert> alerts)
+    {
+        var dedupKey = string.IsNullOrEmpty(subPath)
+            ? "BOTS/CORE.JSON"
+            : $"BOTS/CORE.JSON:{subPath}";
+        if (!seenSelectors.Add(dedupKey))
+        {
+            return;
+        }
+
+        var hasBefore = HasJsonObjectProperties(state.Before.Bots.Core);
+        var hasAfter = HasJsonObjectProperties(state.After.Bots.Core);
+
+        if (!hasBefore && !hasAfter)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.BrokenId,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: "bots/core.json",
+                Provenance: watchProv,
+                Details: ["Watched config file 'bots/core.json' does not exist in before or after snapshot."]));
+            return;
+        }
+
+        if (hasBefore && !hasAfter)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.Removed,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: "bots/core.json",
+                Provenance: watchProv,
+                Details: ["Watched config file 'bots/core.json' was removed."]));
+            return;
+        }
+
+        if (string.IsNullOrEmpty(subPath))
+        {
+            if (!hasBefore && hasAfter)
+            {
+                alerts.Add(new ImpactAlert(
+                    Kind: ImpactAlertKind.Modified,
+                    Target: selector,
+                    EntityKind: "Config",
+                    DisplayName: "bots/core.json",
+                    Provenance: watchProv,
+                    Details: ["Watched config file 'bots/core.json' was added."]));
+            }
+            else if (state.Bots.CoreChanges.Count > 0)
+            {
+                alerts.Add(new ImpactAlert(
+                    Kind: ImpactAlertKind.Modified,
+                    Target: selector,
+                    EntityKind: "Config",
+                    DisplayName: "bots/core.json",
+                    Provenance: watchProv,
+                    Details: [$"Watched config 'bots/core.json' has {state.Bots.CoreChanges.Count.ToString(CultureInfo.InvariantCulture)} change(s)."]));
+            }
+
+            return;
+        }
+
+        EvaluateJsonConfigChangesSelector(
+            selector,
+            "bots (core.json)",
+            state.Before.Bots.Core,
+            state.After.Bots.Core,
+            subPath,
+            state.Bots.CoreChanges,
+            watchProv,
+            alerts);
+    }
+
+    private static void EvaluateJsonConfigChangesSelector(
+        string selector,
+        string label,
+        JsonElement beforeRoot,
+        JsonElement afterRoot,
+        string subPath,
+        IReadOnlyList<JsonValueChange> allChanges,
+        IReadOnlyList<SourceProvenance> watchProv,
+        List<ImpactAlert> alerts)
+    {
+        var inBeforePath = beforeRoot.ValueKind == JsonValueKind.Object && JsonSubPathExists(beforeRoot, subPath);
+        var inAfterPath = afterRoot.ValueKind == JsonValueKind.Object && JsonSubPathExists(afterRoot, subPath);
+
+        if (!inBeforePath && !inAfterPath)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.BrokenId,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: selector,
+                Provenance: watchProv,
+                Details: [$"Watched config path '{selector}' does not exist in before or after snapshot."]));
+            return;
+        }
+
+        if (inBeforePath && !inAfterPath)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.Removed,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: selector,
+                Provenance: watchProv,
+                Details: [$"Watched config path '{selector}' was removed."]));
+            return;
+        }
+
+        if (!inBeforePath && inAfterPath)
+        {
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.Modified,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: selector,
+                Provenance: watchProv,
+                Details: [$"Watched config path '{selector}' was added."]));
+            return;
+        }
+
+        var matchingChanges = allChanges
+            .Where(c => ConfigChangeTouchesSelector(c.Path, subPath))
+            .ToArray();
+
+        if (matchingChanges.Length > 0)
+        {
+            const int MaxDetailLines = 10;
+            var details = matchingChanges
+                .Take(MaxDetailLines)
+                .Select(c => $"{label}: {c.Path} ({c.Kind})")
+                .ToList();
+            if (matchingChanges.Length > MaxDetailLines)
+            {
+                details.Add($"... (+{(matchingChanges.Length - MaxDetailLines).ToString(CultureInfo.InvariantCulture)} more)");
+            }
+
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.Modified,
+                Target: selector,
+                EntityKind: "Config",
+                DisplayName: selector,
+                Provenance: watchProv,
+                Details: details));
+        }
+    }
+
     private static bool TryFindConfig(
         IReadOnlyDictionary<string, JsonElement> configs,
         string requestedFileName,
@@ -605,15 +1274,28 @@ public static class ImpactAnalyzer
                 }
 
                 var indexSpan = rest[..closeIdx];
-                if (current.ValueKind != JsonValueKind.Array
-                    || !int.TryParse(indexSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIndex)
-                    || arrIndex < 0
-                    || arrIndex >= current.GetArrayLength())
+                if (current.ValueKind != JsonValueKind.Array)
                 {
                     return false;
                 }
 
-                current = current[arrIndex];
+                if (int.TryParse(indexSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var arrIndex))
+                {
+                    if (arrIndex < 0 || arrIndex >= current.GetArrayLength())
+                    {
+                        return false;
+                    }
+
+                    current = current[arrIndex];
+                }
+                else if (TryFindArrayObjectByKey(current, indexSpan.ToString(), out var keyedElem))
+                {
+                    current = keyedElem;
+                }
+                else
+                {
+                    return false;
+                }
                 seg = rest[(closeIdx + 1)..];
                 if (seg.IsEmpty)
                 {
@@ -630,6 +1312,32 @@ public static class ImpactAnalyzer
         }
 
         return true;
+    }
+
+    private static bool TryFindArrayObjectByKey(JsonElement arr, string keyToken, out JsonElement matched)
+    {
+        ReadOnlySpan<string> keyProps = ["_id", "id", "name", "Name", "traderId", "TemplateId", "templateId"];
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            foreach (var propName in keyProps)
+            {
+                if (item.TryGetProperty(propName, out var propVal)
+                    && propVal.ValueKind == JsonValueKind.String
+                    && string.Equals(propVal.GetString(), keyToken, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = item;
+                    return true;
+                }
+            }
+        }
+
+        matched = default;
+        return false;
     }
 
     private static Dictionary<MongoId, (string EntityKind, string DisplayName)> BuildEntityCatalog(
@@ -697,6 +1405,47 @@ public static class ImpactAnalyzer
             catalog[questId] = ("Quest", names.GetQuestName(questId));
         }
 
+        // 6b. Hideout areas, recipes (crafting + scav case), and customisations (globals + slots)
+        foreach (var (areaId, area) in snapshot.Hideout.Areas)
+        {
+            catalog[areaId] = ("HideoutArea", names.GetHideoutAreaName(area.Type));
+        }
+
+        foreach (var (recipeId, recipe) in snapshot.Hideout.Recipes)
+        {
+            catalog[recipeId] = ("HideoutRecipe", $"{names.GetItemName(recipe.EndProduct)} ({names.GetHideoutAreaName(recipe.AreaType)})");
+        }
+
+        foreach (var scavId in snapshot.Hideout.ScavRecipes.Keys)
+        {
+            catalog[scavId] = ("HideoutRecipe", $"Scav Case Recipe ({scavId.Value})");
+        }
+
+        foreach (var (custId, cust) in snapshot.Hideout.CustomisationGlobals)
+        {
+            var label = cust.ItemId is { } iid
+                ? names.GetItemName(iid)
+                : cust.SystemName;
+            catalog[custId] = ("HideoutCustomisation", string.IsNullOrWhiteSpace(label) ? custId.Value : label);
+        }
+
+        foreach (var (slotId, slot) in snapshot.Hideout.CustomisationSlots)
+        {
+            var label = string.IsNullOrWhiteSpace(slot.SystemName)
+                ? slotId.Value
+                : $"{slot.SystemName} ({names.GetHideoutAreaName(slot.AreaTypeId)})";
+            catalog[slotId] = ("HideoutCustomisation", label);
+        }
+
+        // 6c. Globals ItemPresets
+        foreach (var (presetId, preset) in snapshot.Globals.ItemPresets)
+        {
+            var label = !string.IsNullOrWhiteSpace(preset.Name)
+                ? preset.Name
+                : (preset.RootTpl is { } rt ? $"{names.GetItemName(rt)} preset" : presetId.Value);
+            catalog[presetId] = ("ItemPreset", label);
+        }
+
         // 7. Items & Nodes (highest priority)
         foreach (var (itemId, tpl) in snapshot.Items)
         {
@@ -721,6 +1470,11 @@ public static class ImpactAnalyzer
             "Location" => snapshot.Locations.Values.Any(l => MongoId.TryParse(l.Base.BaseId, out var lid) && lid == id),
             "Suit" => snapshot.Traders.Values.SelectMany(static t => t.Suits)
                 .Any(s => s.SuiteId == id || (MongoId.TryParse(s.Id, out var sid) && sid == id)),
+            "HideoutArea" => snapshot.Hideout.Areas.ContainsKey(id),
+            "HideoutRecipe" => snapshot.Hideout.Recipes.ContainsKey(id) || snapshot.Hideout.ScavRecipes.ContainsKey(id),
+            "HideoutCustomisation" => snapshot.Hideout.CustomisationGlobals.ContainsKey(id)
+                || snapshot.Hideout.CustomisationSlots.ContainsKey(id),
+            "ItemPreset" => snapshot.Globals.ItemPresets.ContainsKey(id),
             "ItemPrototype" => HasItemPrototypeId(snapshot, id),
             _ => catalog.ContainsKey(id),
         };
@@ -1219,6 +1973,165 @@ public static class ImpactAnalyzer
                 foreach (var id in ExtractMongoIdsFromJsonChange(ch))
                 {
                     AddReason(id, $"configs ({cfgFile.FileName}): {ch.Path}");
+                }
+            }
+        }
+
+        // 7. Hideout
+        foreach (var areaMod in state.Hideout.ModifiedAreas)
+        {
+            AddReason(areaMod.Id, $"hideout: area '{areaMod.DisplayName}' modified");
+        }
+
+        foreach (var recAdd in state.Hideout.AddedRecipes)
+        {
+            AddReason(recAdd.EndProduct, $"hideout ({recAdd.AreaDisplayName}): craft recipe added");
+        }
+
+        foreach (var recRem in state.Hideout.RemovedRecipes)
+        {
+            AddReason(recRem.EndProduct, $"hideout ({recRem.AreaDisplayName}): craft recipe removed");
+        }
+
+        foreach (var recMod in state.Hideout.ModifiedRecipes)
+        {
+            AddReason(recMod.Id, $"hideout ({recMod.AreaDisplayName}): recipe modified");
+            AddReason(recMod.EndProduct, $"hideout ({recMod.AreaDisplayName}): craft recipe modified");
+            if (state.Before.Hideout.Recipes.TryGetValue(recMod.Id, out var bRec) && bRec.EndProduct != recMod.EndProduct)
+            {
+                AddReason(bRec.EndProduct, $"hideout ({recMod.AreaDisplayName}): craft recipe output changed");
+            }
+        }
+
+        foreach (var scavMod in state.Hideout.ModifiedScavRecipes)
+        {
+            AddReason(scavMod.Id, "hideout: scav case recipe modified");
+        }
+
+        foreach (var custAdd in state.Hideout.AddedCustomisations)
+        {
+            if (custAdd.ItemId is { } iid)
+            {
+                AddReason(iid, $"hideout: customisation '{custAdd.SystemName}' added");
+            }
+        }
+
+        foreach (var custRem in state.Hideout.RemovedCustomisations)
+        {
+            if (custRem.ItemId is { } iid)
+            {
+                AddReason(iid, $"hideout: customisation '{custRem.SystemName}' removed");
+            }
+        }
+
+        foreach (var custMod in state.Hideout.ModifiedCustomisations)
+        {
+            AddReason(custMod.Id, $"hideout: customisation '{custMod.SystemName}' modified");
+            if (state.After.Hideout.CustomisationGlobals.TryGetValue(custMod.Id, out var aCust) && aCust.ItemId is { } aItemId)
+            {
+                AddReason(aItemId, $"hideout: customisation '{custMod.SystemName}' modified");
+            }
+
+            if (state.Before.Hideout.CustomisationGlobals.TryGetValue(custMod.Id, out var bCust) && bCust.ItemId is { } bItemId)
+            {
+                AddReason(bItemId, $"hideout: customisation '{custMod.SystemName}' modified");
+            }
+        }
+
+        // 8. Globals
+        foreach (var ch in state.Globals.ConfigChanges)
+        {
+            foreach (var id in ExtractMongoIdsFromJsonChange(ch))
+            {
+                AddReason(id, $"globals (config): {ch.Path}");
+            }
+        }
+
+        foreach (var mAdd in state.Globals.AddedMastering)
+        {
+            foreach (var tpl in mAdd.Templates)
+            {
+                AddReason(tpl, $"globals (Mastering): added to '{mAdd.Name}'");
+            }
+        }
+
+        foreach (var mRem in state.Globals.RemovedMastering)
+        {
+            foreach (var tpl in mRem.Templates)
+            {
+                AddReason(tpl, $"globals (Mastering): removed with '{mRem.Name}'");
+            }
+        }
+
+        foreach (var mMod in state.Globals.ModifiedMastering)
+        {
+            foreach (var tpl in mMod.Templates.Added)
+            {
+                AddReason(tpl, $"globals (Mastering): added to '{mMod.Name}'");
+            }
+
+            foreach (var tpl in mMod.Templates.Removed)
+            {
+                AddReason(tpl, $"globals (Mastering): removed from '{mMod.Name}'");
+            }
+
+            if (mMod.ScalarChanges.Count > 0
+                && state.After.Globals.Mastering.TryGetValue(mMod.Name, out var afterMastering))
+            {
+                foreach (var tpl in afterMastering.Templates)
+                {
+                    AddReason(tpl, $"globals (Mastering): '{mMod.Name}' thresholds modified");
+                }
+            }
+        }
+
+        foreach (var pAdd in state.Globals.AddedItemPresets)
+        {
+            if (pAdd.RootTpl is { } rt)
+            {
+                AddReason(rt, $"globals (ItemPresets): preset '{pAdd.DisplayName}' added");
+            }
+        }
+
+        foreach (var pRem in state.Globals.RemovedItemPresets)
+        {
+            if (pRem.RootTpl is { } rt)
+            {
+                AddReason(rt, $"globals (ItemPresets): preset '{pRem.DisplayName}' removed");
+            }
+        }
+
+        foreach (var pMod in state.Globals.ModifiedItemPresets)
+        {
+            AddReason(pMod.Id, $"globals (ItemPresets): preset '{pMod.DisplayName}' modified");
+            if (pMod.RootTpl is { } rt)
+            {
+                AddReason(rt, $"globals (ItemPresets): preset '{pMod.DisplayName}' modified");
+            }
+        }
+
+        // 9. Bots
+        foreach (var ch in state.Bots.CoreChanges)
+        {
+            foreach (var id in ExtractMongoIdsFromJsonChange(ch))
+            {
+                AddReason(id, $"bots (core.json): {ch.Path}");
+            }
+        }
+
+        foreach (var botMod in state.Bots.ModifiedTypes)
+        {
+            foreach (var pc in botMod.PoolChanges)
+            {
+                AddReason(pc.ItemId, $"bots ({botMod.BotType}): {pc.PoolKind} ({pc.GroupKey}) pool changed");
+            }
+
+            foreach (var mc in botMod.ModChanges)
+            {
+                AddReason(mc.ParentItemId, $"bots ({botMod.BotType}): mods ({mc.SlotName}) changed");
+                foreach (var mid in mc.ModItems.Added.Concat(mc.ModItems.Removed))
+                {
+                    AddReason(mid, $"bots ({botMod.BotType}): mod pool ({mc.SlotName}) changed");
                 }
             }
         }

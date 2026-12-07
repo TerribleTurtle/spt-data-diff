@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using SptDataDiff.Cli;
 
@@ -112,6 +114,164 @@ public sealed class LiveSptSmokeTests
         {
             Assert.False(File.Exists(tempSpt50SnapPath), "Temporary SPT 5.0 smoke snapshot in $TEMP must be deleted after verification.");
         }
+    }
+
+    [Fact]
+    public void Live_Spt416_To_Spt50_CrossVersion_Snapshots_Under_10MB_ByteIdentical_Json_Parity_FullMarkdown_And_SchemaValid()
+    {
+        var repoRoot = GetRepoRoot();
+        var spt416Dir = ResolveLiveSptDataDir(repoRoot);
+        var spt50Dir = ResolveLiveSpt50DataDir(repoRoot);
+        if (spt416Dir is null || spt50Dir is null)
+        {
+            return;
+        }
+
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (string.Equals(Path.GetFullPath(spt416Dir), Path.GetFullPath(spt50Dir), comparison))
+        {
+            return;
+        }
+
+        const long MaxSnapshotBytes = 10L * 1024L * 1024L;
+        var tempSnap416 = Path.Combine(Path.GetTempPath(), $"spt416_xver_{Guid.NewGuid():N}.json.gz");
+        var tempSnap50 = Path.Combine(Path.GetTempPath(), $"spt50_xver_{Guid.NewGuid():N}.json.gz");
+        var tempReportJson = Path.Combine(Path.GetTempPath(), $"spt_416_50_report_{Guid.NewGuid():N}.json");
+
+        try
+        {
+            // 1. Snapshot both 4.1.6 and 5.0 read-only SPT_Data directories to $TEMP (< 10 MB each)
+            var (snap416Exit, _, snap416Err) = RunCli("snapshot", spt416Dir, tempSnap416);
+            Assert.True(snap416Exit == 0, $"SPT 4.1.6 snapshot failed (exit {snap416Exit}): {snap416Err}");
+            var snap416Len = new FileInfo(tempSnap416).Length;
+            Assert.True(snap416Len > 1024 && snap416Len < MaxSnapshotBytes, $"Expected 4.1.6 snapshot < 10 MB, got {snap416Len} bytes.");
+
+            var (snap50Exit, _, snap50Err) = RunCli("snapshot", spt50Dir, tempSnap50);
+            Assert.True(snap50Exit == 0, $"SPT 5.0 snapshot failed (exit {snap50Exit}): {snap50Err}");
+            var snap50Len = new FileInfo(tempSnap50).Length;
+            Assert.True(snap50Len > 1024 && snap50Len < MaxSnapshotBytes, $"Expected 5.0 snapshot < 10 MB, got {snap50Len} bytes.");
+
+            // 2. Verify SPT 5.0 snap <-> dir self-parity across all 9 sections
+            var (self50Exit, self50Out, self50Err) = RunCli("diff", tempSnap50, spt50Dir, "--exit-code");
+            Assert.True(self50Exit == 0, $"SPT 5.0 snap->dir self-parity failed (exit {self50Exit}):\n{self50Err}\n{self50Out}");
+            Assert.Contains("No changes detected.", self50Out, StringComparison.Ordinal);
+
+            // 3. Cross-version 4.1.6 -> 5.0 JSON parity: dir<->dir == snap<->dir == snap<->snap byte-for-byte
+            var (d2dExit, d2dJson, d2dErr) = RunCli("diff", spt416Dir, spt50Dir, "--format", "json");
+            Assert.True(d2dExit == 0, $"dir<->dir 4.1.6->5.0 diff failed: {d2dErr}");
+
+            var (s2dExit, s2dJson, s2dErr) = RunCli("diff", tempSnap416, spt50Dir, "--format", "json");
+            Assert.True(s2dExit == 0, $"snap<->dir 4.1.6->5.0 diff failed: {s2dErr}");
+
+            var (s2sExit, s2sJson, s2sErr) = RunCli("diff", tempSnap416, tempSnap50, "--format", "json");
+            Assert.True(s2sExit == 0, $"snap<->snap 4.1.6->5.0 diff failed: {s2sErr}");
+
+            Assert.Equal(d2dJson, s2dJson);
+            Assert.Equal(d2dJson, s2sJson);
+
+            using (var doc = JsonDocument.Parse(s2sJson))
+            {
+                var root = doc.RootElement;
+                Assert.Equal(2, root.GetProperty("schemaVersion").GetInt32());
+                Assert.True(root.GetProperty("items").GetProperty("reparentings").GetArrayLength() > 0);
+                Assert.True(root.GetProperty("items").GetProperty("bulkPropertyRollups").GetArrayLength() > 0);
+                Assert.Equal(JsonValueKind.Object, root.GetProperty("hideout").ValueKind);
+                Assert.Equal(JsonValueKind.Object, root.GetProperty("globals").ValueKind);
+                Assert.Equal(JsonValueKind.Object, root.GetProperty("bots").ValueKind);
+            }
+
+            // 4. Validate live 4.1.6 -> 5.0 JSON report against schemas/diff-report.v2.schema.json
+            var pwshExe = ResolvePwshExecutable();
+            if (pwshExe is not null)
+            {
+                File.WriteAllText(tempReportJson, s2sJson, new UTF8Encoding(false));
+                var schemaPath = Path.Combine(repoRoot, "schemas", "diff-report.v2.schema.json");
+                var psi = new ProcessStartInfo
+                {
+                    FileName = pwshExe,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-NonInteractive");
+                psi.ArgumentList.Add("-Command");
+                psi.ArgumentList.Add(
+                    $"Test-Json -Path '{tempReportJson.Replace("'", "''", StringComparison.Ordinal)}' -SchemaFile '{schemaPath.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction SilentlyContinue");
+
+                using var proc = Process.Start(psi)
+                    ?? throw new InvalidOperationException("Failed to start pwsh process.");
+                var stdout = proc.StandardOutput.ReadToEnd().Trim();
+                var stderr = proc.StandardError.ReadToEnd().Trim();
+                proc.WaitForExit(30_000);
+                Assert.True(
+                    proc.ExitCode == 0 && string.Equals(stdout, "True", StringComparison.OrdinalIgnoreCase),
+                    $"Live 4.1.6->5.0 DiffReport failed diff-report.v2.schema.json validation: {stderr}");
+            }
+
+            // 5. Compacted default Markdown vs expanded --full Markdown
+            var (defMdExit, defMd, defMdErr) = RunCli("diff", tempSnap416, tempSnap50);
+            Assert.True(defMdExit == 0, $"Default Markdown diff failed: {defMdErr}");
+            Assert.Contains("### Parent Hierarchy Migrations", defMd, StringComparison.Ordinal);
+            Assert.Contains("### Bulk Schema Property Rollups", defMd, StringComparison.Ordinal);
+            Assert.Contains("## Hideout", defMd, StringComparison.Ordinal);
+            Assert.Contains("## Globals", defMd, StringComparison.Ordinal);
+            Assert.Contains("## Bots", defMd, StringComparison.Ordinal);
+            Assert.Contains("pass `--full` to expand", defMd, StringComparison.Ordinal);
+
+            var (fullMdExit, fullMd, fullMdErr) = RunCli("diff", tempSnap416, tempSnap50, "--full");
+            Assert.True(fullMdExit == 0, $"--full Markdown diff failed: {fullMdErr}");
+            Assert.Contains("### Parent Hierarchy Migrations", fullMd, StringComparison.Ordinal);
+            Assert.Contains("### Bulk Schema Property Rollups", fullMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("pass `--full` to expand", fullMd, StringComparison.Ordinal);
+            Assert.True(fullMd.Length > defMd.Length);
+        }
+        finally
+        {
+            if (File.Exists(tempSnap416))
+            {
+                File.Delete(tempSnap416);
+            }
+
+            if (File.Exists(tempSnap50))
+            {
+                File.Delete(tempSnap50);
+            }
+
+            if (File.Exists(tempReportJson))
+            {
+                File.Delete(tempReportJson);
+            }
+        }
+
+        Assert.False(File.Exists(tempSnap416));
+        Assert.False(File.Exists(tempSnap50));
+        Assert.False(File.Exists(tempReportJson));
+    }
+
+    private static string? ResolvePwshExecutable()
+    {
+        var candidates = OperatingSystem.IsWindows()
+            ? new[] { "pwsh.exe", "pwsh" }
+            : new[] { "pwsh" };
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var exe in candidates)
+            {
+                var full = Path.Combine(dir, exe);
+                if (File.Exists(full))
+                {
+                    return full;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static string GetRepoRoot()

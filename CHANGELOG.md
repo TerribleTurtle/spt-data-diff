@@ -2,6 +2,25 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [0.4.0] - 2026-12-07
+
+SPT 5.0 compatibility (`schemaVersion: 2`), `hideout`/`globals`/`bots` diff sections, major-version Markdown rollups (`--full`), and expanded Mod Impact alerts.
+
+### Added
+
+- SPT 5.0 Quest and Location diff coverage: `isStoryQuest`, `notDisplayedQuest`, `inBufferZoneOnly`, `StoryChapterId` (`mainQuests.json` + `mainQuestNotes.json`), `Conditions.AutoStart`, pruned `quests.json[id].localization.en` English name fallback seeding, `LocationUnlock` / `TraderDialogueUnlock` / `CompletableItem` resolution, 5.0 map flags, `AccessRequirements` (`access.menu_*`/`transit_*`), 1-to-1 `BossSpawns` (`BossLocationSpawn[]`), and `Extracts` (`exits`, `secretExits`, `allExtracts.json`).
+- Three new diff sections (`--section hideout,globals,bots`) with `--parent` template subtree slicing:
+  - `hideout`: `settings.json`, `areas.json` (stripping ephemeral bonus/improvement IDs and retaining `hideout_area_<type>_name` locales), `production.json` (`recipes` and `scavRecipes`, including bare `QuestComplete` requirements), and `customisation.json` (stripping ephemeral condition IDs).
+  - `globals`: `globals.json` `config` (unordered 24-hex sets and `RestrictionsInRaid` keyed by `TemplateId`), `Mastering`, `ItemPresets` (canonical item trees stripping ephemeral `_parent`/`_id`/`parentId`), `bot_presets`, `BotWeaponScatterings`, and `LocationInfection`.
+  - `bots`: `bots/core.json` and curated `bots/types/*.json` health variants, experience, slot chances, equipment/ammo/item/mod pools, `[]`/`{}`-normalized generation weights/whitelists, and `skills.Common` (skipping procedural build/difficulty blobs so `.json.gz` snapshots remain `< 10 MB`).
+- Lossless `items.reparentings` and `items.bulkPropertyRollups` (`>= 100` identical `_props` changes) in `DiffReport`, plus `--full` on `spt-data-diff diff` to expand compacted bulk property rollups and top-25 per-map `LooseLoot` mover lists in Markdown.
+- `Reparented` Mod Impact alert kind (detecting watched item `_parent` changes, `watchedParents` subtree exits, and intermediate-node insertions), catalog indexing for `HideoutArea`, `HideoutRecipe`, `HideoutCustomisation`, and `ItemPreset` MongoIds, and `watchedConfigs` support for `globals.json[:<path>]` and `bots/core.json[:<path>]`.
+- `schemas/diff-report.v2.schema.json` and `schemas/watch-profile.v2.schema.json` while keeping `schemas/*.v1.schema.json` untouched on disk.
+
+### Changed
+
+- Bumped snapshot and diff report `schemaVersion` to `2` with actionable regeneration guidance when loading legacy `v1` `.json.gz` snapshots; `WatchProfileLoader` and `ImpactAnalyzer` accept both `schemaVersion` `1` and `2`, and `spt-data-diff init` now emits `schemaVersion: 2`.
+
 ## [0.3.0] - 2026-12-06
 
 Starter watch-profile generation and a 3-step modder Quickstart (`schemaVersion: 1`).

@@ -87,6 +87,7 @@ public sealed class RenderingAndSchemaTests
         Assert.Contains("BrokenId", markdown, StringComparison.Ordinal);
         Assert.Contains("Removed", markdown, StringComparison.Ordinal);
         Assert.Contains("Modified", markdown, StringComparison.Ordinal);
+        Assert.Contains("Reparented", markdown, StringComparison.Ordinal);
         Assert.Contains("NewWatchedDescendant", markdown, StringComparison.Ordinal);
         Assert.Contains("Pipe \\| Key", markdown, StringComparison.Ordinal);
 
@@ -1111,6 +1112,13 @@ public sealed class RenderingAndSchemaTests
                     "Added Key",
                     [new SourceProvenance("watchProfile", null)],
                     ["New Item added under watched parent 'Key'."]),
+                new ImpactAlert(
+                    ImpactAlertKind.Reparented,
+                    TestSptDataBuilder.Dorm206KeyId.Value,
+                    "Item",
+                    "Dorm room 206 key",
+                    [new SourceProvenance("watchProfile", null)],
+                    ["Moved out of watched parent 'Key' subtree."]),
             ]);
 
         var hideout = new HideoutDiffSection(

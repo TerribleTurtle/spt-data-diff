@@ -4,9 +4,9 @@
 [![Release](https://img.shields.io/github/v/release/TerribleTurtle/spt-data-diff)](https://github.com/TerribleTurtle/spt-data-diff/releases/latest)
 [![NuGet](https://img.shields.io/nuget/v/SptDataDiff.Cli)](https://www.nuget.org/packages/SptDataDiff.Cli)
 
-`spt-data-diff` is a .NET 10 CLI tool and library for Single Player Tarkov (SPT / Escape from Tarkov) modders. It snapshots SPT 4.1.6+ server data (`SPT_Data`), diffs version updates, and checks how updates affect a mod's referenced 24-hex MongoIds and SPT configs.
+`spt-data-diff` is a .NET 10 CLI tool and library for Single Player Tarkov (SPT / Escape from Tarkov) modders. It snapshots SPT 4.1.6+ and SPT 5.0+ server data (`SPT_Data`), diffs version updates, and checks how updates affect a mod's referenced 24-hex MongoIds and SPT configs.
 
-It tracks `items`, `economy`, `configs`, `locations`, `quests`, and `traders` using English names from `en.json`. Snapshots compress `SPT_Data` into a `.json.gz` file (`schemaVersion: 1`) so directory and snapshot diffs stay identical.
+It tracks `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and curated `bots` using English names from `en.json`. Snapshots compress `SPT_Data` into a `< 10 MB` `.json.gz` file (`schemaVersion: 2`) so directory and snapshot diffs stay identical.
 
 ## Install
 
@@ -41,50 +41,53 @@ spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/snapshots/spt_
   --exit-code
 ```
 
-With identical inputs, all six data sections are empty: `--exit-code` returns `0` when every scanned ID resolves, or `1` if a `BrokenId` is found. Check the reported `file:line` before touching `ignoredIds`. Only ignore IDs that your mod defines itself, never a mistyped BSG or SPT template ID.
+With identical inputs, all nine data sections are empty: `--exit-code` returns `0` when every scanned ID resolves, or `1` if a `BrokenId` is found. Check the reported `file:line` before touching `ignoredIds`. Only ignore IDs that your mod defines itself, never a mistyped BSG or SPT template ID.
 
 ### 3. Diff the next SPT update and read Mod Impact
 
-Compare your baseline snapshot against the new SPT release (`SPT_Data` directory or `.json.gz` snapshot) with `--watch` and read the `## Mod Impact` section (`Removed`, `BrokenId`, `NewWatchedDescendant`, `Modified`):
+Compare your baseline snapshot against the new SPT release (`SPT_Data` directory or `.json.gz` snapshot) with `--watch` and read the `## Mod Impact` section (`BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, `Reparented`):
 
 ```bash
 spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/SPT_New/SPT_Data" \
   --watch "./mod.watch.jsonc"
 ```
 
+Major-version Markdown reports automatically roll up identical `>= 100`-item schema property edits and parent hierarchy migrations, and cap per-map `LooseLoot` lists at the top 25 movers; pass `--full` to expand every item and spawnpoint in Markdown (`--format json` is always 100% lossless).
+
 Across SPT updates, `--exit-code` returns `1` on any rendered section change, not only mod alerts. In CI, check `impact.alerts` via `--format json` (or narrow sections with `--section` and `--parent`):
 
 ```bash
-spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/snapshots/spt_417.json.gz" \
+spt-data-diff diff "/path/to/snapshots/spt_416.json.gz" "/path/to/snapshots/spt_500.json.gz" \
   --watch "./mod.watch.jsonc" \
   --format json \
   --out "./diff-report.json"
 ```
 
-Run `spt-data-diff --help` (or `spt-data-diff init --help`) for the full flag list (including `--section`, `--parent`, `--scan-dir`, `--min-price-pct`, `--min-price-rub`, and `--min-loot-pct`) and exit codes. JSON reports and watch profiles (`schemaVersion: 1`) validate against [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json).
+Run `spt-data-diff --help` (or `spt-data-diff init --help`) for the full flag list (including `--section`, `--parent`, `--full`, `--scan-dir`, `--min-price-pct`, `--min-price-rub`, and `--min-loot-pct`) and exit codes. JSON reports (`schemaVersion: 2`) validate against [`schemas/diff-report.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v2.schema.json), and watch profiles (`schemaVersion` `1` or `2`) validate against [`schemas/watch-profile.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v2.schema.json) (legacy `v1` schema files remain available at [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json)).
 
 ### Watch profiles
 
-`spt-data-diff init` writes a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) with `"scanDirs": ["."]`. Add parent filters, explicit or ignored IDs, item properties, or SPT config selectors for what your mod touches:
+`spt-data-diff init` writes a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) (`schemaVersion: 2`; `schemaVersion: 1` profiles remain supported) with `"scanDirs": ["."]`. Add parent filters, explicit or ignored IDs, item properties, or SPT config selectors for what your mod touches:
 
 ```jsonc
 {
-  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v1.schema.json",
-  "schemaVersion": 1,
+  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json",
+  "schemaVersion": 2,
   // Relative scanDirs resolve from this watch file's directory
   "scanDirs": ["./src"],
-  "watchedParents": ["Key"],
+  "watchedParents": ["Key", "Headwear"],
   "watchedIds": ["100000000000000000000001"],
   "ignoredIds": ["1000000000000000000000ff"],
   "watchedProps": ["Weight", "MaximumNumberOfUsage"],
-  "watchedConfigs": ["location.json:looseLootMultiplier", "item.json:blacklist"]
+  "watchedConfigs": ["location.json:looseLootMultiplier", "globals.json:RagFair.minUserLevel", "bots/core.json:SAVAGE_KILL_DIST"]
 }
 ```
 
 - **Scan paths and self-skip:** Relative `scanDirs` resolve from the watch file's directory, and the active watch profile file itself is skipped so IDs inside `mod.watch.jsonc` do not inflate scan counts or provenance.
 - **Directory exclusions:** Omitting `excludeDirs` (or setting `null`) skips `.*`, `bin`, `obj`, `dist`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to include test folders); providing an array replaces that default list.
-- **Ignored IDs:** `ignoredIds` suppresses custom or intentionally excluded 24-hex MongoIds from `BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, and `watchedProps` alerts.
-- **Property and config scope:** `watchedProps` checks items matched by `scanDirs`, `watchedIds`, or `watchedParents` subtrees (or all modified items when no entity scope is configured), and `watchedConfigs` monitors SPT config files or `file.json:path` selectors.
+- **Entity catalog & reparenting alerts:** Verified 24-hex references cover `Item`, `Node`, `ItemPrototype`, `Quest`, `Trader`, `Location`, `HandbookCategory`, `Suit`, `HideoutArea`, `HideoutRecipe`, `HideoutCustomisation`, and `ItemPreset`. `Reparented` alerts fire when a watched item's `_parent` changes, an item exits a `watchedParents` subtree (such as `Info -> QuestItem`), or an intermediate node is inserted inside a `watchedParents` subtree (such as `Headwear -> Helmet`).
+- **Ignored IDs:** `ignoredIds` suppresses custom or intentionally excluded 24-hex MongoIds from `BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, `Reparented`, and `watchedProps` alerts.
+- **Property and config scope:** `watchedProps` checks items matched by `scanDirs`, `watchedIds`, or `watchedParents` subtrees (or all modified items when no entity scope is configured), and `watchedConfigs` monitors `Server/configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]`.
 
 ## Build from source
 

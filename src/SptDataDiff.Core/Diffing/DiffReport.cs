@@ -1031,6 +1031,7 @@ public enum ImpactAlertKind
     Removed,
     Modified,
     NewWatchedDescendant,
+    Reparented,
 }
 
 public sealed record SourceProvenance(
