@@ -96,6 +96,24 @@ public static class MarkdownDiffRenderer
             RenderTradersSection(sb, traders);
         }
 
+        if (report.Hideout is { HasChanges: true } hideout)
+        {
+            Line(sb);
+            RenderHideoutSection(sb, hideout);
+        }
+
+        if (report.Globals is { HasChanges: true } globals)
+        {
+            Line(sb);
+            RenderGlobalsSection(sb, globals);
+        }
+
+        if (report.Bots is { HasChanges: true } bots)
+        {
+            Line(sb);
+            RenderBotsSection(sb, bots);
+        }
+
         return sb.ToString();
     }
 
@@ -144,17 +162,39 @@ public static class MarkdownDiffRenderer
 
         if (report.Hideout is { } hideout)
         {
-            Line(sb, $"| Hideout | {(hideout.HasChanges ? "Changes detected" : "No changes")} |");
+            var status = !hideout.HasChanges
+                ? "No changes"
+                : FormatPartsStatus(
+                    ("settings", hideout.SettingsChanges.Count),
+                    ("areas", hideout.AddedAreas.Count + hideout.RemovedAreas.Count + hideout.ModifiedAreas.Count),
+                    ("recipes", hideout.AddedRecipes.Count + hideout.RemovedRecipes.Count + hideout.ModifiedRecipes.Count),
+                    ("scav recipes", hideout.AddedScavRecipes.Count + hideout.RemovedScavRecipes.Count + hideout.ModifiedScavRecipes.Count),
+                    ("customisations", hideout.AddedCustomisations.Count + hideout.RemovedCustomisations.Count + hideout.ModifiedCustomisations.Count));
+            Line(sb, $"| Hideout | {status} |");
         }
 
         if (report.Globals is { } globals)
         {
-            Line(sb, $"| Globals | {(globals.HasChanges ? "Changes detected" : "No changes")} |");
+            var status = !globals.HasChanges
+                ? "No changes"
+                : FormatPartsStatus(
+                    ("config properties", globals.ConfigChanges.Count),
+                    ("mastering entries", globals.AddedMastering.Count + globals.RemovedMastering.Count + globals.ModifiedMastering.Count),
+                    ("item presets", globals.AddedItemPresets.Count + globals.RemovedItemPresets.Count + globals.ModifiedItemPresets.Count),
+                    ("bot presets", globals.AddedBotPresets.Count + globals.RemovedBotPresets.Count + globals.ModifiedBotPresets.Count),
+                    ("weapon scatterings", globals.AddedWeaponScatterings.Count + globals.RemovedWeaponScatterings.Count + globals.ModifiedWeaponScatterings.Count),
+                    ("location infections", globals.LocationInfectionChanges.Count));
+            Line(sb, $"| Globals | {status} |");
         }
 
         if (report.Bots is { } bots)
         {
-            Line(sb, $"| Bots | {(bots.HasChanges ? "Changes detected" : "No changes")} |");
+            var status = !bots.HasChanges
+                ? "No changes"
+                : FormatPartsStatus(
+                    ("core properties", bots.CoreChanges.Count),
+                    ("bot types", bots.AddedTypes.Count + bots.RemovedTypes.Count + bots.ModifiedTypes.Count));
+            Line(sb, $"| Bots | {status} |");
         }
 
         if (report.Impact is { } impact)
@@ -1251,6 +1291,418 @@ public static class MarkdownDiffRenderer
                 {
                     Line(sb, $"- **Service [Modified]** `{EscapeInlineCode(m.ServiceType)}`");
                 }
+            }
+        }
+    }
+
+    private static void RenderHideoutSection(StringBuilder sb, HideoutDiffSection hideout)
+    {
+        Line(sb, "## Hideout");
+
+        if (hideout.SettingsChanges.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Settings");
+            Line(sb);
+            foreach (var c in hideout.SettingsChanges)
+            {
+                Line(sb, $"- {FormatJsonValueChange(c.Path, c)}");
+            }
+        }
+
+        if (hideout.AddedAreas.Count > 0 || hideout.RemovedAreas.Count > 0 || hideout.ModifiedAreas.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Areas");
+            Line(sb);
+
+            foreach (var a in hideout.AddedAreas)
+            {
+                Line(sb, $"- **[Added]** {EscapeInlineText(a.DisplayName)} (`{a.Id.Value}`, type={IntStr(a.AreaType)}, stages={IntStr(a.StageCount)}, enabled={BoolStr(a.Enabled)})");
+            }
+
+            foreach (var r in hideout.RemovedAreas)
+            {
+                Line(sb, $"- **[Removed]** {EscapeInlineText(r.DisplayName)} (`{r.Id.Value}`, type={IntStr(r.AreaType)})");
+            }
+
+            foreach (var m in hideout.ModifiedAreas)
+            {
+                Line(sb, $"- **[Modified]** {EscapeInlineText(m.DisplayName)} (`{m.Id.Value}`, type={IntStr(m.AreaType)})");
+                foreach (var sc in m.ScalarChanges)
+                {
+                    Line(sb, $"  - `{EscapeInlineCode(sc.Field)}`: `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                }
+
+                if (m.AddedRequirementsCount > 0 || m.RemovedRequirementsCount > 0)
+                {
+                    Line(sb, $"  - Area requirements: +{IntStr(m.AddedRequirementsCount)} / -{IntStr(m.RemovedRequirementsCount)}");
+                }
+
+                if (m.AddedStages.Count > 0)
+                {
+                    Line(sb, $"  - Added stages: {string.Join(", ", m.AddedStages.Select(static s => $"`{EscapeInlineCode(s)}`"))}");
+                }
+
+                if (m.RemovedStages.Count > 0)
+                {
+                    Line(sb, $"  - Removed stages: {string.Join(", ", m.RemovedStages.Select(static s => $"`{EscapeInlineCode(s)}`"))}");
+                }
+
+                foreach (var st in m.ModifiedStages)
+                {
+                    var deltas = new List<string>();
+                    foreach (var sc in st.ScalarChanges)
+                    {
+                        deltas.Add($"`{EscapeInlineCode(sc.Field)}` `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                    }
+
+                    if (st.AddedRequirementsCount > 0 || st.RemovedRequirementsCount > 0)
+                    {
+                        deltas.Add($"requirements +{IntStr(st.AddedRequirementsCount)}/-{IntStr(st.RemovedRequirementsCount)}");
+                    }
+
+                    if (st.AddedBonusesCount > 0 || st.RemovedBonusesCount > 0)
+                    {
+                        deltas.Add($"bonuses +{IntStr(st.AddedBonusesCount)}/-{IntStr(st.RemovedBonusesCount)}");
+                    }
+
+                    if (st.AddedImprovementsCount > 0 || st.RemovedImprovementsCount > 0)
+                    {
+                        deltas.Add($"improvements +{IntStr(st.AddedImprovementsCount)}/-{IntStr(st.RemovedImprovementsCount)}");
+                    }
+
+                    Line(sb, $"  - Stage `{EscapeInlineCode(st.StageKey)}`: {string.Join(", ", deltas)}");
+                }
+            }
+        }
+
+        if (hideout.AddedRecipes.Count > 0 || hideout.RemovedRecipes.Count > 0 || hideout.ModifiedRecipes.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Production Recipes");
+            Line(sb);
+
+            foreach (var a in hideout.AddedRecipes)
+            {
+                Line(sb, $"- **[Added]** {EscapeInlineText(a.EndProductDisplayName)} (`{a.EndProduct.Value}`) x{IntStr(a.Count)} in {EscapeInlineText(a.AreaDisplayName)} - recipe `{a.Id.Value}` ({NumStr(a.ProductionTime)}s)");
+            }
+
+            foreach (var r in hideout.RemovedRecipes)
+            {
+                Line(sb, $"- **[Removed]** {EscapeInlineText(r.EndProductDisplayName)} (`{r.EndProduct.Value}`) x{IntStr(r.Count)} in {EscapeInlineText(r.AreaDisplayName)} - recipe `{r.Id.Value}`");
+            }
+
+            foreach (var m in hideout.ModifiedRecipes)
+            {
+                var parts = new List<string>();
+                foreach (var sc in m.ScalarChanges)
+                {
+                    parts.Add($"`{EscapeInlineCode(sc.Field)}` `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                }
+
+                if (m.AddedRequirementsCount > 0 || m.RemovedRequirementsCount > 0)
+                {
+                    parts.Add($"requirements +{IntStr(m.AddedRequirementsCount)}/-{IntStr(m.RemovedRequirementsCount)}");
+                }
+
+                Line(sb, $"- **[Modified]** {EscapeInlineText(m.EndProductDisplayName)} (`{m.EndProduct.Value}`) in {EscapeInlineText(m.AreaDisplayName)} (`{m.Id.Value}`): {string.Join(", ", parts)}");
+            }
+        }
+
+        if (hideout.AddedScavRecipes.Count > 0 || hideout.RemovedScavRecipes.Count > 0 || hideout.ModifiedScavRecipes.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Scav Case Recipes");
+            Line(sb);
+
+            foreach (var a in hideout.AddedScavRecipes)
+            {
+                Line(sb, $"- **[Added]** Scav Recipe `{a.Id.Value}` ({NumStr(a.ProductionTime)}s)");
+            }
+
+            foreach (var r in hideout.RemovedScavRecipes)
+            {
+                Line(sb, $"- **[Removed]** Scav Recipe `{r.Id.Value}`");
+            }
+
+            foreach (var m in hideout.ModifiedScavRecipes)
+            {
+                var parts = new List<string>();
+                foreach (var sc in m.ScalarChanges)
+                {
+                    parts.Add($"`{EscapeInlineCode(sc.Field)}` `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                }
+
+                if (m.AddedRequirementsCount > 0 || m.RemovedRequirementsCount > 0)
+                {
+                    parts.Add($"requirements +{IntStr(m.AddedRequirementsCount)}/-{IntStr(m.RemovedRequirementsCount)}");
+                }
+
+                Line(sb, $"- **[Modified]** Scav Recipe `{m.Id.Value}`: {string.Join(", ", parts)}");
+            }
+        }
+
+        if (hideout.AddedCustomisations.Count > 0 || hideout.RemovedCustomisations.Count > 0 || hideout.ModifiedCustomisations.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Customisations");
+            Line(sb);
+
+            foreach (var a in hideout.AddedCustomisations)
+            {
+                var label = a.ItemDisplayName is { Length: > 0 } iname ? $"{EscapeInlineText(iname)} (`{a.SystemName}`)" : $"`{EscapeInlineCode(a.SystemName)}`";
+                Line(sb, $"- **[Added {EscapeInlineText(a.Kind)}]** {label} - `{a.Id.Value}` [{EscapeInlineText(a.Type)}]");
+            }
+
+            foreach (var r in hideout.RemovedCustomisations)
+            {
+                var label = r.ItemDisplayName is { Length: > 0 } iname ? $"{EscapeInlineText(iname)} (`{r.SystemName}`)" : $"`{EscapeInlineCode(r.SystemName)}`";
+                Line(sb, $"- **[Removed {EscapeInlineText(r.Kind)}]** {label} - `{r.Id.Value}` [{EscapeInlineText(r.Type)}]");
+            }
+
+            foreach (var m in hideout.ModifiedCustomisations)
+            {
+                var parts = new List<string>();
+                foreach (var sc in m.ScalarChanges)
+                {
+                    parts.Add($"`{EscapeInlineCode(sc.Field)}` `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                }
+
+                if (m.AddedConditionsCount > 0 || m.RemovedConditionsCount > 0)
+                {
+                    parts.Add($"conditions +{IntStr(m.AddedConditionsCount)}/-{IntStr(m.RemovedConditionsCount)}");
+                }
+
+                Line(sb, $"- **[Modified {EscapeInlineText(m.Kind)}]** `{EscapeInlineCode(m.SystemName)}` (`{m.Id.Value}`): {string.Join(", ", parts)}");
+            }
+        }
+    }
+
+    private static void RenderGlobalsSection(StringBuilder sb, GlobalsDiffSection globals)
+    {
+        Line(sb, "## Globals");
+
+        if (globals.ConfigChanges.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Config");
+            Line(sb);
+            foreach (var c in globals.ConfigChanges)
+            {
+                Line(sb, $"- {FormatJsonValueChange(c.Path, c)}");
+            }
+        }
+
+        if (globals.AddedMastering.Count > 0 || globals.RemovedMastering.Count > 0 || globals.ModifiedMastering.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Weapon Mastering");
+            Line(sb);
+
+            foreach (var a in globals.AddedMastering)
+            {
+                Line(sb, $"- **[Added]** `{EscapeInlineCode(a.Name)}`: L2={IntStr(a.Level2)}, L3={IntStr(a.Level3)}, templates={IntStr(a.Templates.Count)}");
+            }
+
+            foreach (var r in globals.RemovedMastering)
+            {
+                Line(sb, $"- **[Removed]** `{EscapeInlineCode(r.Name)}`");
+            }
+
+            foreach (var m in globals.ModifiedMastering)
+            {
+                var parts = new List<string>();
+                foreach (var sc in m.ScalarChanges)
+                {
+                    parts.Add($"`{EscapeInlineCode(sc.Field)}` `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                }
+
+                if (m.Templates.HasChanges)
+                {
+                    parts.Add($"templates +{IntStr(m.Templates.Added.Count)}/-{IntStr(m.Templates.Removed.Count)}");
+                }
+
+                Line(sb, $"- **[Modified]** `{EscapeInlineCode(m.Name)}`: {string.Join(", ", parts)}");
+            }
+        }
+
+        if (globals.AddedItemPresets.Count > 0 || globals.RemovedItemPresets.Count > 0 || globals.ModifiedItemPresets.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Item Presets");
+            Line(sb);
+
+            foreach (var a in globals.AddedItemPresets)
+            {
+                Line(sb, $"- **[Added]** {EscapeInlineText(a.DisplayName)} (`{a.Id.Value}`)");
+            }
+
+            foreach (var r in globals.RemovedItemPresets)
+            {
+                Line(sb, $"- **[Removed]** {EscapeInlineText(r.DisplayName)} (`{r.Id.Value}`)");
+            }
+
+            foreach (var m in globals.ModifiedItemPresets)
+            {
+                Line(sb, $"- **[Modified]** {EscapeInlineText(m.DisplayName)} (`{m.Id.Value}`)");
+                foreach (var sc in m.ScalarChanges)
+                {
+                    Line(sb, $"  - `{EscapeInlineCode(sc.Field)}`: `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                }
+
+                foreach (var tc in m.ItemTreeChanges)
+                {
+                    Line(sb, $"  - {FormatJsonValueChange("_items" + tc.Path, tc)}");
+                }
+            }
+        }
+
+        if (globals.AddedBotPresets.Count > 0 || globals.RemovedBotPresets.Count > 0 || globals.ModifiedBotPresets.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Bot Presets");
+            Line(sb);
+
+            foreach (var a in globals.AddedBotPresets)
+            {
+                Line(sb, $"- **[Added]** `{EscapeInlineCode(a)}`");
+            }
+
+            foreach (var r in globals.RemovedBotPresets)
+            {
+                Line(sb, $"- **[Removed]** `{EscapeInlineCode(r)}`");
+            }
+
+            foreach (var m in globals.ModifiedBotPresets)
+            {
+                Line(sb, $"- **[Modified]** `{EscapeInlineCode(m.Key)}` ({IntStr(m.Changes.Count)} change(s))");
+                foreach (var c in m.Changes)
+                {
+                    Line(sb, $"  - {FormatJsonValueChange(c.Path, c)}");
+                }
+            }
+        }
+
+        if (globals.AddedWeaponScatterings.Count > 0 || globals.RemovedWeaponScatterings.Count > 0 || globals.ModifiedWeaponScatterings.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Weapon Scatterings");
+            Line(sb);
+
+            foreach (var a in globals.AddedWeaponScatterings)
+            {
+                Line(sb, $"- **[Added]** `{EscapeInlineCode(a.Name)}`: 1m={NumStr(a.PriorityScatter1Meter)}, 10m={NumStr(a.PriorityScatter10Meter)}, 100m={NumStr(a.PriorityScatter100Meter)}");
+            }
+
+            foreach (var r in globals.RemovedWeaponScatterings)
+            {
+                Line(sb, $"- **[Removed]** `{EscapeInlineCode(r.Name)}`");
+            }
+
+            foreach (var m in globals.ModifiedWeaponScatterings)
+            {
+                var parts = m.ScalarChanges.Select(static sc =>
+                    $"`{EscapeInlineCode(sc.Field)}` `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+                Line(sb, $"- **[Modified]** `{EscapeInlineCode(m.Name)}`: {string.Join(", ", parts)}");
+            }
+        }
+
+        if (globals.LocationInfectionChanges.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Location Infection");
+            Line(sb);
+            foreach (var sc in globals.LocationInfectionChanges)
+            {
+                Line(sb, $"- `{EscapeInlineCode(sc.Field)}`: `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
+            }
+        }
+    }
+
+    private static void RenderBotsSection(StringBuilder sb, BotsDiffSection bots)
+    {
+        Line(sb, "## Bots");
+
+        if (bots.CoreChanges.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### `core.json`");
+            Line(sb);
+            foreach (var c in bots.CoreChanges)
+            {
+                Line(sb, $"- {FormatJsonValueChange(c.Path, c)}");
+            }
+        }
+
+        if (bots.AddedTypes.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Added Bot Types");
+            Line(sb);
+            foreach (var a in bots.AddedTypes)
+            {
+                Line(sb, $"- `{EscapeInlineCode(a.BotType)}` (equipmentSlots={IntStr(a.EquipmentSlotCount)}, ammoCalibers={IntStr(a.AmmoCaliberCount)}, moddedParents={IntStr(a.ModdedParentCount)})");
+            }
+        }
+
+        if (bots.RemovedTypes.Count > 0)
+        {
+            Line(sb);
+            Line(sb, "### Removed Bot Types");
+            Line(sb);
+            foreach (var r in bots.RemovedTypes)
+            {
+                Line(sb, $"- `{EscapeInlineCode(r.BotType)}`");
+            }
+        }
+
+        foreach (var mod in bots.ModifiedTypes)
+        {
+            Line(sb);
+            Line(sb, $"### `{EscapeInlineCode(mod.BotType)}`");
+            Line(sb);
+
+            foreach (var hc in mod.HealthChanges)
+            {
+                Line(sb, $"- **Health `{EscapeInlineCode(hc.Field)}`:** `{FormatNullableScalar(hc.Before)}` -> `{FormatNullableScalar(hc.After)}`");
+            }
+
+            foreach (var ec in mod.ExperienceChanges)
+            {
+                Line(sb, $"- **Experience** {FormatJsonValueChange(ec.Path, ec)}");
+            }
+
+            foreach (var cc in mod.ChanceChanges)
+            {
+                Line(sb, $"- **Chances `{EscapeInlineCode(cc.Field)}`:** `{FormatNullableScalar(cc.Before)}` -> `{FormatNullableScalar(cc.After)}`");
+            }
+
+            foreach (var pc in mod.PoolChanges)
+            {
+                var weightDesc = (pc.BeforeWeight, pc.AfterWeight) switch
+                {
+                    (null, { } aw) => $"added (weight={NumStr(aw)})",
+                    ({ } bw, null) => $"removed (was weight={NumStr(bw)})",
+                    ({ } bw, { } aw) => $"weight {NumStr(bw)} -> {NumStr(aw)}",
+                    _ => "changed",
+                };
+                Line(sb, $"- **{EscapeInlineText(pc.PoolKind)} `{EscapeInlineCode(pc.GroupKey)}`:** {EscapeInlineText(pc.DisplayName)} (`{pc.ItemId.Value}`) {weightDesc}");
+            }
+
+            foreach (var mc in mod.ModChanges)
+            {
+                Line(sb, $"- **Mods** {EscapeInlineText(mc.ParentDisplayName)} (`{mc.ParentItemId.Value}`) `{EscapeInlineCode(mc.SlotName)}`: +{IntStr(mc.ModItems.Added.Count)} / -{IntStr(mc.ModItems.Removed.Count)}");
+            }
+
+            foreach (var gc in mod.GenerationWeightChanges)
+            {
+                Line(sb, $"- **Generation `{EscapeInlineCode(gc.Field)}`:** `{FormatNullableScalar(gc.Before)}` -> `{FormatNullableScalar(gc.After)}`");
+            }
+
+            foreach (var sc in mod.SkillChanges)
+            {
+                Line(sb, $"- **Skills `{EscapeInlineCode(sc.Field)}`:** `{FormatNullableScalar(sc.Before)}` -> `{FormatNullableScalar(sc.After)}`");
             }
         }
     }

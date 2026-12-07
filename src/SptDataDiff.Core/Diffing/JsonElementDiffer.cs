@@ -148,6 +148,36 @@ public static class JsonElementDiffer
         return changes;
     }
 
+    public static IReadOnlyList<JsonValueChange> DiffCanonicalItemTrees(
+        JsonElement before,
+        JsonElement after)
+    {
+        var changes = new List<JsonValueChange>();
+        if (before.ValueKind == JsonValueKind.Array && after.ValueKind == JsonValueKind.Array)
+        {
+            if (before.GetArrayLength() == 0 && after.GetArrayLength() == 0)
+            {
+                return changes;
+            }
+
+            if (AreAllObjectsWithProperty(before, after, "_tpl"))
+            {
+                DiffCanonicalItemTreesArray(before, after, path: string.Empty, changes);
+                return changes;
+            }
+        }
+
+        DiffRecursive(
+            before,
+            after,
+            path: string.Empty,
+            parentPropertyName: string.Empty,
+            isConfigMode: true,
+            skippedRootProperties: null,
+            changes);
+        return changes;
+    }
+
     internal static string SemanticSignature(JsonElement element)
     {
         var buffer = new ArrayBufferWriter<byte>(128);
@@ -339,8 +369,9 @@ public static class JsonElementDiffer
                 return;
             }
 
-            // Canonicalized item-tree arrays (_items in customItemGlobalPresets, items in gifts.*)
+            // Canonicalized item-tree arrays (_items in customItemGlobalPresets, items in gifts.*, nested children)
             if ((string.Equals(parentPropertyName, "_items", StringComparison.Ordinal)
+                    || string.Equals(parentPropertyName, "children", StringComparison.Ordinal)
                     || (string.Equals(parentPropertyName, "items", StringComparison.Ordinal)
                         && path.StartsWith("gifts.", StringComparison.Ordinal)))
                 && AreAllObjectsWithProperty(before, after, "_tpl"))
@@ -617,14 +648,79 @@ public static class JsonElementDiffer
             return;
         }
 
-        // Pair strict symmetric 1-to-1 unique _tpl roots
+        // 1. Pair strict symmetric 1-to-1 unique non-empty slotId nodes first
         var pairedBefore = new bool[unmatchedBefore.Count];
         var pairedAfter = new bool[unmatchedAfter.Count];
 
+        var beforeBySlot = new SortedDictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            var bSlot = LoaderJsonHelpers.ReadOptionalString(unmatchedBefore[bi].Element, "slotId");
+            if (string.IsNullOrEmpty(bSlot))
+            {
+                continue;
+            }
+
+            if (!beforeBySlot.TryGetValue(bSlot, out var list))
+            {
+                list = [];
+                beforeBySlot[bSlot] = list;
+            }
+
+            list.Add(bi);
+        }
+
+        var afterBySlot = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            var aSlot = LoaderJsonHelpers.ReadOptionalString(unmatchedAfter[ai].Element, "slotId");
+            if (string.IsNullOrEmpty(aSlot))
+            {
+                continue;
+            }
+
+            if (!afterBySlot.TryGetValue(aSlot, out var list))
+            {
+                list = [];
+                afterBySlot[aSlot] = list;
+            }
+
+            list.Add(ai);
+        }
+
+        foreach (var (slotId, bIndices) in beforeBySlot)
+        {
+            if (bIndices.Count != 1
+                || !afterBySlot.TryGetValue(slotId, out var aIndices)
+                || aIndices.Count != 1)
+            {
+                continue;
+            }
+
+            var bi = bIndices[0];
+            var ai = aIndices[0];
+            pairedBefore[bi] = true;
+            pairedAfter[ai] = true;
+            DiffRecursive(
+                unmatchedBefore[bi].Element,
+                unmatchedAfter[ai].Element,
+                FormatBracketPath(path, slotId),
+                string.Empty,
+                isConfigMode: true,
+                skippedRootProperties: null,
+                changes);
+        }
+
+        // 2. Pair remaining strict symmetric 1-to-1 unique _tpl nodes second
         var beforeByTpl = new SortedDictionary<string, List<int>>(StringComparer.Ordinal);
         for (var bi = 0; bi < unmatchedBefore.Count; bi++)
         {
-            var bTpl = LoaderJsonHelpers.ReadOptionalString(unmatchedBefore[bi].Element, "_tpl");
+            if (pairedBefore[bi])
+            {
+                continue;
+            }
+
+            var bTpl = ReadNormalizedTplKey(unmatchedBefore[bi].Element);
             if (string.IsNullOrEmpty(bTpl))
             {
                 continue;
@@ -642,7 +738,12 @@ public static class JsonElementDiffer
         var afterByTpl = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         for (var ai = 0; ai < unmatchedAfter.Count; ai++)
         {
-            var aTpl = LoaderJsonHelpers.ReadOptionalString(unmatchedAfter[ai].Element, "_tpl");
+            if (pairedAfter[ai])
+            {
+                continue;
+            }
+
+            var aTpl = ReadNormalizedTplKey(unmatchedAfter[ai].Element);
             if (string.IsNullOrEmpty(aTpl))
             {
                 continue;
@@ -673,7 +774,7 @@ public static class JsonElementDiffer
             DiffRecursive(
                 unmatchedBefore[bi].Element,
                 unmatchedAfter[ai].Element,
-                $"{path}[{tpl}]",
+                FormatBracketPath(path, tpl),
                 string.Empty,
                 isConfigMode: true,
                 skippedRootProperties: null,
@@ -698,15 +799,32 @@ public static class JsonElementDiffer
             }
         }
 
+        var removedPath = FormatBracketPath(path, "-");
         foreach (var rem in remBefore.OrderBy(static x => x.Sig, StringComparer.Ordinal))
         {
-            changes.Add(new JsonValueChange($"{path}[-]", JsonChangeKind.Removed, BeforeValue: rem.Element.Clone()));
+            changes.Add(new JsonValueChange(removedPath, JsonChangeKind.Removed, BeforeValue: rem.Element.Clone()));
         }
 
+        var addedPath = FormatBracketPath(path, "+");
         foreach (var add in remAfter.OrderBy(static x => x.Sig, StringComparer.Ordinal))
         {
-            changes.Add(new JsonValueChange($"{path}[+]", JsonChangeKind.Added, AfterValue: add.Element.Clone()));
+            changes.Add(new JsonValueChange(addedPath, JsonChangeKind.Added, AfterValue: add.Element.Clone()));
         }
+    }
+
+    private static string FormatBracketPath(string path, string key) =>
+        path.Length == 0 ? $"[{key}]" : $"{path}[{key}]";
+
+    private static string? ReadNormalizedTplKey(JsonElement obj)
+    {
+        var raw = LoaderJsonHelpers.ReadOptionalString(obj, "_tpl");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return raw;
+        }
+
+        var trimmed = raw.Trim();
+        return MongoId.TryParse(trimmed, out var mongoId) ? mongoId.Value : trimmed;
     }
 
     private static string? ResolveConfigObjectArrayKey(
@@ -724,6 +842,12 @@ public static class JsonElementDiffer
         if (string.Equals(parentPropertyName, "customItemGlobalPresets", StringComparison.Ordinal))
         {
             return "_id";
+        }
+
+        if (string.Equals(parentPropertyName, "RestrictionsInRaid", StringComparison.Ordinal)
+            && AreAllObjectsWithProperty(before, after, "TemplateId"))
+        {
+            return "TemplateId";
         }
 
         if (string.Equals(parentPropertyName, "repeatableQuests", StringComparison.Ordinal))

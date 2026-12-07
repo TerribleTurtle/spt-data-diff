@@ -1187,6 +1187,19 @@ public sealed class SnapshotRoundTripTests
         Assert.Equal("Pmc", pierAll.Side);
         Assert.Equal("Pockets", pierAll.RequiredSlot);
 
+        // Tier 2: Hideout, Globals, and Bots hydrated and normalized identically across A & shuffled B
+        Assert.Equal("Workbench", resolver.GetHideoutAreaName(10));
+        Assert.True(snapA.Hideout.Areas.ContainsKey(TestSptDataBuilder.HideoutAreaWorkbenchId));
+        Assert.True(snapA.Hideout.Recipes.ContainsKey(TestSptDataBuilder.HideoutRecipeRifleId));
+        Assert.True(snapA.Hideout.ScavRecipes.ContainsKey(TestSptDataBuilder.HideoutScavRecipeId));
+        Assert.True(snapA.Hideout.CustomisationGlobals.ContainsKey(TestSptDataBuilder.HideoutCustomisationFloorId));
+        Assert.True(snapA.Hideout.CustomisationSlots.ContainsKey(TestSptDataBuilder.HideoutCustomisationSlotId));
+        Assert.True(snapA.Globals.Mastering.ContainsKey("CustomRifle"));
+        Assert.Equal(TestSptDataBuilder.WeaponItemId, snapA.Globals.ItemPresets[TestSptDataBuilder.GlobalWeaponPresetId].RootTpl);
+        Assert.True(snapA.Bots.Types.ContainsKey("assault"));
+        Assert.Empty(snapA.Bots.Types["assault"].Generation["grenades"].Whitelist);
+        Assert.Empty(snapB.Bots.Types["assault"].Generation["grenades"].Whitelist);
+
         // Byte-identical gzip round-trip & shuffle parity
         using var msA = new MemoryStream();
         using var msB = new MemoryStream();

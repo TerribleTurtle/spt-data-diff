@@ -29,6 +29,9 @@ public static class SptDataLoader
         var locations = LocationReader.ReadLocations(databaseDir);
         var traders = TraderReader.ReadTraders(databaseDir);
         var (quests, embeddedQuestNames) = QuestReader.ReadQuests(databaseDir);
+        var hideout = HideoutReader.ReadHideout(databaseDir);
+        var globals = GlobalsReader.ReadGlobals(databaseDir);
+        var bots = BotReader.ReadBots(databaseDir);
         var locales = LocaleReader.ReadAndPruneLocales(
             databaseDir,
             items,
@@ -37,7 +40,9 @@ public static class SptDataLoader
             traders,
             quests,
             embeddedQuestNames,
-            configReferencedIds);
+            configReferencedIds,
+            hideout,
+            globals);
 
         return new SptSnapshot(
             SchemaVersion: SchemaConstants.CurrentSchemaVersion,
@@ -48,9 +53,9 @@ public static class SptDataLoader
             Locations: locations,
             Quests: quests,
             Traders: traders,
-            Hideout: HideoutSection.Empty,
-            Globals: GlobalsSection.Empty,
-            Bots: BotsSection.Empty);
+            Hideout: hideout,
+            Globals: globals,
+            Bots: bots);
     }
 }
 

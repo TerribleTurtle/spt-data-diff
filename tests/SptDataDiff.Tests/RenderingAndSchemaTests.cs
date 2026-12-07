@@ -121,6 +121,15 @@ public sealed class RenderingAndSchemaTests
 
         Assert.Contains("## Traders", markdown, StringComparison.Ordinal);
         Assert.Contains("Prapor", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Hideout", markdown, StringComparison.Ordinal);
+        Assert.Contains("Workbench", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Globals", markdown, StringComparison.Ordinal);
+        Assert.Contains("Custom Rifle Default", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("## Bots", markdown, StringComparison.Ordinal);
+        Assert.Contains("### `assault`", markdown, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1104,6 +1113,165 @@ public sealed class RenderingAndSchemaTests
                     ["New Item added under watched parent 'Key'."]),
             ]);
 
+        var hideout = new HideoutDiffSection(
+            SettingsChanges: [new JsonValueChange("gpuBoostRate", JsonChangeKind.Modified, BeforeValue: beforeNum, AfterValue: afterNum)],
+            AddedAreas: [new HideoutAreaSummaryEntry(FakeId(0x0701), 10, "Workbench", true, 3)],
+            RemovedAreas: [],
+            ModifiedAreas:
+            [
+                new HideoutAreaModification(
+                    TestSptDataBuilder.HideoutAreaWorkbenchId,
+                    10,
+                    "Workbench",
+                    [new ScalarFieldChange("NeedsFuel", "true", "false")],
+                    0,
+                    0,
+                    ["2"],
+                    [],
+                    [new HideoutStageModification("1", [new ScalarFieldChange("ConstructionTime", "1800", "900")], 1, 0, 1, 0, 0, 0)]),
+            ],
+            AddedRecipes:
+            [
+                new HideoutRecipeSummaryEntry(
+                    TestSptDataBuilder.HideoutRecipeRifleId,
+                    10,
+                    "Workbench",
+                    TestSptDataBuilder.WeaponItemId,
+                    "Custom Rifle",
+                    1,
+                    3600,
+                    true),
+            ],
+            RemovedRecipes: [],
+            ModifiedRecipes:
+            [
+                new HideoutRecipeModification(
+                    TestSptDataBuilder.HideoutRecipeRifleId,
+                    10,
+                    "Workbench",
+                    TestSptDataBuilder.WeaponItemId,
+                    "Custom Rifle",
+                    [new ScalarFieldChange("ProductionTime", "3600", "2400")],
+                    1,
+                    0),
+            ],
+            AddedScavRecipes:
+            [
+                new HideoutScavRecipeSummaryEntry(
+                    TestSptDataBuilder.HideoutScavRecipeId,
+                    2500,
+                    new SortedDictionary<string, ScavRecipeProductRange>(StringComparer.Ordinal)
+                    {
+                        ["Common"] = new ScavRecipeProductRange(1, 2),
+                    }),
+            ],
+            RemovedScavRecipes: [],
+            ModifiedScavRecipes:
+            [
+                new HideoutScavRecipeModification(
+                    TestSptDataBuilder.HideoutScavRecipeId,
+                    [new ScalarFieldChange("EndProducts.Common", "1..2", "2..3")],
+                    0,
+                    0),
+            ],
+            AddedCustomisations:
+            [
+                new HideoutCustomisationSummaryEntry(
+                    TestSptDataBuilder.HideoutCustomisationFloorId,
+                    "Global",
+                    "floor",
+                    "Floor_Tile",
+                    true,
+                    TestSptDataBuilder.ConfigReferencedCustId,
+                    "Config Referenced Jacket",
+                    null,
+                    null),
+            ],
+            RemovedCustomisations: [],
+            ModifiedCustomisations:
+            [
+                new HideoutCustomisationModification(
+                    TestSptDataBuilder.HideoutCustomisationSlotId,
+                    "Slot",
+                    "Poster_Workbench_1",
+                    null,
+                    [new ScalarFieldChange("IsEnabled", "true", "false")],
+                    1,
+                    0),
+            ]);
+
+        var globals = new GlobalsDiffSection(
+            ConfigChanges: [new JsonValueChange("RagFair.minUserLevel", JsonChangeKind.Modified, BeforeValue: beforeNum, AfterValue: afterNum)],
+            AddedMastering: [new WeaponMasteringEntry("CustomRifle", 1500, 2500, [TestSptDataBuilder.WeaponItemId])],
+            RemovedMastering: [],
+            ModifiedMastering:
+            [
+                new WeaponMasteringModification(
+                    "CustomRifle",
+                    [new ScalarFieldChange("Level2", "1500", "1600")],
+                    new MongoIdSetDiff([TestSptDataBuilder.WeaponItemId], [])),
+            ],
+            AddedItemPresets:
+            [
+                new GlobalItemPresetSummaryEntry(
+                    TestSptDataBuilder.GlobalWeaponPresetId,
+                    "Custom Rifle Default",
+                    TestSptDataBuilder.WeaponItemId,
+                    "Custom Rifle"),
+            ],
+            RemovedItemPresets: [],
+            ModifiedItemPresets:
+            [
+                new GlobalItemPresetModification(
+                    TestSptDataBuilder.GlobalWeaponPresetId,
+                    "Custom Rifle Default",
+                    TestSptDataBuilder.WeaponItemId,
+                    "Custom Rifle",
+                    [new ScalarFieldChange("ChangeWeaponName", "false", "true")],
+                    []),
+            ],
+            AddedBotPresets: ["pmcUSEC:hard"],
+            RemovedBotPresets: [],
+            ModifiedBotPresets:
+            [
+                new BotPresetModification(
+                    "assault:normal",
+                    [new JsonValueChange("VisibleAngle", JsonChangeKind.Modified, BeforeValue: beforeNum, AfterValue: afterNum)]),
+            ],
+            AddedWeaponScatterings: [new WeaponScatteringEntry("SMG", 0.12, 0.06, 0.02)],
+            RemovedWeaponScatterings: [],
+            ModifiedWeaponScatterings:
+            [
+                new WeaponScatteringModification(
+                    "Rifle",
+                    [new ScalarFieldChange("PriorityScatter10Meter", "0.05", "0.08")]),
+            ],
+            LocationInfectionChanges: [new ScalarFieldChange("shoreline", "0", "0.25")]);
+
+        var bots = new BotsDiffSection(
+            CoreChanges: [new JsonValueChange("SAVAGE_KILL_DIST", JsonChangeKind.Modified, BeforeValue: beforeNum, AfterValue: afterNum)],
+            AddedTypes: [new BotTypeSummaryEntry("pmcusec", 4, 2, 1)],
+            RemovedTypes: [],
+            ModifiedTypes:
+            [
+                new BotTypeModification(
+                    "assault",
+                    HealthChanges: [new ScalarFieldChange("Hydration", "100..100", "110..110")],
+                    ExperienceChanges: [new JsonValueChange("reward.normal.max", JsonChangeKind.Modified, BeforeValue: beforeNum, AfterValue: afterNum)],
+                    ChanceChanges: [new ScalarFieldChange("equipment.TacticalVest", "85", "95")],
+                    PoolChanges: [new BotPoolItemDelta("Equipment", "TacticalVest", TestSptDataBuilder.RigItemId, "Tactical Rig", 500, 750)],
+                    ModChanges:
+                    [
+                        new BotModSlotDiff(
+                            TestSptDataBuilder.WeaponItemId,
+                            "Custom Rifle",
+                            "mod_muzzle",
+                            new MongoIdSetDiff([TestSptDataBuilder.SuppressorItemId], [])),
+                    ],
+                    GenerationWeightChanges: [new ScalarFieldChange("grenades.weights.1", "10", "25")],
+                    SkillChanges: [new ScalarFieldChange("Common.BotReload", "1500..1500", "2000..2000")]),
+            ]);
+
         return new DiffReport(
             SchemaVersion: SchemaConstants.CurrentSchemaVersion,
             ParentFilters: ["Key"],
@@ -1114,9 +1282,9 @@ public sealed class RenderingAndSchemaTests
             Locations: locations,
             Quests: quests,
             Traders: traders,
-            Hideout: HideoutDiffSection.Empty,
-            Globals: GlobalsDiffSection.Empty,
-            Bots: BotsDiffSection.Empty,
+            Hideout: hideout,
+            Globals: globals,
+            Bots: bots,
             Impact: impact);
     }
 }

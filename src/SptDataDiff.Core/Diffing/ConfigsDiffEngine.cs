@@ -197,15 +197,15 @@ public static class ConfigsDiffEngine
 
     private static void WriteCanonicalPresetObject(Utf8JsonWriter writer, JsonElement presetObj)
     {
-        var presetParentId = LoaderJsonHelpers.ReadOptionalString(presetObj, "_parent");
+        var presetParentId = NormalizeInstanceId(LoaderJsonHelpers.ReadOptionalString(presetObj, "_parent"));
         HashSet<string>? itemIdsInPreset = null;
         if (presetObj.TryGetProperty("_items", out var itemsArr) && itemsArr.ValueKind == JsonValueKind.Array)
         {
             itemIdsInPreset = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in itemsArr.EnumerateArray())
             {
-                var id = LoaderJsonHelpers.ReadOptionalString(item, "_id");
-                if (!string.IsNullOrEmpty(id))
+                var id = NormalizeInstanceId(LoaderJsonHelpers.ReadOptionalString(item, "_id"));
+                if (id is not null)
                 {
                     itemIdsInPreset.Add(id);
                 }
@@ -213,7 +213,7 @@ public static class ConfigsDiffEngine
         }
 
         // Strip ephemeral _parent when it references an instance _id inside _items
-        var stripEphemeralParent = !string.IsNullOrEmpty(presetParentId)
+        var stripEphemeralParent = presetParentId is not null
             && itemIdsInPreset is not null
             && itemIdsInPreset.Contains(presetParentId);
 
@@ -245,11 +245,40 @@ public static class ConfigsDiffEngine
         writer.WriteEndObject();
     }
 
+    internal static string? NormalizeInstanceId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var trimmed = raw.Trim();
+        return MongoId.TryParse(trimmed, out var mongoId) ? mongoId.Value : trimmed;
+    }
+
+    internal static JsonElement CanonicalizeFlatItemTrees(JsonElement itemsArr, string? presetRootId)
+    {
+        if (itemsArr.ValueKind != JsonValueKind.Array)
+        {
+            return GlobalsSection.EmptyJsonArray;
+        }
+
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            WriteCanonicalFlatItemTrees(writer, itemsArr, presetRootId);
+        }
+
+        using var doc = JsonDocument.Parse(buffer.WrittenMemory);
+        return HideoutReader.CanonicalizeElement(doc.RootElement, stripIdProperty: false);
+    }
+
     private static void WriteCanonicalFlatItemTrees(
         Utf8JsonWriter writer,
         JsonElement itemsArr,
         string? presetRootId)
     {
+        var normalizedPresetRootId = NormalizeInstanceId(presetRootId);
         var rawList = new List<(string Id, string Tpl, string? ParentId, string? SlotId, JsonElement Original)>();
         var idsPresent = new HashSet<string>(StringComparer.Ordinal);
 
@@ -260,14 +289,14 @@ public static class ConfigsDiffEngine
                 continue;
             }
 
-            var id = LoaderJsonHelpers.ReadOptionalString(item, "_id") ?? string.Empty;
+            var id = NormalizeInstanceId(LoaderJsonHelpers.ReadOptionalString(item, "_id")) ?? string.Empty;
             var tpl = LoaderJsonHelpers.ReadOptionalString(item, "_tpl") ?? string.Empty;
-            if (MongoId.TryParse(tpl, out var normTpl))
+            if (!string.IsNullOrWhiteSpace(tpl) && MongoId.TryParse(tpl.AsSpan().Trim(), out var normTpl))
             {
                 tpl = normTpl.Value;
             }
 
-            var parentId = LoaderJsonHelpers.ReadOptionalString(item, "parentId");
+            var parentId = NormalizeInstanceId(LoaderJsonHelpers.ReadOptionalString(item, "parentId"));
             var slotId = LoaderJsonHelpers.ReadOptionalString(item, "slotId");
             rawList.Add((id, tpl, parentId, slotId, item));
             if (!string.IsNullOrEmpty(id))
@@ -301,7 +330,7 @@ public static class ConfigsDiffEngine
             .Select(r => BuildCanonicalTreeNodeElement(
                 r,
                 childrenByParent,
-                markPresetRoot: roots.Count > 1 && !string.IsNullOrEmpty(presetRootId) && string.Equals(r.Id, presetRootId, StringComparison.Ordinal),
+                markPresetRoot: roots.Count > 1 && normalizedPresetRootId is not null && string.Equals(r.Id, normalizedPresetRootId, StringComparison.Ordinal),
                 depth: 0))
             .OrderBy(static r => r.SortKey, StringComparer.Ordinal)
             .ToArray();
@@ -413,7 +442,7 @@ public static class ConfigsDiffEngine
         return true;
     }
 
-    private static bool TrySliceConfigElement(
+    internal static bool TrySliceConfigElement(
         JsonElement element,
         string path,
         string parentProp,
@@ -536,7 +565,7 @@ public static class ConfigsDiffEngine
         }
     }
 
-    private static readonly string[] IdentityKeyProperties = ["_id", "id", "name", "traderId"];
+    private static readonly string[] IdentityKeyProperties = ["_id", "id", "name", "traderId", "TemplateId"];
 
     private static readonly HashSet<string> EntityIdentityValueProperties = new(StringComparer.OrdinalIgnoreCase)
     {

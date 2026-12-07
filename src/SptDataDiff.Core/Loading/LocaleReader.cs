@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using SptDataDiff.Core.Models;
@@ -14,9 +15,11 @@ internal static class LocaleReader
         IReadOnlyDictionary<MongoId, TraderEntry> traders,
         IReadOnlyDictionary<MongoId, QuestEntry> quests,
         IReadOnlyDictionary<MongoId, string> embeddedQuestNames,
-        HashSet<string> configReferencedIds)
+        HashSet<string> configReferencedIds,
+        HideoutSection hideout,
+        GlobalsSection globals)
     {
-        var retainKeys = BuildRetainKeySet(items, economy, locations, traders, quests, configReferencedIds);
+        var retainKeys = BuildRetainKeySet(items, economy, locations, traders, quests, configReferencedIds, hideout, globals);
         var enPath = Path.Combine(databaseDir, "locales", "global", "en.json");
         var rawOrdinal = StreamEnLocaleOrdinal(enPath);
 
@@ -133,7 +136,9 @@ internal static class LocaleReader
         IReadOnlyDictionary<string, LocationData> locations,
         IReadOnlyDictionary<MongoId, TraderEntry> traders,
         IReadOnlyDictionary<MongoId, QuestEntry> quests,
-        HashSet<string> configReferencedIds)
+        HashSet<string> configReferencedIds,
+        HideoutSection hideout,
+        GlobalsSection globals)
     {
         var retain = new HashSet<string>(StringComparer.Ordinal);
 
@@ -196,6 +201,50 @@ internal static class LocaleReader
             retain.Add(cfgId);
             retain.Add($"{cfgId} Name");
             retain.Add($"{cfgId} name");
+        }
+
+        foreach (var area in hideout.Areas.Values)
+        {
+            retain.Add(string.Create(CultureInfo.InvariantCulture, $"hideout_area_{area.Type}_name"));
+        }
+
+        foreach (var recipe in hideout.Recipes.Values)
+        {
+            retain.Add(string.Create(CultureInfo.InvariantCulture, $"hideout_area_{recipe.AreaType}_name"));
+            retain.Add($"{recipe.EndProduct.Value} Name");
+            retain.Add($"{recipe.EndProduct.Value} ShortName");
+        }
+
+        foreach (var cust in hideout.CustomisationGlobals.Values)
+        {
+            if (cust.ItemId is { } custItemId)
+            {
+                retain.Add($"{custItemId.Value} Name");
+                retain.Add($"{custItemId.Value} ShortName");
+            }
+        }
+
+        foreach (var slot in hideout.CustomisationSlots.Values)
+        {
+            retain.Add(string.Create(CultureInfo.InvariantCulture, $"hideout_area_{slot.AreaTypeId}_name"));
+        }
+
+        foreach (var (presetId, preset) in globals.ItemPresets)
+        {
+            retain.Add(presetId.Value);
+            retain.Add($"{presetId.Value} Name");
+            retain.Add($"{presetId.Value} ShortName");
+            if (preset.RootTpl is { } rootTpl)
+            {
+                retain.Add($"{rootTpl.Value} Name");
+                retain.Add($"{rootTpl.Value} ShortName");
+            }
+
+            if (preset.Encyclopedia is { } encTpl)
+            {
+                retain.Add($"{encTpl.Value} Name");
+                retain.Add($"{encTpl.Value} ShortName");
+            }
         }
 
         return retain;

@@ -1506,20 +1506,399 @@
         "modified": { "type": "array", "items": { "$ref": "#/$defs/traderModification" } }
       }
     },
+    "hideoutAreaSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "areaType", "displayName", "enabled", "stageCount"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "areaType": { "type": "integer" },
+        "displayName": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "stageCount": { "type": "integer" }
+      }
+    },
+    "hideoutStageModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stageKey",
+        "scalarChanges",
+        "addedRequirementsCount",
+        "removedRequirementsCount",
+        "addedBonusesCount",
+        "removedBonusesCount",
+        "addedImprovementsCount",
+        "removedImprovementsCount"
+      ],
+      "properties": {
+        "stageKey": { "type": "string" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "addedRequirementsCount": { "type": "integer" },
+        "removedRequirementsCount": { "type": "integer" },
+        "addedBonusesCount": { "type": "integer" },
+        "removedBonusesCount": { "type": "integer" },
+        "addedImprovementsCount": { "type": "integer" },
+        "removedImprovementsCount": { "type": "integer" }
+      }
+    },
+    "hideoutAreaModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "areaType",
+        "displayName",
+        "scalarChanges",
+        "addedRequirementsCount",
+        "removedRequirementsCount",
+        "addedStages",
+        "removedStages",
+        "modifiedStages"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "areaType": { "type": "integer" },
+        "displayName": { "type": "string" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "addedRequirementsCount": { "type": "integer" },
+        "removedRequirementsCount": { "type": "integer" },
+        "addedStages": { "type": "array", "items": { "type": "string" } },
+        "removedStages": { "type": "array", "items": { "type": "string" } },
+        "modifiedStages": { "type": "array", "items": { "$ref": "#/$defs/hideoutStageModification" } }
+      }
+    },
+    "hideoutRecipeSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "areaType",
+        "areaDisplayName",
+        "endProduct",
+        "endProductDisplayName",
+        "count",
+        "productionTime",
+        "locked"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "areaType": { "type": "integer" },
+        "areaDisplayName": { "type": "string" },
+        "endProduct": { "$ref": "#/$defs/mongoId" },
+        "endProductDisplayName": { "type": "string" },
+        "count": { "type": "integer" },
+        "productionTime": { "type": "number" },
+        "locked": { "type": "boolean" }
+      }
+    },
+    "hideoutRecipeModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "areaType",
+        "areaDisplayName",
+        "endProduct",
+        "endProductDisplayName",
+        "scalarChanges",
+        "addedRequirementsCount",
+        "removedRequirementsCount"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "areaType": { "type": "integer" },
+        "areaDisplayName": { "type": "string" },
+        "endProduct": { "$ref": "#/$defs/mongoId" },
+        "endProductDisplayName": { "type": "string" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "addedRequirementsCount": { "type": "integer" },
+        "removedRequirementsCount": { "type": "integer" }
+      }
+    },
+    "scavRecipeProductRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max"],
+      "properties": {
+        "min": { "type": "integer" },
+        "max": { "type": "integer" }
+      }
+    },
+    "hideoutScavRecipeSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "productionTime", "endProducts"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "productionTime": { "type": "number" },
+        "endProducts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/scavRecipeProductRange" }
+        }
+      }
+    },
+    "hideoutScavRecipeModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "scalarChanges", "addedRequirementsCount", "removedRequirementsCount"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "addedRequirementsCount": { "type": "integer" },
+        "removedRequirementsCount": { "type": "integer" }
+      }
+    },
+    "hideoutCustomisationSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "type", "systemName", "isEnabled"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "kind": { "type": "string" },
+        "type": { "type": "string" },
+        "systemName": { "type": "string" },
+        "isEnabled": { "type": "boolean" },
+        "itemId": { "$ref": "#/$defs/nullableMongoId" },
+        "itemDisplayName": { "$ref": "#/$defs/nullableString" },
+        "areaTypeId": { "$ref": "#/$defs/nullableInteger" },
+        "areaDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "hideoutCustomisationModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "systemName",
+        "scalarChanges",
+        "addedConditionsCount",
+        "removedConditionsCount"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "kind": { "type": "string" },
+        "systemName": { "type": "string" },
+        "itemDisplayName": { "$ref": "#/$defs/nullableString" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "addedConditionsCount": { "type": "integer" },
+        "removedConditionsCount": { "type": "integer" }
+      }
+    },
     "hideoutDiffSection": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "required": [
+        "settingsChanges",
+        "addedAreas",
+        "removedAreas",
+        "modifiedAreas",
+        "addedRecipes",
+        "removedRecipes",
+        "modifiedRecipes",
+        "addedScavRecipes",
+        "removedScavRecipes",
+        "modifiedScavRecipes",
+        "addedCustomisations",
+        "removedCustomisations",
+        "modifiedCustomisations"
+      ],
+      "properties": {
+        "settingsChanges": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } },
+        "addedAreas": { "type": "array", "items": { "$ref": "#/$defs/hideoutAreaSummaryEntry" } },
+        "removedAreas": { "type": "array", "items": { "$ref": "#/$defs/hideoutAreaSummaryEntry" } },
+        "modifiedAreas": { "type": "array", "items": { "$ref": "#/$defs/hideoutAreaModification" } },
+        "addedRecipes": { "type": "array", "items": { "$ref": "#/$defs/hideoutRecipeSummaryEntry" } },
+        "removedRecipes": { "type": "array", "items": { "$ref": "#/$defs/hideoutRecipeSummaryEntry" } },
+        "modifiedRecipes": { "type": "array", "items": { "$ref": "#/$defs/hideoutRecipeModification" } },
+        "addedScavRecipes": { "type": "array", "items": { "$ref": "#/$defs/hideoutScavRecipeSummaryEntry" } },
+        "removedScavRecipes": { "type": "array", "items": { "$ref": "#/$defs/hideoutScavRecipeSummaryEntry" } },
+        "modifiedScavRecipes": { "type": "array", "items": { "$ref": "#/$defs/hideoutScavRecipeModification" } },
+        "addedCustomisations": { "type": "array", "items": { "$ref": "#/$defs/hideoutCustomisationSummaryEntry" } },
+        "removedCustomisations": { "type": "array", "items": { "$ref": "#/$defs/hideoutCustomisationSummaryEntry" } },
+        "modifiedCustomisations": { "type": "array", "items": { "$ref": "#/$defs/hideoutCustomisationModification" } }
+      }
+    },
+    "weaponMasteringEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "level2", "level3", "templates"],
+      "properties": {
+        "name": { "type": "string" },
+        "level2": { "type": "integer" },
+        "level3": { "type": "integer" },
+        "templates": { "type": "array", "items": { "$ref": "#/$defs/mongoId" } }
+      }
+    },
+    "weaponMasteringModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "scalarChanges", "templates"],
+      "properties": {
+        "name": { "type": "string" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "templates": { "$ref": "#/$defs/mongoIdSetDiff" }
+      }
+    },
+    "globalItemPresetSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "rootTpl": { "$ref": "#/$defs/nullableMongoId" },
+        "rootItemDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "globalItemPresetModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "scalarChanges", "itemTreeChanges"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "rootTpl": { "$ref": "#/$defs/nullableMongoId" },
+        "rootItemDisplayName": { "$ref": "#/$defs/nullableString" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "itemTreeChanges": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } }
+      }
+    },
+    "botPresetModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "changes"],
+      "properties": {
+        "key": { "type": "string" },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } }
+      }
+    },
+    "weaponScatteringEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "priorityScatter1Meter", "priorityScatter10Meter", "priorityScatter100Meter"],
+      "properties": {
+        "name": { "type": "string" },
+        "priorityScatter1Meter": { "type": "number" },
+        "priorityScatter10Meter": { "type": "number" },
+        "priorityScatter100Meter": { "type": "number" }
+      }
+    },
+    "weaponScatteringModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "scalarChanges"],
+      "properties": {
+        "name": { "type": "string" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } }
+      }
     },
     "globalsDiffSection": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "required": [
+        "configChanges",
+        "addedMastering",
+        "removedMastering",
+        "modifiedMastering",
+        "addedItemPresets",
+        "removedItemPresets",
+        "modifiedItemPresets",
+        "addedBotPresets",
+        "removedBotPresets",
+        "modifiedBotPresets",
+        "addedWeaponScatterings",
+        "removedWeaponScatterings",
+        "modifiedWeaponScatterings",
+        "locationInfectionChanges"
+      ],
+      "properties": {
+        "configChanges": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } },
+        "addedMastering": { "type": "array", "items": { "$ref": "#/$defs/weaponMasteringEntry" } },
+        "removedMastering": { "type": "array", "items": { "$ref": "#/$defs/weaponMasteringEntry" } },
+        "modifiedMastering": { "type": "array", "items": { "$ref": "#/$defs/weaponMasteringModification" } },
+        "addedItemPresets": { "type": "array", "items": { "$ref": "#/$defs/globalItemPresetSummaryEntry" } },
+        "removedItemPresets": { "type": "array", "items": { "$ref": "#/$defs/globalItemPresetSummaryEntry" } },
+        "modifiedItemPresets": { "type": "array", "items": { "$ref": "#/$defs/globalItemPresetModification" } },
+        "addedBotPresets": { "type": "array", "items": { "type": "string" } },
+        "removedBotPresets": { "type": "array", "items": { "type": "string" } },
+        "modifiedBotPresets": { "type": "array", "items": { "$ref": "#/$defs/botPresetModification" } },
+        "addedWeaponScatterings": { "type": "array", "items": { "$ref": "#/$defs/weaponScatteringEntry" } },
+        "removedWeaponScatterings": { "type": "array", "items": { "$ref": "#/$defs/weaponScatteringEntry" } },
+        "modifiedWeaponScatterings": { "type": "array", "items": { "$ref": "#/$defs/weaponScatteringModification" } },
+        "locationInfectionChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } }
+      }
+    },
+    "botPoolItemDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["poolKind", "groupKey", "itemId", "displayName"],
+      "properties": {
+        "poolKind": { "type": "string" },
+        "groupKey": { "type": "string" },
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "beforeWeight": { "$ref": "#/$defs/nullableNumber" },
+        "afterWeight": { "$ref": "#/$defs/nullableNumber" }
+      }
+    },
+    "botModSlotDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parentItemId", "parentDisplayName", "slotName", "modItems"],
+      "properties": {
+        "parentItemId": { "$ref": "#/$defs/mongoId" },
+        "parentDisplayName": { "type": "string" },
+        "slotName": { "type": "string" },
+        "modItems": { "$ref": "#/$defs/mongoIdSetDiff" }
+      }
+    },
+    "botTypeSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["botType", "equipmentSlotCount", "ammoCaliberCount", "moddedParentCount"],
+      "properties": {
+        "botType": { "type": "string" },
+        "equipmentSlotCount": { "type": "integer" },
+        "ammoCaliberCount": { "type": "integer" },
+        "moddedParentCount": { "type": "integer" }
+      }
+    },
+    "botTypeModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "botType",
+        "healthChanges",
+        "experienceChanges",
+        "chanceChanges",
+        "poolChanges",
+        "modChanges",
+        "generationWeightChanges",
+        "skillChanges"
+      ],
+      "properties": {
+        "botType": { "type": "string" },
+        "healthChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "experienceChanges": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } },
+        "chanceChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "poolChanges": { "type": "array", "items": { "$ref": "#/$defs/botPoolItemDelta" } },
+        "modChanges": { "type": "array", "items": { "$ref": "#/$defs/botModSlotDiff" } },
+        "generationWeightChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "skillChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } }
+      }
     },
     "botsDiffSection": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "required": ["coreChanges", "addedTypes", "removedTypes", "modifiedTypes"],
+      "properties": {
+        "coreChanges": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } },
+        "addedTypes": { "type": "array", "items": { "$ref": "#/$defs/botTypeSummaryEntry" } },
+        "removedTypes": { "type": "array", "items": { "$ref": "#/$defs/botTypeSummaryEntry" } },
+        "modifiedTypes": { "type": "array", "items": { "$ref": "#/$defs/botTypeModification" } }
+      }
     },
     "impactAlertKind": {
       "type": "string",

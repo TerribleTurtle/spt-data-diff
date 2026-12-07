@@ -49,6 +49,13 @@ public sealed class TestSptDataBuilder : IDisposable
     public static readonly MongoId SandboxLowBaseId = Id(0x62);
     public static readonly MongoId SandboxHighBaseId = Id(0x63);
 
+    public static readonly MongoId HideoutAreaWorkbenchId = Id(0x70);
+    public static readonly MongoId HideoutRecipeRifleId = Id(0x71);
+    public static readonly MongoId HideoutScavRecipeId = Id(0x72);
+    public static readonly MongoId HideoutCustomisationFloorId = Id(0x73);
+    public static readonly MongoId HideoutCustomisationSlotId = Id(0x74);
+    public static readonly MongoId GlobalWeaponPresetId = Id(0x75);
+
     private readonly string _rootDir;
 
     public TestSptDataBuilder()
@@ -73,6 +80,9 @@ public sealed class TestSptDataBuilder : IDisposable
         WriteLocations(shuffleOrderAndJitter);
         WriteTraders(shuffleOrderAndJitter);
         WriteQuests(shuffleOrderAndJitter);
+        WriteHideout(shuffleOrderAndJitter);
+        WriteGlobals(shuffleOrderAndJitter);
+        WriteBots(shuffleOrderAndJitter);
         return _rootDir;
     }
 
@@ -120,6 +130,7 @@ public sealed class TestSptDataBuilder : IDisposable
         writer.WriteString("laboratory", "The Lab Lower");
         writer.WriteString("Arena/Widgets/Header", "Widget Upper");
         writer.WriteString("arena/widgets/header", "Widget Lower");
+        writer.WriteString("hideout_area_10_name", "Workbench");
         writer.WriteString("unused_dialogue_blob", "Long unreferenced trader dialogue that must be pruned");
         writer.WriteEndObject();
     }
@@ -1434,6 +1445,320 @@ public sealed class TestSptDataBuilder : IDisposable
                 },
             },
         });
+    }
+
+    private void WriteHideout(bool shuffle)
+    {
+        File.WriteAllText(
+            EnsureParent("database/hideout/settings.json"),
+            shuffle
+                ? """{"cultistAmuletBonusPercent": 15.0, "gpuBoostRate": 0.04, "airFilterUnitFlowRate": 0.005, "generatorFuelFlowRate": 0.001, "generatorSpeedWithoutFuel": 0.05}"""
+                : """{"generatorSpeedWithoutFuel": 0.05, "generatorFuelFlowRate": 0.001, "airFilterUnitFlowRate": 0.005, "gpuBoostRate": 0.04, "cultistAmuletBonusPercent": 15}""",
+            new UTF8Encoding(false));
+
+        var bonusId = shuffle ? Id(0x7901).Value : Id(0x7801).Value;
+        var impId = shuffle ? Id(0x7902).Value : Id(0x7802).Value;
+        var impBonusId = shuffle ? Id(0x7903).Value : Id(0x7803).Value;
+        var filterArr = shuffle
+            ? $"[\"{SuppressorItemId}\", \"{WeaponItemId}\", \"{SuppressorItemId}\"]"
+            : $"[\"{WeaponItemId}\", \"{SuppressorItemId}\"]";
+
+        File.WriteAllText(
+            EnsureParent("database/hideout/areas.json"),
+            $$"""
+            [
+              {
+                "_id": "{{HideoutAreaWorkbenchId}}",
+                "type": 10,
+                "enabled": true,
+                "needsFuel": true,
+                "takeFromSlotLocked": false,
+                "craftGivesExp": true,
+                "displayLevel": true,
+                "enableAreaRequirements": false,
+                "parentArea": null,
+                "requirements": [],
+                "stages": {
+                  "1": {
+                    "constructionTime": {{(shuffle ? "1800.0" : "1800")}},
+                    "slots": 1,
+                    "autoUpgrade": false,
+                    "displayInterface": true,
+                    "requirements": [
+                      { "type": "Item", "templateId": "{{RoubleItemId}}", "count": 25000 }
+                    ],
+                    "bonuses": [
+                      {
+                        "id": "{{bonusId}}",
+                        "type": "UnlockWeaponModification",
+                        "value": {{(shuffle ? "1.0" : "1")}},
+                        "passive": true,
+                        "production": false,
+                        "visible": true,
+                        "filter": {{filterArr}}
+                      }
+                    ],
+                    "improvements": [
+                      {
+                        "id": "{{impId}}",
+                        "improvementTime": {{(shuffle ? "120.0" : "120")}},
+                        "requirements": [{ "type": "Item", "templateId": "{{RoubleItemId}}", "count": 5000 }],
+                        "bonuses": [
+                          {
+                            "id": "{{impBonusId}}",
+                            "type": "ExperienceRate",
+                            "value": {{(shuffle ? "2.0" : "2")}},
+                            "passive": true,
+                            "production": false,
+                            "visible": true
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+            """,
+            new UTF8Encoding(false));
+
+        var recipeReqs = shuffle
+            ? $$"""
+              [
+                { "type": "Item", "templateId": "{{AmmoItemId}}", "count": 30 },
+                { "type": "QuestComplete" },
+                { "type": "Area", "areaType": 10, "requiredLevel": 1 }
+              ]
+              """
+            : $$"""
+              [
+                { "type": "Area", "areaType": 10, "requiredLevel": 1 },
+                { "type": "QuestComplete" },
+                { "type": "Item", "templateId": "{{AmmoItemId}}", "count": 30 }
+              ]
+              """;
+
+        File.WriteAllText(
+            EnsureParent("database/hideout/production.json"),
+            $$"""
+            {
+              "recipes": [
+                {
+                  "_id": "{{HideoutRecipeRifleId}}",
+                  "areaType": 10,
+                  "endProduct": "{{WeaponItemId}}",
+                  "count": 1,
+                  "productionTime": {{(shuffle ? "3600.0" : "3600")}},
+                  "productionLimitCount": 0,
+                  "continuous": false,
+                  "locked": true,
+                  "needFuelForAllProductionTime": false,
+                  "isEncoded": false,
+                  "isCodeProduction": false,
+                  "requirements": {{recipeReqs}}
+                }
+              ],
+              "scavRecipes": [
+                {
+                  "_id": "{{HideoutScavRecipeId}}",
+                  "productionTime": {{(shuffle ? "2500.0" : "2500")}},
+                  "requirements": [{ "type": "Item", "templateId": "{{RoubleItemId}}", "count": 2500 }],
+                  "endProducts": {
+                    "Common": { "min": 1, "max": 2 },
+                    "Rare": { "min": 0, "max": 1 },
+                    "Superrare": { "min": 0, "max": 0 }
+                  }
+                }
+              ]
+            }
+            """,
+            new UTF8Encoding(false));
+
+        var condGlobalId = shuffle ? Id(0x7911).Value : Id(0x7811).Value;
+        var condSlotId = shuffle ? Id(0x7912).Value : Id(0x7812).Value;
+        File.WriteAllText(
+            EnsureParent("database/hideout/customisation.json"),
+            $$"""
+            {
+              "globals": [
+                {
+                  "id": "{{HideoutCustomisationFloorId}}",
+                  "type": "floor",
+                  "systemName": "Floor_Tile",
+                  "index": 0,
+                  "isEnabled": true,
+                  "itemId": "{{ConfigReferencedCustId}}",
+                  "conditions": [
+                    { "id": "{{condGlobalId}}", "conditionType": "Block", "index": 0 }
+                  ]
+                }
+              ],
+              "slots": [
+                {
+                  "id": "{{HideoutCustomisationSlotId}}",
+                  "type": "posterSlot",
+                  "systemName": "Poster_Workbench_1",
+                  "slotId": "Poster_Workbench_1",
+                  "areaTypeId": 10,
+                  "index": 0,
+                  "isEnabled": true,
+                  "conditions": [
+                    { "id": "{{condSlotId}}", "conditionType": "HideoutArea", "areaType": 10, "value": {{(shuffle ? "1.0" : "1")}}, "compareMethod": ">=" }
+                  ]
+                }
+              ]
+            }
+            """,
+            new UTF8Encoding(false));
+    }
+
+    private void WriteGlobals(bool shuffle)
+    {
+        var rootInst = shuffle ? Id(0x7921).Value : Id(0x7821).Value;
+        var muzzleInst = shuffle ? Id(0x7922).Value : Id(0x7822).Value;
+        var scopeInst = shuffle ? Id(0x7923).Value : Id(0x7823).Value;
+
+        var presetItems = shuffle
+            ? $$"""
+              [
+                { "_id": "{{scopeInst}}", "_tpl": "{{ScopeItemId}}", "parentId": "{{rootInst}}", "slotId": "mod_scope" },
+                { "_id": "{{rootInst}}", "_tpl": "{{WeaponItemId}}" },
+                { "_id": "{{muzzleInst}}", "_tpl": "{{SuppressorItemId}}", "parentId": "{{rootInst}}", "slotId": "mod_muzzle" }
+              ]
+              """
+            : $$"""
+              [
+                { "_id": "{{rootInst}}", "_tpl": "{{WeaponItemId}}" },
+                { "_id": "{{muzzleInst}}", "_tpl": "{{SuppressorItemId}}", "parentId": "{{rootInst}}", "slotId": "mod_muzzle" },
+                { "_id": "{{scopeInst}}", "_tpl": "{{ScopeItemId}}", "parentId": "{{rootInst}}", "slotId": "mod_scope" }
+              ]
+              """;
+
+        File.WriteAllText(
+            EnsureParent("database/globals.json"),
+            $$"""
+            {
+              "config": {
+                "RagFair": { "minUserLevel": {{(shuffle ? "15.0" : "15")}} },
+                "RestrictionsInRaid": [
+                  { "TemplateId": "{{RoubleItemId}}", "MaxInLobby": 500000, "MaxInRaid": 1000000 }
+                ],
+                "Mastering": [
+                  {
+                    "Name": "CustomRifle",
+                    "Level2": 1500,
+                    "Level3": 2500,
+                    "Templates": ["{{WeaponItemId}}"]
+                  }
+                ]
+              },
+              "ItemPresets": {
+                "{{GlobalWeaponPresetId}}": {
+                  "_id": "{{GlobalWeaponPresetId}}",
+                  "_type": "Preset",
+                  "_changeWeaponName": false,
+                  "_name": "Custom Rifle Default",
+                  "_encyclopedia": "{{WeaponItemId}}",
+                  "_parent": "{{rootInst}}",
+                  "_items": {{presetItems}}
+                }
+              },
+              "bot_presets": [
+                { "UseThis": true, "Role": "assault", "BotDifficulty": "normal", "VisibleAngle": {{(shuffle ? "160.0" : "160")}} }
+              ],
+              "BotWeaponScatterings": [
+                { "Name": "Rifle", "PriorityScatter1meter": 0.1, "PriorityScatter10meter": 0.05, "PriorityScatter100meter": 0.01 }
+              ],
+              "LocationInfection": {
+                "shoreline": {{(shuffle ? "0.0" : "0")}}
+              }
+            }
+            """,
+            new UTF8Encoding(false));
+    }
+
+    private void WriteBots(bool shuffle)
+    {
+        File.WriteAllText(
+            EnsureParent("database/bots/core.json"),
+            shuffle
+                ? """{"START_SECONDS_AFTER_SPAWN": 15.0, "SAVAGE_KILL_DIST": 40}"""
+                : """{"SAVAGE_KILL_DIST": 40.0, "START_SECONDS_AFTER_SPAWN": 15}""",
+            new UTF8Encoding(false));
+
+        var whitelistToken = shuffle ? "{}" : "[]";
+        var proceduralNoise = shuffle ? "ephemeral_procedural_b" : "ephemeral_procedural_a";
+        var bodyParts = shuffle
+            ? """
+              [
+                { "Head": { "min": 35.0, "max": 35 }, "Chest": { "min": 85, "max": 85.0 } },
+                { "Head": { "min": 30, "max": 30 }, "Chest": { "min": 80, "max": 80 } }
+              ]
+              """
+            : """
+              [
+                { "Head": { "min": 30, "max": 30 }, "Chest": { "min": 80, "max": 80 } },
+                { "Head": { "min": 35, "max": 35 }, "Chest": { "min": 85, "max": 85 } }
+              ]
+              """;
+
+        File.WriteAllText(
+            EnsureParent("database/bots/types/assault.json"),
+            $$"""
+            {
+              "appearance": { "head": { "{{proceduralNoise}}": 1 } },
+              "weaponBuilds": [{ "Id": "{{proceduralNoise}}" }],
+              "difficulty": { "normal": { "Core": { "VisibleAngle": {{(shuffle ? 999 : 140)}} } } },
+              "health": {
+                "Hydration": { "min": 100, "max": 100 },
+                "Energy": { "min": 100, "max": 100 },
+                "Temperature": { "min": 36, "max": 40 },
+                "BodyParts": {{bodyParts}}
+              },
+              "experience": {
+                "level": { "min": 0, "max": 1 },
+                "reward": { "normal": { "min": 100, "max": 200 } },
+                "useSimpleAnimator": false
+              },
+              "chances": {
+                "equipment": { "TacticalVest": {{(shuffle ? "85.0" : "85")}} },
+                "weaponMods": { "mod_muzzle": 30 },
+                "equipmentMods": {}
+              },
+              "inventory": {
+                "equipment": {
+                  "TacticalVest": { "{{RigItemId}}": {{(shuffle ? "500.0" : "500")}} },
+                  "FirstPrimaryWeapon": { "{{WeaponItemId}}": 1000 }
+                },
+                "Ammo": {
+                  "Caliber545x39": { "{{AmmoItemId}}": 1000 }
+                },
+                "items": {
+                  "Pockets": { "{{Dorm206KeyId}}": 50 }
+                },
+                "mods": {
+                  "{{WeaponItemId}}": {
+                    "mod_muzzle": ["{{SuppressorItemId}}"],
+                    "mod_scope": ["{{ScopeItemId}}"]
+                  }
+                }
+              },
+              "generation": {
+                "items": {
+                  "grenades": { "weights": { "0": 50, "1": 10 }, "whitelist": {{whitelistToken}} },
+                  "secureAmmoStacks": {
+                    "FirstPrimaryWeapon": { "weights": { "10": 100 }, "whitelist": {{whitelistToken}} }
+                  }
+                }
+              },
+              "skills": {
+                "Common": {
+                  "BotReload": { "min": 1500, "max": 1500 }
+                }
+              }
+            }
+            """,
+            new UTF8Encoding(false));
     }
 
     private void WriteJson<T>(string relativePath, T payload)

@@ -56,6 +56,17 @@ public sealed class SptNameResolver
         return id.Value;
     }
 
+    public string GetHideoutAreaName(int areaType)
+    {
+        var localeKey = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"hideout_area_{areaType}_name");
+        if (TryGetLocale(localeKey, out var areaName))
+        {
+            return areaName;
+        }
+
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Area {areaType}");
+    }
+
     public string GetLocationName(string mapKey)
     {
         ArgumentNullException.ThrowIfNull(mapKey);

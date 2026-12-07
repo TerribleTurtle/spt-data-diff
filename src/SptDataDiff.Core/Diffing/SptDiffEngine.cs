@@ -45,9 +45,9 @@ public static class SptDiffEngine
             Locations: LocationsDiffEngine.Diff(before, after, unfiltered, names, opts),
             Quests: QuestsDiffEngine.Diff(before, after, unfiltered, names),
             Traders: TradersDiffEngine.Diff(before, after, unfiltered, names),
-            Hideout: HideoutDiffSection.Empty,
-            Globals: GlobalsDiffSection.Empty,
-            Bots: BotsDiffSection.Empty);
+            Hideout: HideoutDiffEngine.Diff(before, after, unfiltered, names),
+            Globals: GlobalsDiffEngine.Diff(before, after, unfiltered, names),
+            Bots: BotsDiffEngine.Diff(before, after, unfiltered, names));
     }
 
     public static DiffReport Diff(
@@ -131,19 +131,19 @@ public static class SptDiffEngine
         HideoutDiffSection? hideout = effectiveOpts.IncludesSection(DiffSectionKind.Hideout)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Hideout
-                : HideoutDiffSection.Empty)
+                : HideoutDiffEngine.Diff(before, after, filter, names))
             : null;
 
         GlobalsDiffSection? globals = effectiveOpts.IncludesSection(DiffSectionKind.Globals)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Globals
-                : GlobalsDiffSection.Empty)
+                : GlobalsDiffEngine.Diff(before, after, filter, names))
             : null;
 
         BotsDiffSection? bots = effectiveOpts.IncludesSection(DiffSectionKind.Bots)
             ? (!filter.IsActive && unsliced is not null
                 ? unsliced.Bots
-                : BotsDiffSection.Empty)
+                : BotsDiffEngine.Diff(before, after, filter, names))
             : null;
 
         ImpactReport? impact = unsliced is not null

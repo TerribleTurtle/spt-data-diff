@@ -206,6 +206,14 @@ public sealed class DiffNameResolver
         _after.Locales.ContainsKey($"{suiteId.Value} Name")
             ? _afterNames.GetSuitName(suiteId)
             : _beforeNames.GetSuitName(suiteId);
+
+    public string GetHideoutAreaName(int areaType)
+    {
+        var localeKey = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"hideout_area_{areaType}_name");
+        return _after.Locales.ContainsKey(localeKey)
+            ? _afterNames.GetHideoutAreaName(areaType)
+            : _beforeNames.GetHideoutAreaName(areaType);
+    }
 }
 
 internal static class NumericDiffMath
