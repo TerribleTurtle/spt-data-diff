@@ -2,21 +2,15 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
-## [Unreleased]
-
-### Added
-
-- Optional `database/templates/customization.json` loading and `<id> Name` / `<id> ShortName` locale retention in `SptSnapshot` (`schemaVersion: 2`) with backward-compatible `.v2.json.gz` deserialization when `"customization"` is omitted or `null`, plus `"customization"` artifact-skip recognition in `ModDirectoryScanner`.
-- `ImpactAnalyzer` entity indexing and domain-removal checks for `Customization` / `CustomizationNode` (including `_proto` prototypes and `Reparented` / `Modified` `_name` & `_props` alerts), all five item sub-slot `_id` arrays (`Slots`, `Grids`, `Chambers`, `StackSlots`, `Cartridges` as `ItemSlot`), and quest `QuestCondition` (across all stages plus recursive counter/visibility conditions) and `StoryChapter` IDs, ensuring typed entities always take precedence over `Config` references.
-
 ## [0.4.0] - 2026-12-07
 
-SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `spt-data-diff check` one-command mod porting workflow, `hideout`/`globals`/`bots` diff sections, major-version Markdown rollups (`--full`), and urgency-grouped Mod Impact alerts.
+SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `spt-data-diff check` one-command mod porting workflow, `hideout`/`globals`/`bots` diff sections, clothing and item sub-slot MongoId coverage, major-version Markdown rollups (`--full`), and urgency-grouped Mod Impact alerts.
 
 ### Added
 
 - `check` command (`spt-data-diff check <before> <after> [mod-dir]`) defaulting `[mod-dir]` to `.`, auto-discovering `<mod-dir>/mod.watch.jsonc`, rendering Mod Impact only by default, and exiting `1` on `--exit-code` strictly when actionable Mod Impact alerts exist.
 - `diff --impact-only`, `-s|--section impact` (combinable as `-s impact,items`), and `--exit-on-alerts` flags, plus concise terminal `stdout` summaries when `-o|--out` writes a report file, `stderr` `ScanWarning` diagnostics on `0`-file / `.dll`-only scan directories, and `--out` `ExcludedOutputFiles` wiring.
+- Optional `database/templates/customization.json` loading and `<id> Name` / `<id> ShortName` locale retention in `SptSnapshot` (`schemaVersion: 2`), with backward-compatible `.v2.json.gz` deserialization when `"customization"` is omitted or `null`.
 - SPT 5.0 Quest and Location diff coverage: `isStoryQuest`, `notDisplayedQuest`, `inBufferZoneOnly`, `StoryChapterId` (`mainQuests.json` + `mainQuestNotes.json`), `Conditions.AutoStart`, pruned `quests.json[id].localization.en` English name fallback seeding, `LocationUnlock` / `TraderDialogueUnlock` / `CompletableItem` resolution, 5.0 map flags, `AccessRequirements` (`access.menu_*`/`transit_*`), 1-to-1 `BossSpawns` (`BossLocationSpawn[]`), and `Extracts` (`exits`, `secretExits`, `allExtracts.json`).
 - Three new diff sections (`--section hideout,globals,bots`) with `--parent` template subtree slicing:
   - `hideout`: `settings.json`, `areas.json` (stripping ephemeral bonus/improvement IDs and retaining `hideout_area_<type>_name` locales), `production.json` (`recipes` and `scavRecipes`, including bare `QuestComplete` requirements), and `customisation.json` (stripping ephemeral condition IDs).
@@ -24,8 +18,9 @@ SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `spt-data-diff check` one-co
   - `bots`: `bots/core.json` and curated `bots/types/*.json` health variants, experience, slot chances, equipment/ammo/item/mod pools, `[]`/`{}`-normalized generation weights/whitelists, and `skills.Common` (skipping procedural build/difficulty blobs so `.json.gz` snapshots remain `< 10 MB`).
 - Lossless `items.reparentings` and `items.bulkPropertyRollups` (`>= 100` identical `_props` and mirrored `_props` spine property changes) in `DiffReport`, plus `--full` on `spt-data-diff check` and `diff` to expand compacted bulk property rollups, `Verified References`, high-cardinality `Economy`/`Locations`/`Traders`/`Quests`/`Bots` lists (top-25 capped by default), and inline set/multiset previews in Markdown.
 - Urgency-grouped Markdown `## Mod Impact` output (`Action Required`, `Review Changes`, `Informational`) placed first in `## Summary` with tailored fix hints (including `ignoredIds` and `watchedConfigs` guidance), `ScanWarning` callouts, plain-English entity labels, and null-safe `DiffReport.NameResolver` 24-hex ID resolution across set diffs, quest conditions/rewards, multi-group trader barter offers, hideout scav recipes/customisations, weapon mastering, and bot mod slots.
-- `Reparented` Mod Impact alert kind (detecting watched item `_parent` changes, `watchedParents` subtree exits, and intermediate-node insertions), catalog indexing for `HideoutArea`, `HideoutRecipe`, `HideoutCustomisation`, and `ItemPreset` MongoIds, `watchedConfigs` support for `globals.json[:<path>]` and `bots/core.json[:<path>]` (with `[SPT_Runtime/][SPT_Data/|Aki_Data/][Server/]` prefix normalization across `configs/` and `database/`), urgency-sorted alerts (`Removed -> BrokenId -> Reparented -> Modified -> NewWatchedDescendant`), and concrete `before -> after` deltas across all nine domains.
-- Extension-aware `ModDirectoryScanner` support for `.cfg` (`#`/`;`), `.yml`/`.yaml` (`#`), and `.xml` (`<!-- -->` and CDATA) alongside `.cs`/`.ts`/`.js`/`.json`/`.jsonc`, default `build`/`out`/`artifacts` directory exclusions, automatic self-poisoning skip for generated `DiffReport`/`WatchProfile`/`SptSnapshot` JSON artifacts and `ExcludedOutputFiles`, and `0`-file / `.dll` scan diagnostics (`ImpactReport.ScanWarning`).
+- `Reparented` Mod Impact alert kind (detecting watched item and clothing `_parent` changes, `watchedParents` subtree exits, and intermediate-node insertions), plus catalog indexing and domain-removal checks ahead of `Config` fallback for `Customization` / `CustomizationNode` (including `_proto` prototypes and `Modified` `_name` & `_props` deltas), `ItemSlot` (`Slots`, `Grids`, `Chambers`, `StackSlots`, `Cartridges`), `QuestCondition` (recursive counter/visibility conditions), `StoryChapter`, `HideoutArea`, `HideoutRecipe`, `HideoutCustomisation`, and `ItemPreset` MongoIds.
+- `watchedConfigs` support for `globals.json[:<path>]` and `bots/core.json[:<path>]` (with `[SPT_Runtime/][SPT_Data/|Aki_Data/][Server/]` prefix normalization across `configs/` and `database/`), urgency-sorted alerts (`Removed -> BrokenId -> Reparented -> Modified -> NewWatchedDescendant`), and concrete `before -> after` deltas across watched clothing and all nine diff sections.
+- Extension-aware `ModDirectoryScanner` support for `.cfg` (`#`/`;`), `.yml`/`.yaml` (`#`), and `.xml` (`<!-- -->` and CDATA) alongside `.cs`/`.ts`/`.js`/`.json`/`.jsonc`, default `build`/`out`/`artifacts` directory exclusions, automatic self-poisoning skip for generated `DiffReport`/`WatchProfile`/`SptSnapshot` (including `"customization"`) JSON artifacts and `ExcludedOutputFiles`, and `0`-file / `.dll` scan diagnostics (`ImpactReport.ScanWarning`).
 - `schemas/diff-report.v2.schema.json` and `schemas/watch-profile.v2.schema.json` while keeping `schemas/*.v1.schema.json` untouched on disk.
 
 ### Changed
