@@ -1056,6 +1056,94 @@ public sealed class CliIntegrationTests
         }
     }
 
+    [Fact]
+    public void Check_Skips_Dts_Suppresses_Json_SelfIds_Prints_Summary_Notes_And_Emits_Stderr_SymbolicHint_When_Zero_ReferencedIds()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_wave2_{Guid.NewGuid():N}");
+        var symbolicOnlyModDir = Path.Combine(tempRoot, "symbolic_only_mod");
+        var hybridModDir = Path.Combine(tempRoot, "hybrid_mod");
+        Directory.CreateDirectory(Path.Combine(symbolicOnlyModDir, "types"));
+        Directory.CreateDirectory(Path.Combine(symbolicOnlyModDir, "src"));
+        Directory.CreateDirectory(Path.Combine(hybridModDir, "db"));
+        Directory.CreateDirectory(Path.Combine(hybridModDir, "src"));
+
+        try
+        {
+            // 1. Symbolic-only TS mod (LiveFleaPrices pattern): types/*.d.ts SDK stub with fake hex IDs + src/mod.ts with ConfigTypes.RAGFAIR & ItemTpl.MONEY_ROUBLES (0 literal hex IDs!)
+            File.WriteAllText(
+                Path.Combine(symbolicOnlyModDir, "types", "ItemTpl.d.ts"),
+                "export declare enum ItemTpl { MONEY_ROUBLES = '10000000000000000000dead' }\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(symbolicOnlyModDir, "src", "mod.ts"),
+                "export const cfg = ConfigTypes.RAGFAIR;\nexport const roubles = ItemTpl.MONEY_ROUBLES;\n",
+                new UTF8Encoding(false));
+
+            // JSON stdout stays schema-pure while stderr emits SymbolicReferenceHint because DistinctReferencedIdCount == 0
+            var (symJsonExit, symJsonOut, symJsonErr) = RunCli(
+                "check", beforeDir, afterDir, symbolicOnlyModDir, "-f", "json", "--exit-code");
+            Assert.Equal(0, symJsonExit);
+            Assert.Contains("Hint:", symJsonErr, StringComparison.Ordinal);
+            Assert.Contains("ConfigTypes: 1", symJsonErr, StringComparison.Ordinal);
+            Assert.Contains("ItemTpl: 1", symJsonErr, StringComparison.Ordinal);
+            Assert.Contains("ragfair.json", symJsonErr, StringComparison.Ordinal);
+            using (var symDoc = JsonDocument.Parse(symJsonOut))
+            {
+                var imp = symDoc.RootElement.GetProperty("impact");
+                Assert.Equal(1, imp.GetProperty("scannedFileCount").GetInt32());
+                Assert.Equal(0, imp.GetProperty("distinctReferencedIdCount").GetInt32());
+                Assert.Equal(0, imp.GetProperty("alerts").GetArrayLength());
+            }
+
+            // -o summary also prints Hint on stdout
+            var symReportPath = Path.Combine(tempRoot, "symbolic-report.md");
+            var (symOutExit, symOutSummary, symOutErr) = RunCli(
+                "check", beforeDir, afterDir, symbolicOnlyModDir, "-o", symReportPath, "--exit-code");
+            Assert.Equal(0, symOutExit);
+            Assert.Contains("Hint:", symOutSummary, StringComparison.Ordinal);
+            Assert.Contains("ragfair.json", symOutSummary, StringComparison.Ordinal);
+            Assert.Contains("Hint:", symOutErr, StringComparison.Ordinal);
+
+            // 2. Hybrid mod: custom JSON _id + valid vanilla _tpl + Traders.FENCE symbol (DistinctReferencedIdCount == 1 > 0)
+            File.WriteAllText(
+                Path.Combine(hybridModDir, "db", "assort.json"),
+                $$"""
+                {
+                  "items": [
+                    { "_id": "10000000000000000000cafe", "_tpl": "{{TestSptDataBuilder.WeaponItemId}}" }
+                  ]
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(hybridModDir, "src", "TraderMod.cs"),
+                "public static class TraderMod { public static void Init() { _ = Traders.FENCE; } }\n",
+                new UTF8Encoding(false));
+
+            var hybridReportPath = Path.Combine(tempRoot, "hybrid-report.json");
+            var (hybExit, hybSummary, hybErr) = RunCli(
+                "check", beforeDir, afterDir, hybridModDir, "-f", "json", "-o", hybridReportPath, "--exit-code");
+            Assert.Equal(0, hybExit);
+            Assert.Empty(hybErr);
+            Assert.Contains("1/1 ID(s) verified, 0 alert(s).", hybSummary, StringComparison.Ordinal);
+            Assert.Contains("Suppressed 1 mod-declared JSON self-ID(s)", hybSummary, StringComparison.Ordinal);
+            Assert.Contains("Hint:", hybSummary, StringComparison.Ordinal);
+            Assert.Contains("Traders: 1", hybSummary, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void CopyDirRecursive(string sourceDir, string destinationDir)
     {
         Directory.CreateDirectory(destinationDir);

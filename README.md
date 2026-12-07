@@ -8,12 +8,12 @@
 
 > **Scope: Game Data Checker (What It Checks vs. What It Cannot Check)**
 > - **CAN check (server game data):** Literal 24-hex MongoIds across items, item sub-slots (`Slots`, `Grids`, `Chambers`, `StackSlots`, `Cartridges`), clothing/customization templates, parent categories, quests, quest conditions, story chapters, traders, maps, handbook categories, hideout areas/recipes/customisations, weapon presets, suits, and slot/clothing prototypes; removed or reparented items and clothing templates; concrete `before -> after` changes on watched clothing templates and across `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and `bots`; and watched SPT config keys.
-> - **CANNOT check (code & runtime hooks):** C# or TypeScript API signature changes, BepInEx or Harmony IL client patches, symbolic constants like `ItemTpl.*` (unless you watch their item categories via `watchedParents` or IDs via `watchedIds`), or compiled `.dll` binaries (always scan your mod's **source or config folder**, not a compiled `BepInEx\plugins` output folder).
+> - **CANNOT check (code & runtime hooks):** C# or TypeScript API signature changes, BepInEx or Harmony IL client patches, symbolic constants like `ItemTpl.*` or `ConfigTypes.*` (detected and hinted toward `watchedParents`, `watchedConfigs`, or `watchedIds`, not resolved to 24-hex IDs), or compiled `.dll` binaries (always scan your mod's **source or config folder**, not a compiled `BepInEx\plugins` output folder).
 
 ## What You Need Before Running
 
 1. **Old SPT server data** and **new SPT server data**: each side can be a live SPT folder (`C:\SPT`, `SPT_Data`, 3.11 `SPT_Data\Server`, 5.0 `SPT_Runtime\SPT_Data`, `Aki_Data\Server`, or `database\`) **or** a lightweight `< 10 MB` `.json.gz` snapshot saved before you deleted an old SPT install. (No BSG or SPT game files are shipped with this tool.)
-2. **Your mod's source or config directory** (scans `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`).
+2. **Your mod's source or config directory** (scans `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`; skips `*.d.ts` TypeScript declaration stubs).
 
 ## Install
 
@@ -109,7 +109,7 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
 | Alert Kind | Urgency Tier | What It Means | What To Do |
 |---|---|---|---|
 | `Removed` | **Action Required** | An item, item sub-slot, clothing template, quest, quest condition, story chapter, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
-| `BrokenId` | **Action Required** | A 24-hex ID (or watched config file) does not exist in `<before>` or `<after>`. | Fix the typo if it meant a vanilla SPT/EFT ID, or add it to `ignoredIds` in `mod.watch.jsonc` if your mod creates that custom ID. |
+| `BrokenId` | **Action Required** | A 24-hex ID (or watched config file) does not exist in `<before>` or `<after>` (non-vanilla JSON self-IDs like preset/assort `_id`s and custom item/quest keys are auto-suppressed, while broken `_tpl`, `sell_category`, `target`, and C#/TS literals still alert). | Fix the typo if it meant a vanilla SPT/EFT ID, or add undeclared C#/TS custom IDs to `ignoredIds` in `mod.watch.jsonc`. |
 | `Reparented` | **Action Required** | A watched item or clothing template changed `_parent`, or a watched item exited a `watchedParents` category or gained an intermediate parent node. | Re-check `IsOfBaseclass` / parent-tree filters and slot or outfit compatibility rules. |
 | `Modified` | **Review Changes** | Data changed on a referenced entity, `watchedProps` field, or `watchedConfigs` selector (shown with `before -> after` deltas). | Review the changed stats, clothing properties, prices, quest conditions, loot, or config values to verify your mod's balance and logic still hold. |
 | `NewWatchedDescendant` | **Informational** | New SPT items were added under one of your `watchedParents` categories. | Check whether your mod needs per-item overrides, blacklist rules, or pricing for the new items. |
@@ -131,7 +131,7 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
 }
 ```
 
-- **Scanned files & self-skip:** Relative `scanDirs` resolve from the watch file's folder (cross-drive `init --out` emits rooted paths automatically), strip comments across `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`, and skip the active watch file, `--out` targets, and generated `spt-data-diff` JSON artifacts. If `0` source/config files are found (for example, pointing at a `.dll`-only folder), a warning is emitted to `stderr` and the report.
+- **Scanned files & self-skip:** Relative `scanDirs` resolve from the watch file's folder (cross-drive `init --out` emits rooted paths automatically), strip comments across `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`, universally skip `*.d.ts` stubs, auto-suppress non-vanilla JSON self-IDs from `BrokenId`, and skip the active watch file, `--out` targets, and generated `spt-data-diff` JSON artifacts. If `0` source/config files are found (for example, pointing at a `.dll`-only folder), a warning is emitted to `stderr` and the report; when symbolic `UPPER_SNAKE_CASE` SPT enums (`ItemTpl.*`, `ConfigTypes.*`, etc.) are detected with `0` literal hex IDs, a `Hint:` is also emitted to `stderr`.
 - **Default excluded folders:** Omitting `excludeDirs` (or `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to scan test folders; setting an `excludeDirs` array replaces the defaults).
 - **Categories, properties & SPT configs:** `watchedParents` accepts template `_name` category names (such as `"Key"` or `"Headwear"`) or 24-hex parent node IDs; `watchedProps` monitors item fields across scoped items; and `watchedConfigs` monitors `configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]` (auto-normalizing `SPT_Runtime/`, `SPT_Data/`, `Aki_Data/`, `Server/`, `configs/`, and `database/` prefixes across SPT 3.11–5.0+).
 

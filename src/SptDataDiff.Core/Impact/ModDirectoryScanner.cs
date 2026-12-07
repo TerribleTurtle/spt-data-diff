@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.IO.Enumeration;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using SptDataDiff.Core.Diffing;
 using SptDataDiff.Core.Loading;
 using SptDataDiff.Core.Models;
@@ -15,11 +16,18 @@ public sealed record ModScanResult(
     public int SkippedDllCount { get; init; }
 
     public int SkippedGeneratedFileCount { get; init; }
+
+    public IReadOnlySet<MongoId> ModDeclaredIds { get; init; } = FrozenSet<MongoId>.Empty;
+
+    public IReadOnlyDictionary<string, int> SymbolicEnumCounts { get; init; } = FrozenDictionary<string, int>.Empty;
+
+    public IReadOnlyList<string> SymbolicConfigFiles { get; init; } = [];
 }
 
-public static class ModDirectoryScanner
+public static partial class ModDirectoryScanner
 {
     private const int MaxRecursionDepth = 128;
+    private const int MinSymbolicReferenceLength = 10;
 
     private static readonly StringComparer PathComparer =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -38,6 +46,35 @@ public static class ModDirectoryScanner
         ".yaml",
         ".xml",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> SymbolicCodeExtensions = new[]
+    {
+        ".cs",
+        ".ts",
+        ".js",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> JsonIdentityPropertyNames = new[]
+    {
+        "_id",
+        "id",
+        "Id",
+        "ID",
+        "newId",
+        "NewId",
+        "customId",
+        "CustomId",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> CustomTemplateMarkerProperties = new[]
+    {
+        "_props",
+        "_type",
+        "itemTplToClone",
+        "newItem",
+        "QuestName",
+        "conditions",
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly FrozenSet<string> AlwaysDefaultExcludedDirs = new[]
     {
@@ -147,6 +184,9 @@ public static class ModDirectoryScanner
         var seenFiles = new HashSet<string>(PathComparer);
         var visitedDlls = new HashSet<string>(PathComparer);
         var refsById = new SortedDictionary<MongoId, HashSet<(string File, int Line)>>();
+        var modDeclaredIds = new HashSet<MongoId>();
+        var symbolicEnumCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var symbolicConfigFiles = new SortedSet<string>(StringComparer.Ordinal);
         var scannedFileCount = 0;
         var skippedGeneratedCount = 0;
 
@@ -180,6 +220,9 @@ public static class ModDirectoryScanner
                 seenFiles,
                 visitedDlls,
                 refsById,
+                modDeclaredIds,
+                symbolicEnumCounts,
+                symbolicConfigFiles,
                 ref scannedFileCount,
                 ref skippedGeneratedCount);
         }
@@ -198,6 +241,9 @@ public static class ModDirectoryScanner
         {
             SkippedDllCount = visitedDlls.Count,
             SkippedGeneratedFileCount = skippedGeneratedCount,
+            ModDeclaredIds = modDeclaredIds.Count > 0 ? modDeclaredIds.ToFrozenSet() : FrozenSet<MongoId>.Empty,
+            SymbolicEnumCounts = symbolicEnumCounts,
+            SymbolicConfigFiles = [.. symbolicConfigFiles],
         };
     }
 
@@ -212,6 +258,9 @@ public static class ModDirectoryScanner
         HashSet<string> seenFiles,
         HashSet<string> visitedDlls,
         SortedDictionary<MongoId, HashSet<(string File, int Line)>> refsById,
+        HashSet<MongoId> modDeclaredIds,
+        SortedDictionary<string, int> symbolicEnumCounts,
+        SortedSet<string> symbolicConfigFiles,
         ref int scannedFileCount,
         ref int skippedGeneratedCount)
     {
@@ -232,18 +281,21 @@ public static class ModDirectoryScanner
                 continue;
             }
 
-            if (!SupportedExtensions.Contains(ext))
+            if (IsTypeScriptDeclarationStub(file) || !SupportedExtensions.Contains(ext))
             {
                 continue;
             }
 
             var canonicalFile = ResolveCanonicalFilePath(file, parentAlreadyCanonical: true);
-            if (canonicalFile is null || excludedFiles.Contains(canonicalFile) || !seenFiles.Add(canonicalFile))
+            if (canonicalFile is null
+                || IsTypeScriptDeclarationStub(canonicalFile)
+                || excludedFiles.Contains(canonicalFile)
+                || !seenFiles.Add(canonicalFile))
             {
                 continue;
             }
 
-            if (ScanSingleFile(canonicalFile, ext, refsById))
+            if (ScanSingleFile(canonicalFile, ext, refsById, modDeclaredIds, symbolicEnumCounts, symbolicConfigFiles))
             {
                 scannedFileCount++;
             }
@@ -296,6 +348,9 @@ public static class ModDirectoryScanner
                 seenFiles,
                 visitedDlls,
                 refsById,
+                modDeclaredIds,
+                symbolicEnumCounts,
+                symbolicConfigFiles,
                 ref scannedFileCount,
                 ref skippedGeneratedCount);
         }
@@ -467,23 +522,41 @@ public static class ModDirectoryScanner
         string.Equals(pattern, "tests", StringComparison.OrdinalIgnoreCase)
         || string.Equals(pattern, "*tests*", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsTypeScriptDeclarationStub(string path) =>
+        path.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase);
+
     private static bool ScanSingleFile(
         string fullFilePath,
         string extension,
-        SortedDictionary<MongoId, HashSet<(string File, int Line)>> refsById)
+        SortedDictionary<MongoId, HashSet<(string File, int Line)>> refsById,
+        HashSet<MongoId> modDeclaredIds,
+        SortedDictionary<string, int> symbolicEnumCounts,
+        SortedSet<string> symbolicConfigFiles)
     {
         var rawText = File.ReadAllText(fullFilePath, Encoding.UTF8);
-        if (IsJsonExtension(extension) && IsSptDataDiffArtifactJson(rawText))
+        if (IsJsonExtension(extension) && InspectJsonFile(rawText, modDeclaredIds))
         {
             return false;
         }
 
-        if (rawText.Length < MongoId.HexLength)
+        var scanSymbols = SymbolicCodeExtensions.Contains(extension);
+        var minInterestingLength = scanSymbols ? MinSymbolicReferenceLength : MongoId.HexLength;
+        if (rawText.Length < minInterestingLength)
         {
             return true;
         }
 
         var stripped = StripCommentsPreservingLines(rawText, extension);
+        if (scanSymbols)
+        {
+            CollectSymbolicReferences(stripped, symbolicEnumCounts, symbolicConfigFiles);
+        }
+
+        if (stripped.Length < MongoId.HexLength)
+        {
+            return true;
+        }
+
         var line = 1;
         var i = 0;
         var len = stripped.Length;
@@ -541,66 +614,161 @@ public static class ModDirectoryScanner
         string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase)
         || string.Equals(extension, ".jsonc", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsSptDataDiffArtifactJson(string rawText)
+    private static bool InspectJsonFile(string rawText, HashSet<MongoId> modDeclaredIds)
     {
-        if (!rawText.Contains("\"schemaVersion\"", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(rawText, LoaderJsonHelpers.PermissiveDocOptions);
+            using var doc = JsonDocument.Parse(rawText, LoaderJsonHelpers.PermissiveDocOptions);
+            if (IsSptDataDiffArtifactRoot(doc.RootElement))
+            {
+                return true;
+            }
+
+            CollectModDeclaredIds(doc.RootElement, modDeclaredIds);
         }
         catch (JsonException)
         {
+            // Malformed JSON/JSONC fragment: fall back to comment-stripped raw 24-hex scanning.
+        }
+
+        return false;
+    }
+
+    private static bool IsSptDataDiffArtifactRoot(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("schemaVersion", out var verEl)
+            || verEl.ValueKind != JsonValueKind.Number
+            || !verEl.TryGetInt32(out _))
+        {
             return false;
         }
 
-        using (doc)
+        // 1. Generated DiffReport signature
+        if (root.TryGetProperty("parentFilters", out var pf)
+            && pf.ValueKind == JsonValueKind.Array
+            && root.TryGetProperty("unresolvedParentFilters", out var upf)
+            && upf.ValueKind == JsonValueKind.Array
+            && AllPropertiesAllowed(root, DiffReportRootProperties))
         {
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("schemaVersion", out var verEl)
-                || verEl.ValueKind != JsonValueKind.Number
-                || !verEl.TryGetInt32(out _))
-            {
-                return false;
-            }
+            return true;
+        }
 
-            // 1. Generated DiffReport signature
-            if (root.TryGetProperty("parentFilters", out var pf)
-                && pf.ValueKind == JsonValueKind.Array
-                && root.TryGetProperty("unresolvedParentFilters", out var upf)
-                && upf.ValueKind == JsonValueKind.Array
-                && AllPropertiesAllowed(root, DiffReportRootProperties))
-            {
-                return true;
-            }
+        // 2. WatchProfile signature
+        if (AllPropertiesAllowed(root, WatchProfileRootProperties)
+            && HasWatchProfileSignatureProperty(root))
+        {
+            return true;
+        }
 
-            // 2. WatchProfile signature
-            if (AllPropertiesAllowed(root, WatchProfileRootProperties)
-                && HasWatchProfileSignatureProperty(root))
-            {
-                return true;
-            }
+        // 3. Uncompressed SptSnapshot signature
+        if (root.TryGetProperty("locales", out var loc)
+            && loc.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("items", out var itm)
+            && itm.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("economy", out var eco)
+            && eco.ValueKind == JsonValueKind.Object
+            && AllPropertiesAllowed(root, SnapshotRootProperties))
+        {
+            return true;
+        }
 
-            // 3. Uncompressed SptSnapshot signature
-            if (root.TryGetProperty("locales", out var loc)
-                && loc.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("items", out var itm)
-                && itm.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("economy", out var eco)
-                && eco.ValueKind == JsonValueKind.Object
-                && AllPropertiesAllowed(root, SnapshotRootProperties))
-            {
-                return true;
-            }
+        return false;
+    }
 
-            return false;
+    private static void CollectModDeclaredIds(JsonElement root, HashSet<MongoId> modDeclaredIds)
+    {
+        if (root.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+        {
+            return;
+        }
+
+        var stack = new Stack<JsonElement>();
+        stack.Push(root);
+
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (current.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in current.EnumerateObject())
+                {
+                    if (JsonIdentityPropertyNames.Contains(prop.Name)
+                        && prop.Value.ValueKind == JsonValueKind.String
+                        && prop.Value.GetString() is { } rawId
+                        && MongoId.TryParse(rawId, out var propId))
+                    {
+                        modDeclaredIds.Add(propId);
+                    }
+
+                    if (prop.Value.ValueKind == JsonValueKind.Object
+                        && MongoId.TryParse(prop.Name, out var keyId)
+                        && HasCustomTemplateMarkerProperty(prop.Value))
+                    {
+                        modDeclaredIds.Add(keyId);
+                    }
+
+                    if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    {
+                        stack.Push(prop.Value);
+                    }
+                }
+            }
+            else if (current.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in current.EnumerateArray())
+                {
+                    if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    {
+                        stack.Push(item);
+                    }
+                }
+            }
         }
     }
+
+    private static bool HasCustomTemplateMarkerProperty(JsonElement obj)
+    {
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (CustomTemplateMarkerProperties.Contains(prop.Name))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void CollectSymbolicReferences(
+        string commentStrippedSource,
+        SortedDictionary<string, int> symbolicEnumCounts,
+        SortedSet<string> symbolicConfigFiles)
+    {
+        foreach (Match match in SymbolicEnumRegex().Matches(commentStrippedSource))
+        {
+            var enumName = match.Groups[1].Value;
+            symbolicEnumCounts[enumName] = symbolicEnumCounts.TryGetValue(enumName, out var existing)
+                ? existing + 1
+                : 1;
+
+            if (string.Equals(enumName, "ConfigTypes", StringComparison.Ordinal))
+            {
+                symbolicConfigFiles.Add(MapConfigTypeFileName(match.Groups[2].Value));
+            }
+        }
+    }
+
+    private static string MapConfigTypeFileName(string member) =>
+        member switch
+        {
+            "BTR" => "btrdelivery.json",
+            "SEASONAL_EVENT" => "seasonalevents.json",
+            _ => string.Concat(member.Replace("_", string.Empty, StringComparison.Ordinal).ToLowerInvariant(), ".json"),
+        };
+
+    [GeneratedRegex(@"\b(ItemTpl|BaseClasses|Traders|QuestTpl|HideoutAreas|ConfigTypes)\.([A-Z][A-Z0-9_]+)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex SymbolicEnumRegex();
 
     private static bool AllPropertiesAllowed(JsonElement root, FrozenSet<string> allowed)
     {

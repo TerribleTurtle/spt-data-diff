@@ -20,6 +20,16 @@ public static class ImpactAnalyzer
         "Cartridges",
     ];
 
+    private static readonly string[] CanonicalSymbolicEnumOrder =
+    [
+        "ItemTpl",
+        "BaseClasses",
+        "Traders",
+        "QuestTpl",
+        "HideoutAreas",
+        "ConfigTypes",
+    ];
+
     public static ImpactReport Analyze(
         UnslicedDiffState unslicedState,
         DiffOptions options)
@@ -93,12 +103,14 @@ public static class ImpactAnalyzer
             ? Path.GetFullPath(sp)
             : "watchProfile";
 
+        var profileWatchedIds = new HashSet<MongoId>();
         if (profile is not null)
         {
             foreach (var rawId in profile.WatchedIds)
             {
                 if (MongoId.TryParse(rawId, out var wid))
                 {
+                    profileWatchedIds.Add(wid);
                     if (!combinedRefs.TryGetValue(wid, out var list))
                     {
                         list = [];
@@ -123,6 +135,7 @@ public static class ImpactAnalyzer
         var alerts = new List<ImpactAlert>();
         var alertedModifiedIds = new HashSet<MongoId>();
         var reparentedById = new SortedDictionary<MongoId, (string EntityKind, string DisplayName, List<SourceProvenance> Provenance, List<string> Details)>();
+        var suppressedModDeclaredIdCount = 0;
 
         void AddReparentedAlert(
             MongoId targetId,
@@ -153,6 +166,12 @@ public static class ImpactAnalyzer
 
             if (!inBefore && !inAfter)
             {
+                if (scanResult.ModDeclaredIds.Contains(id) && !profileWatchedIds.Contains(id))
+                {
+                    suppressedModDeclaredIdCount++;
+                    continue;
+                }
+
                 alerts.Add(new ImpactAlert(
                     Kind: ImpactAlertKind.BrokenId,
                     Target: id.Value,
@@ -264,7 +283,7 @@ public static class ImpactAnalyzer
 
         return new ImpactReport(
             ScannedFileCount: scanResult.ScannedFileCount,
-            DistinctReferencedIdCount: combinedRefs.Count,
+            DistinctReferencedIdCount: combinedRefs.Count - suppressedModDeclaredIdCount,
             VerifiedIdCount: verifiedIds.Count,
             VerifiedIds: verifiedIds,
             Alerts: alerts)
@@ -272,7 +291,52 @@ public static class ImpactAnalyzer
             ConfiguredScanDirCount = allScanDirs.Count,
             SkippedDllCount = scanResult.SkippedDllCount,
             SkippedGeneratedFileCount = scanResult.SkippedGeneratedFileCount,
+            SuppressedModDeclaredIdCount = suppressedModDeclaredIdCount,
+            SymbolicReferenceHint = FormatSymbolicReferenceHint(scanResult.SymbolicEnumCounts, scanResult.SymbolicConfigFiles),
         };
+    }
+
+    private static string? FormatSymbolicReferenceHint(
+        IReadOnlyDictionary<string, int> symbolicEnumCounts,
+        IReadOnlyList<string> symbolicConfigFiles)
+    {
+        if (symbolicEnumCounts.Count == 0)
+        {
+            return null;
+        }
+
+        var total = 0;
+        var parts = new List<string>(symbolicEnumCounts.Count);
+        foreach (var enumName in CanonicalSymbolicEnumOrder)
+        {
+            if (symbolicEnumCounts.TryGetValue(enumName, out var count) && count > 0)
+            {
+                total += count;
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{enumName}: {count}"));
+            }
+        }
+
+        foreach (var (enumName, count) in symbolicEnumCounts)
+        {
+            if (count > 0 && Array.IndexOf(CanonicalSymbolicEnumOrder, enumName) < 0)
+            {
+                total += count;
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{enumName}: {count}"));
+            }
+        }
+
+        if (total == 0)
+        {
+            return null;
+        }
+
+        var configClause = symbolicConfigFiles.Count > 0
+            ? $"watchedConfigs ({string.Join(", ", symbolicConfigFiles)}), watchedParents, or watchedIds"
+            : "watchedParents, watchedConfigs, or watchedIds";
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"Detected {total} symbolic SPT enum reference(s) ({string.Join(", ", parts)}) in source files. Symbolic enums are not resolved to 24-hex MongoIds; add {configClause} in mod.watch.jsonc to track those targets.");
     }
 
     internal static HashSet<MongoId> ValidateAndBuildIgnoredSet(WatchProfile? profile)

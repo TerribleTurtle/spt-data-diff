@@ -362,6 +362,11 @@ public static class Program
             stderr.WriteLine($"Warning: {scanWarning}");
         }
 
+        if (report.Impact is { DistinctReferencedIdCount: 0, SymbolicReferenceHint.Length: > 0 } symbolicOnlyImpact)
+        {
+            stderr.WriteLine($"Hint: {symbolicOnlyImpact.SymbolicReferenceHint}");
+        }
+
         return exitGate switch
         {
             DiffExitGate.AnyChangeOrAlert => report.HasChangesOrAlerts ? 1 : 0,
@@ -401,6 +406,18 @@ public static class Program
             if (impact.ScanWarning is { Length: > 0 } scanWarning)
             {
                 stdout.WriteLine($"  Scan Warning: {scanWarning}");
+            }
+
+            if (impact.SuppressedModDeclaredIdCount > 0)
+            {
+                stdout.WriteLine(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"  Note: Suppressed {impact.SuppressedModDeclaredIdCount} mod-declared JSON self-ID(s) from BrokenId checks."));
+            }
+
+            if (impact.SymbolicReferenceHint is { Length: > 0 } symbolicHint)
+            {
+                stdout.WriteLine($"  Hint: {symbolicHint}");
             }
 
             if (impact.Alerts.Count > 0)

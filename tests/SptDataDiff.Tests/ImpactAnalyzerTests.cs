@@ -2639,4 +2639,464 @@ public sealed class ImpactAnalyzerTests
         Assert.Contains("| Quest Condition |", markdown, StringComparison.Ordinal);
         Assert.Contains("| Story Chapter | Falling Skies |", markdown, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ModDirectoryScanner_Skips_Dts_Stubs_Universally_Preserves_Types_Source_Collects_Json_ModDeclaredIds_Falls_Back_On_Malformed_Json_And_Detects_Symbolic_Enums()
+    {
+        var modRoot = Path.Combine(Path.GetTempPath(), $"spt_wave2_scan_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modRoot);
+        try
+        {
+            var dtsRootStubId = FakeId(0x8401);
+            var dtsSrcTypesStubId = FakeId(0x8402);
+            var typesRealTsId = FakeId(0x8403);
+            var typesRealJsonRefId = FakeId(0x8404);
+            var srcTypesRealTsId = FakeId(0x8405);
+
+            var presetSelfId = FakeId(0x8410);
+            var rootInstId = FakeId(0x8411);
+            var childInstId = FakeId(0x8412);
+            var brokenTplId = FakeId(0x8413);
+            var customCloneKeyId = FakeId(0x8414);
+            var customCloneNewId = FakeId(0x8415);
+            var customIdPropId = FakeId(0x8416);
+            var customQuestKeyId = FakeId(0x8417);
+            var customCondId = FakeId(0x8418);
+            var brokenQuestTargetId = FakeId(0x8419);
+
+            var malformedSelfId = FakeId(0x8420);
+            var malformedTplId = FakeId(0x8421);
+            var malformedCommentId = FakeId(0x8422);
+
+            // 1. TypeScript .d.ts declaration stubs in types/ and src/types/ (mixed casing) -> skipped universally!
+            Directory.CreateDirectory(Path.Combine(modRoot, "types"));
+            Directory.CreateDirectory(Path.Combine(modRoot, "src", "types"));
+            File.WriteAllText(
+                Path.Combine(modRoot, "types", "ItemTpl.d.ts"),
+                $"export declare const STUB = '{dtsRootStubId}';\nexport const X = ItemTpl.MONEY_ROUBLES;\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modRoot, "src", "types", "Custom.D.TS"),
+                $"export type CustomId = '{dtsSrcTypesStubId}';\n",
+                new UTF8Encoding(false));
+
+            // 2. Non-stub user .ts and .json inside types/ and src/types/ -> MUST still be scanned!
+            File.WriteAllText(
+                Path.Combine(modRoot, "types", "constants.ts"),
+                $"export const REAL_TYPES_TS = '{typesRealTsId}';\nexport const CFG = ConfigTypes.RAGFAIR;\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modRoot, "types", "lookup.json"),
+                $$"""{ "targetTpl": "{{typesRealJsonRefId}}" }""",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modRoot, "src", "types", "helpers.ts"),
+                $"export const REAL_SRC_TYPES_TS = '{srcTypesRealTsId}';\n",
+                new UTF8Encoding(false));
+
+            // 3. Valid JSONC with identity fields (_id, id, Id, ID, newId, NewId, customId, CustomId) + custom template keys
+            var dbJsoncPath = Path.Combine(modRoot, "db", "custom_bundle.jsonc");
+            Directory.CreateDirectory(Path.GetDirectoryName(dbJsoncPath)!);
+            File.WriteAllText(
+                dbJsoncPath,
+                $$"""
+                {
+                  // Preset with instance _id + broken _tpl
+                  "presets": [
+                    {
+                      "_id": "{{presetSelfId}}",
+                      "_type": "Preset",
+                      "_parent": "{{rootInstId}}",
+                      "_items": [
+                        { "_id": "{{rootInstId}}", "_tpl": "{{TestSptDataBuilder.WeaponItemId}}" },
+                        { "_id": "{{childInstId}}", "_tpl": "{{brokenTplId}}", "parentId": "{{rootInstId}}" }
+                      ],
+                    }
+                  ],
+                  "clones": {
+                    "{{customCloneKeyId}}": {
+                      "itemTplToClone": "{{TestSptDataBuilder.Dorm206KeyId}}",
+                      "NewId": "{{customCloneNewId}}",
+                      "CustomId": "{{customIdPropId}}"
+                    }
+                  },
+                  "quests": {
+                    "{{customQuestKeyId}}": {
+                      "QuestName": "Custom Quest",
+                      "conditions": {
+                        "AvailableForFinish": [
+                          { "id": "{{customCondId}}", "target": ["{{brokenQuestTargetId}}"] }
+                        ]
+                      }
+                    }
+                  }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 4. Malformed JSON fragment -> must NOT throw, must NOT trust _id as ModDeclaredIds, must strip comments and record raw hex refs!
+            var malformedJsonPath = Path.Combine(modRoot, "db", "malformed_fragment.jsonc");
+            File.WriteAllText(
+                malformedJsonPath,
+                "{\n" +
+                $"  // commented id {malformedCommentId}\n" +
+                $"  \"_id\": \"{malformedSelfId}\",\n" +
+                $"  \"_tpl\": \"{malformedTplId}\",\n" +
+                "  BROKEN_UNQUOTED_TOKEN: [\n",
+                new UTF8Encoding(false));
+
+            // 5. C# and JS symbolic UPPER_SNAKE_CASE enums vs PascalCase/camelCase/comment non-matches (+ <24-char short JS file!)
+            File.WriteAllText(
+                Path.Combine(modRoot, "src", "Symbols.cs"),
+                """
+                namespace MyMod;
+                // Commented out ItemTpl.COMMENTED_ONLY and ConfigTypes.WEATHER must not count
+                public sealed class ModService
+                {
+                    public void Run()
+                    {
+                        var a = ItemTpl.MONEY_ROUBLES;
+                        var b = SPTarkov.Server.Core.Models.Enums.ItemTpl.KEY_DORM_206;
+                        var c = BaseClasses.BARTER_ITEM;
+                        var d = Traders.FENCE;
+                        var e = QuestTpl.DEBUT;
+                        var f = HideoutAreas.WORKBENCH;
+                        var g = ConfigTypes.IN_RAID;
+                        var h = ConfigTypes.SEASONAL_EVENT;
+                        // Non-matches: PascalCase/mixed-case methods/properties or custom prefix
+                        Traders.TryAdd("x", "y");
+                        var ok = config.Traders.EnableTraders;
+                        var ids = Traders.IDs;
+                        var custom = MyTraders.FENCE;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modRoot, "src", "tiny.js"),
+                "Traders.PRAPOR;\n",
+                new UTF8Encoding(false));
+
+            // Scan with default excludeDirs AND with custom excludeDirsOverride: [] -> .d.ts must be skipped in BOTH!
+            foreach (var overrideDirs in new IReadOnlyList<string>?[] { null, [] })
+            {
+                var scan = ModDirectoryScanner.ScanDirectories([modRoot], excludeDirsOverride: overrideDirs);
+
+                // 7 real files: types/constants.ts, types/lookup.json, src/types/helpers.ts, db/custom_bundle.jsonc, db/malformed_fragment.jsonc, src/Symbols.cs, src/tiny.js
+                Assert.Equal(7, scan.ScannedFileCount);
+
+                // .d.ts IDs completely absent; types/*.ts, types/*.json, and src/types/*.ts retained
+                Assert.DoesNotContain(dtsRootStubId, scan.ReferencesById.Keys);
+                Assert.DoesNotContain(dtsSrcTypesStubId, scan.ReferencesById.Keys);
+                Assert.Contains(typesRealTsId, scan.ReferencesById.Keys);
+                Assert.Contains(typesRealJsonRefId, scan.ReferencesById.Keys);
+                Assert.Contains(srcTypesRealTsId, scan.ReferencesById.Keys);
+
+                // Valid JSONC: all 24-hex IDs still recorded in ReferencesById, while ONLY identity/template-key IDs enter ModDeclaredIds
+                Assert.Contains(presetSelfId, scan.ReferencesById.Keys);
+                Assert.Contains(brokenTplId, scan.ReferencesById.Keys);
+                Assert.Contains(brokenQuestTargetId, scan.ReferencesById.Keys);
+
+                Assert.Contains(presetSelfId, scan.ModDeclaredIds);
+                Assert.Contains(rootInstId, scan.ModDeclaredIds);
+                Assert.Contains(childInstId, scan.ModDeclaredIds);
+                Assert.Contains(customCloneKeyId, scan.ModDeclaredIds);
+                Assert.Contains(customCloneNewId, scan.ModDeclaredIds);
+                Assert.Contains(customIdPropId, scan.ModDeclaredIds);
+                Assert.Contains(customQuestKeyId, scan.ModDeclaredIds);
+                Assert.Contains(customCondId, scan.ModDeclaredIds);
+
+                Assert.DoesNotContain(brokenTplId, scan.ModDeclaredIds);
+                Assert.DoesNotContain(brokenQuestTargetId, scan.ModDeclaredIds);
+                Assert.DoesNotContain(typesRealJsonRefId, scan.ModDeclaredIds);
+                Assert.DoesNotContain(TestSptDataBuilder.WeaponItemId, scan.ModDeclaredIds);
+                Assert.DoesNotContain(TestSptDataBuilder.Dorm206KeyId, scan.ModDeclaredIds);
+
+                // Malformed JSON fallback: comment stripped, raw hex provenance preserved, NOT added to ModDeclaredIds
+                Assert.DoesNotContain(malformedCommentId, scan.ReferencesById.Keys);
+                Assert.Equal(3, Assert.Single(scan.ReferencesById[malformedSelfId]).Line);
+                Assert.Equal(4, Assert.Single(scan.ReferencesById[malformedTplId]).Line);
+                Assert.DoesNotContain(malformedSelfId, scan.ModDeclaredIds);
+
+                // Symbolic UPPER_SNAKE_CASE counts across .ts, .cs, and <24-char .js (excluding .d.ts, comments, Traders.TryAdd/EnableTraders/IDs, MyTraders.FENCE)
+                Assert.Equal(2, scan.SymbolicEnumCounts["ItemTpl"]);
+                Assert.Equal(1, scan.SymbolicEnumCounts["BaseClasses"]);
+                Assert.Equal(2, scan.SymbolicEnumCounts["Traders"]);
+                Assert.Equal(1, scan.SymbolicEnumCounts["QuestTpl"]);
+                Assert.Equal(1, scan.SymbolicEnumCounts["HideoutAreas"]);
+                Assert.Equal(3, scan.SymbolicEnumCounts["ConfigTypes"]);
+                Assert.Equal(["inraid.json", "ragfair.json", "seasonalevents.json"], scan.SymbolicConfigFiles);
+            }
+        }
+        finally
+        {
+            Directory.Delete(modRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Suppresses_NonVanilla_Json_ModDeclaredIds_While_Preserving_Vanilla_Overrides_BrokenRefs_CsTsLiterals_And_JsonSchema()
+    {
+        using var builder = new TestSptDataBuilder();
+        var snapBefore = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+        // Mutate snapAfter:
+        // - Dorm206KeyId (overridden via JSON "_id" in mod) -> reparented + MaxUses changed (must emit Reparented + Modified!)
+        // - SafeContainerId (overridden via JSON "_id" in mod) -> deleted from Items (must emit Removed!)
+        // - StandaloneCustShirtId (overridden via JSON "_id" in mod) -> Name mutated in Customization (must emit Modified!)
+        var itemsAfter = new Dictionary<MongoId, ItemTemplate>(snapBefore.Items)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = snapBefore.Items[TestSptDataBuilder.Dorm206KeyId] with
+            {
+                ParentId = TestSptDataBuilder.RootNodeId,
+                MaxUses = 15,
+            },
+        };
+        itemsAfter.Remove(TestSptDataBuilder.SafeContainerId);
+
+        var custAfter = new SortedDictionary<MongoId, CustomizationTemplate>(snapBefore.Customization.ToDictionary())
+        {
+            [TestSptDataBuilder.StandaloneCustShirtId] = snapBefore.Customization[TestSptDataBuilder.StandaloneCustShirtId] with
+            {
+                Name = "bear_shirt_v2",
+            },
+        };
+
+        var snapAfter = snapBefore with
+        {
+            Items = itemsAfter,
+            Customization = custAfter,
+        };
+
+        // Mod-declared custom IDs (must be suppressed from BrokenId)
+        var presetSelfId = FakeId(0x8501);
+        var presetRootInstId = FakeId(0x8502);
+        var presetChildInstId = FakeId(0x8503);
+        var customTraderId = FakeId(0x8504);
+        var assortOfferId = FakeId(0x8505);
+        var customClonedItemId = FakeId(0x8506);
+        var customQuestId = FakeId(0x8507);
+        var customQuestCondId = FakeId(0x8508);
+
+        // Genuinely broken / undeclared IDs (MUST fire BrokenId!)
+        var brokenPresetTplId = FakeId(0x8591);
+        var danglingPresetParentId = FakeId(0x8592);
+        var staleSellCategoryId = FakeId(0x8593);
+        var orphanBarterKeyId = FakeId(0x8594);
+        var brokenQuestTargetId = FakeId(0x8595);
+        var undeclaredCsId = FakeId(0x8596);
+        var undeclaredTsId = FakeId(0x8597);
+        var explicitWatchedCustomId = FakeId(0x8598);
+
+        var modRoot = Path.Combine(Path.GetTempPath(), $"spt_wave2_impact_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modRoot);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(modRoot, "db"));
+            Directory.CreateDirectory(Path.Combine(modRoot, "src"));
+
+            // 1. Vanilla overrides + custom item clone in items.json
+            File.WriteAllText(
+                Path.Combine(modRoot, "db", "items.json"),
+                $$"""
+                {
+                  "{{TestSptDataBuilder.Dorm206KeyId}}": {
+                    "_id": "{{TestSptDataBuilder.Dorm206KeyId}}",
+                    "_props": { "MaximumNumberOfUsage": 25 }
+                  },
+                  "{{TestSptDataBuilder.SafeContainerId}}": {
+                    "_id": "{{TestSptDataBuilder.SafeContainerId}}",
+                    "_props": {}
+                  },
+                  "{{TestSptDataBuilder.StandaloneCustShirtId}}": {
+                    "_id": "{{TestSptDataBuilder.StandaloneCustShirtId}}",
+                    "_type": "Item",
+                    "_props": {}
+                  },
+                  "{{customClonedItemId}}": {
+                    "itemTplToClone": "{{TestSptDataBuilder.WeaponItemId}}",
+                    "overrideProperties": {}
+                  },
+                  "explicitWatchedDecl": {
+                    "_id": "{{explicitWatchedCustomId}}"
+                  }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 2. Presets with self/instance _id, intra-preset parentId, broken _tpl, and dangling parentId
+            File.WriteAllText(
+                Path.Combine(modRoot, "db", "presets.json"),
+                $$"""
+                [
+                  {
+                    "_id": "{{presetSelfId}}",
+                    "_type": "Preset",
+                    "_parent": "{{presetRootInstId}}",
+                    "_items": [
+                      { "_id": "{{presetRootInstId}}", "_tpl": "{{TestSptDataBuilder.WeaponItemId}}" },
+                      { "_id": "{{presetChildInstId}}", "_tpl": "{{brokenPresetTplId}}", "parentId": "{{presetRootInstId}}" },
+                      { "_id": "{{presetChildInstId}}", "_tpl": "{{TestSptDataBuilder.ScopeItemId}}", "parentId": "{{danglingPresetParentId}}" }
+                    ]
+                  }
+                ]
+                """,
+                new UTF8Encoding(false));
+
+            // 3. Trader base.json (custom trader _id + stale sell_category) + assort.json (intra-mod _tpl to customClonedItemId + orphan barter_scheme key)
+            File.WriteAllText(
+                Path.Combine(modRoot, "db", "base.json"),
+                $$"""
+                {
+                  "_id": "{{customTraderId}}",
+                  "sell_category": ["{{staleSellCategoryId}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modRoot, "db", "assort.json"),
+                $$"""
+                {
+                  "items": [
+                    { "_id": "{{assortOfferId}}", "_tpl": "{{customClonedItemId}}", "parentId": "hideout", "slotId": "hideout" }
+                  ],
+                  "barter_scheme": {
+                    "{{assortOfferId}}": [[{ "count": 1, "_tpl": "{{TestSptDataBuilder.WeaponItemId}}" }]],
+                    "{{orphanBarterKeyId}}": [[{ "count": 1, "_tpl": "{{TestSptDataBuilder.WeaponItemId}}" }]]
+                  },
+                  "loyal_level_items": {
+                    "{{assortOfferId}}": 1
+                  }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 4. Custom quest + locale keys referencing customQuestId and customQuestCondId + broken quest target
+            File.WriteAllText(
+                Path.Combine(modRoot, "db", "quests.json"),
+                $$"""
+                {
+                  "{{customQuestId}}": {
+                    "QuestName": "Custom Recon",
+                    "conditions": {
+                      "AvailableForFinish": [
+                        { "id": "{{customQuestCondId}}", "target": ["{{brokenQuestTargetId}}"] }
+                      ]
+                    }
+                  }
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modRoot, "db", "en.json"),
+                $$"""
+                {
+                  "{{customQuestId}} name": "Custom Recon",
+                  "{{customQuestCondId}}": "Eliminate target"
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 5. Undeclared C#/TS hex literals + UPPER_SNAKE_CASE symbolic enums
+            File.WriteAllText(
+                Path.Combine(modRoot, "src", "Mod.cs"),
+                $$"""
+                public static class ModCode
+                {
+                    public const string UndeclaredCs = "{{undeclaredCsId}}";
+                    public static void Configure()
+                    {
+                        _ = ItemTpl.MONEY_ROUBLES;
+                        _ = BaseClasses.KEY_MECHANICAL;
+                        _ = ConfigTypes.RAGFAIR;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modRoot, "src", "client.ts"),
+                $"export const UNDECLARED_TS = '{undeclaredTsId}';\n",
+                new UTF8Encoding(false));
+
+            var profile = new WatchProfile(
+                SchemaVersion: 2,
+                ScanDirs: [modRoot],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [explicitWatchedCustomId.Value],
+                WatchedProps: [],
+                WatchedConfigs: []);
+
+            var report = SptDiffEngine.Diff(snapBefore, snapAfter, new DiffOptions
+            {
+                WatchProfile = profile,
+                ImpactOnly = true,
+            });
+
+            Assert.NotNull(report.Impact);
+            var impact = report.Impact!;
+
+            // 8 non-vanilla JSON mod-declared IDs suppressed (explicitWatchedCustomId stays strict because user put it in watchedIds)
+            Assert.Equal(8, impact.SuppressedModDeclaredIdCount);
+
+            // Vanilla overrides via JSON "_id" STILL retain Removed, Reparented, Modified, and VerifiedIds!
+            Assert.Contains(impact.Alerts, a => a.Kind == ImpactAlertKind.Removed && a.Target == TestSptDataBuilder.SafeContainerId.Value);
+            Assert.Contains(impact.Alerts, a => a.Kind == ImpactAlertKind.Reparented && a.Target == TestSptDataBuilder.Dorm206KeyId.Value);
+            Assert.Contains(impact.Alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == TestSptDataBuilder.Dorm206KeyId.Value);
+            Assert.Contains(impact.Alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == TestSptDataBuilder.StandaloneCustShirtId.Value);
+            Assert.Contains(impact.VerifiedIds, v => v.Id == TestSptDataBuilder.Dorm206KeyId);
+            Assert.Contains(impact.VerifiedIds, v => v.Id == TestSptDataBuilder.StandaloneCustShirtId);
+
+            // Exact BrokenId set: ONLY the 8 genuinely broken/undeclared/explicitly-watched IDs, ZERO suppressed JSON self-IDs!
+            var actualBrokenTargets = impact.Alerts
+                .Where(static a => a.Kind == ImpactAlertKind.BrokenId)
+                .Select(static a => a.Target)
+                .OrderBy(static t => t, StringComparer.Ordinal)
+                .ToArray();
+            var expectedBrokenTargets = new[]
+            {
+                brokenPresetTplId.Value,
+                danglingPresetParentId.Value,
+                staleSellCategoryId.Value,
+                orphanBarterKeyId.Value,
+                brokenQuestTargetId.Value,
+                undeclaredCsId.Value,
+                undeclaredTsId.Value,
+                explicitWatchedCustomId.Value,
+            }.OrderBy(static t => t, StringComparer.Ordinal).ToArray();
+            Assert.Equal(expectedBrokenTargets, actualBrokenTargets);
+
+            // Invariant: DistinctReferencedIdCount == VerifiedIdCount + RemovedIdCount + BrokenIdCount (no phantom unverified gap)
+            Assert.Equal(
+                impact.VerifiedIdCount + 1 + expectedBrokenTargets.Length,
+                impact.DistinctReferencedIdCount);
+
+            // SymbolicReferenceHint populated with counts, mapped ragfair.json filename, and watch-profile guidance (0 em-dashes)
+            Assert.NotNull(impact.SymbolicReferenceHint);
+            Assert.DoesNotContain("\u2014", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("ItemTpl: 1", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("BaseClasses: 1", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("ConfigTypes: 1", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("ragfair.json", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("watchedConfigs", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("watchedParents", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("watchedIds", impact.SymbolicReferenceHint!, StringComparison.Ordinal);
+
+            // JSON rendering must leak ZERO extra keys onto impactReport (diff-report.v2.schema.json sets additionalProperties: false)
+            var renderedJson = JsonDiffRenderer.Render(report, indented: true);
+            using var jsonDoc = JsonDocument.Parse(renderedJson);
+            var impactJson = jsonDoc.RootElement.GetProperty("impact");
+            var actualImpactProps = impactJson.EnumerateObject()
+                .Select(static p => p.Name)
+                .OrderBy(static n => n, StringComparer.Ordinal)
+                .ToArray();
+            Assert.Equal(
+                ["alerts", "distinctReferencedIdCount", "scannedFileCount", "verifiedIdCount", "verifiedIds"],
+                actualImpactProps);
+        }
+        finally
+        {
+            Directory.Delete(modRoot, recursive: true);
+        }
+    }
 }

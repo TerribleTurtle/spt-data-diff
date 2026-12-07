@@ -1076,6 +1076,12 @@ public sealed record ImpactReport(
     public int SkippedGeneratedFileCount { get; init; }
 
     [JsonIgnore]
+    public int SuppressedModDeclaredIdCount { get; init; }
+
+    [JsonIgnore]
+    public string? SymbolicReferenceHint { get; init; }
+
+    [JsonIgnore]
     public string? ScanWarning =>
         ConfiguredScanDirCount > 0 && ScannedFileCount == 0
             ? SkippedDllCount > 0
