@@ -215,6 +215,11 @@ public sealed class SnapshotRoundTripTests
         SnapshotCodec.Save(snapA, gzPath);
         var snapFromGz = InputSourceResolver.Resolve(gzPath);
 
+        Assert.Equal(2, snapFromGz.SchemaVersion);
+        Assert.NotNull(snapFromGz.Hideout);
+        Assert.NotNull(snapFromGz.Globals);
+        Assert.NotNull(snapFromGz.Bots);
+
         // Ordinal case-variant collision keys (<id> Name vs <id> name) must both survive live load AND .json.gz round-trip!
         Assert.Equal("Debut Upper", snapFromGz.Locales[$"{TestSptDataBuilder.QuestDebutId} Name"]);
         Assert.Equal("Debut Lower", snapFromGz.Locales[$"{TestSptDataBuilder.QuestDebutId} name"]);
@@ -236,13 +241,15 @@ public sealed class SnapshotRoundTripTests
         Assert.Equal(jsonA, jsonGz);
     }
 
-    [Fact]
-    public void SnapshotCodec_Rejects_Unsupported_SchemaVersion()
+    [Theory]
+    [InlineData("{\"schemaVersion\": 0}")]
+    [InlineData("{\"schemaVersion\": 99}")]
+    public void SnapshotCodec_Rejects_Unsupported_SchemaVersion(string payload)
     {
         using var ms = new MemoryStream();
         using (var gz = new GZipStream(ms, CompressionMode.Compress, leaveOpen: true))
         {
-            var badBytes = Encoding.UTF8.GetBytes("{\"schemaVersion\": 99}");
+            var badBytes = Encoding.UTF8.GetBytes(payload);
             gz.Write(badBytes);
         }
 
@@ -250,11 +257,29 @@ public sealed class SnapshotRoundTripTests
         Assert.Throws<InvalidDataException>(() => SnapshotCodec.Load(ms));
     }
 
+    [Fact]
+    public void SnapshotCodec_Rejects_V1_Snapshot_With_Actionable_Upgrade_Guidance()
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionMode.Compress, leaveOpen: true))
+        {
+            gz.Write(Encoding.UTF8.GetBytes("{\"schemaVersion\": 1}"));
+        }
+
+        ms.Position = 0;
+        var ex = Assert.Throws<InvalidDataException>(() => SnapshotCodec.Load(ms));
+        Assert.Contains("spt-data-diff snapshot <spt-data-dir> <out.json.gz>", ex.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
-    [InlineData("""{"schemaVersion":1}""")]
-    [InlineData("""{"schemaVersion":1,"locales":{},"items":{},"economy":{},"configs":{},"locations":{},"quests":{},"traders":{}}""")]
-    [InlineData("""{"schemaVersion":1,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{"shoreline":{"mapKey":"shoreline"}},"quests":{},"traders":{}}""")]
-    [InlineData("""{"schemaVersion":1,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{},"quests":{},"traders":{"100000000000000000000001":{"id":"100000000000000000000001"}}}""")]
+    [InlineData("""{"schemaVersion":2}""")]
+    [InlineData("""{"schemaVersion":2,"locales":{},"items":{},"economy":{},"configs":{},"locations":{},"quests":{},"traders":{},"hideout":{},"globals":{},"bots":{}}""")]
+    [InlineData("""{"schemaVersion":2,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{"shoreline":{"mapKey":"shoreline"}},"quests":{},"traders":{},"hideout":{},"globals":{},"bots":{}}""")]
+    [InlineData("""{"schemaVersion":2,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{},"quests":{},"traders":{"100000000000000000000001":{"id":"100000000000000000000001"}},"hideout":{},"globals":{},"bots":{}}""")]
+    [InlineData("""{"schemaVersion":2,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{},"quests":{},"traders":{}}""")]
+    [InlineData("""{"schemaVersion":2,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{},"quests":{},"traders":{},"hideout":null,"globals":{},"bots":{}}""")]
+    [InlineData("""{"schemaVersion":2,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{},"quests":{},"traders":{},"hideout":{},"globals":null,"bots":{}}""")]
+    [InlineData("""{"schemaVersion":2,"locales":{},"items":{},"economy":{"handbookCategories":{},"handbookItems":{},"fleaPrices":{}},"configs":{},"locations":{},"quests":{},"traders":{},"hideout":{},"globals":{},"bots":null}""")]
     public void SnapshotCodec_Rejects_Partial_Or_Null_Section_Snapshots_With_InvalidDataException(string jsonPayload)
     {
         using var ms = new MemoryStream();

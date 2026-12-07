@@ -74,12 +74,24 @@ public static class SnapshotCodec
         }
 
         if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(root, "schemaVersion", out var verEl)
-            || !verEl.TryGetInt32(out var version)
-            || version != SchemaConstants.CurrentSchemaVersion)
+            || verEl.ValueKind != JsonValueKind.Number
+            || !verEl.TryGetInt32(out var version))
         {
             var actual = verEl.ValueKind == JsonValueKind.Undefined ? "missing" : verEl.GetRawText();
             throw new InvalidDataException(
                 $"Unsupported snapshot schemaVersion '{actual}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
+        }
+
+        if (version == 1)
+        {
+            throw new InvalidDataException(
+                $"Snapshot uses legacy schemaVersion '1', which lacks hideout, globals, and bots sections required by schemaVersion '{SchemaConstants.CurrentSchemaVersion}'. Re-run 'spt-data-diff snapshot <spt-data-dir> <out.json.gz>' to regenerate the snapshot.");
+        }
+
+        if (version != SchemaConstants.CurrentSchemaVersion)
+        {
+            throw new InvalidDataException(
+                $"Unsupported snapshot schemaVersion '{version}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
         }
 
         var raw = root.Deserialize<SptSnapshot>(SerializerOptions)
@@ -220,6 +232,10 @@ public static class SnapshotCodec
             traders[tid] = validTrader with { Services = services };
         }
 
+        var hideout = Require(raw.Hideout, "hideout");
+        var globals = Require(raw.Globals, "globals");
+        var bots = Require(raw.Bots, "bots");
+
         return new SptSnapshot(
             SchemaVersion: raw.SchemaVersion,
             Locales: locales,
@@ -228,6 +244,9 @@ public static class SnapshotCodec
             Configs: configs,
             Locations: locations,
             Quests: quests,
-            Traders: traders);
+            Traders: traders,
+            Hideout: hideout,
+            Globals: globals,
+            Bots: bots);
     }
 }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using SptDataDiff.Core;
 using SptDataDiff.Core.Models;
 using SptDataDiff.Core.Resolution;
 
@@ -45,7 +46,7 @@ public sealed class CoreModelTests
         IReadOnlyDictionary<MongoId, QuestEntry>? quests = null,
         IReadOnlyDictionary<MongoId, TraderEntry>? traders = null) =>
         new(
-            SchemaVersion: 1,
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
             Locales: locales ?? new Dictionary<string, string>(StringComparer.Ordinal),
             Items: items ?? new Dictionary<MongoId, ItemTemplate>(),
             Economy: new EconomySection(
@@ -55,7 +56,10 @@ public sealed class CoreModelTests
             Configs: new Dictionary<string, JsonElement>(StringComparer.Ordinal),
             Locations: locations ?? new Dictionary<string, LocationData>(StringComparer.Ordinal),
             Quests: quests ?? new Dictionary<MongoId, QuestEntry>(),
-            Traders: traders ?? new Dictionary<MongoId, TraderEntry>());
+            Traders: traders ?? new Dictionary<MongoId, TraderEntry>(),
+            Hideout: HideoutSection.Empty,
+            Globals: GlobalsSection.Empty,
+            Bots: BotsSection.Empty);
 
     [Fact]
     public void MongoId_Validates_Normalizes_Compares_And_RoundTrips_Json()

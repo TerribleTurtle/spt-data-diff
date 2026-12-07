@@ -13,6 +13,9 @@ public enum DiffSectionKind
     Locations,
     Quests,
     Traders,
+    Hideout,
+    Globals,
+    Bots,
 }
 
 public sealed record DiffOptions

@@ -46,7 +46,10 @@ public static class SptDataLoader
             Configs: configs,
             Locations: locations,
             Quests: quests,
-            Traders: traders);
+            Traders: traders,
+            Hideout: HideoutSection.Empty,
+            Globals: GlobalsSection.Empty,
+            Bots: BotsSection.Empty);
     }
 }
 

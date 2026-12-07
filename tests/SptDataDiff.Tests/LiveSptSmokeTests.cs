@@ -17,16 +17,17 @@ public sealed class LiveSptSmokeTests
         }
 
         var tempSnapPath = Path.Combine(Path.GetTempPath(), $"spt_live_smoke_{Guid.NewGuid():N}.json.gz");
+        string? tempSpt50SnapPath = null;
         try
         {
             // 1. Snapshot live read-only SPT_Data to $TEMP
             var (snapExit, snapOut, snapErr) = RunCli("snapshot", sptDataDir, tempSnapPath);
             Assert.True(snapExit == 0, $"Live snapshot failed (exit {snapExit}): {snapErr}");
-            Assert.Contains("schemaVersion: 1", snapOut, StringComparison.Ordinal);
+            Assert.Contains("schemaVersion: 2", snapOut, StringComparison.Ordinal);
             Assert.True(File.Exists(tempSnapPath));
             Assert.True(new FileInfo(tempSnapPath).Length > 1024);
 
-            // 2. snap -> live dir parity across all 6 sections must have 0 false-positive diffs
+            // 2. snap -> live dir parity across all sections must have 0 false-positive diffs
             var (s2dExit, s2dOut, s2dErr) = RunCli("diff", tempSnapPath, sptDataDir, "--exit-code");
             Assert.True(s2dExit == 0, $"Live snap->dir parity failed (exit {s2dExit}):\n{s2dErr}\n{s2dOut}");
             Assert.Contains("No changes detected.", s2dOut, StringComparison.Ordinal);
@@ -36,37 +37,61 @@ public sealed class LiveSptSmokeTests
             Assert.True(d2sExit == 0, $"Live dir->snap JSON parity failed (exit {d2sExit}):\n{d2sErr}\n{d2sJson}");
             using (var parityDoc = JsonDocument.Parse(d2sJson))
             {
-                Assert.Equal(1, parityDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+                Assert.Equal(2, parityDoc.RootElement.GetProperty("schemaVersion").GetInt32());
             }
 
             // 4. Optional sibling mod impact check (e.g. ../keys-in-loot or SPT_MOD_SCAN_DIR)
             var modScanDir = ResolveOptionalModScanDir(repoRoot);
             if (modScanDir is not null)
             {
-                var (modExit, modJson, modErr) = RunCli(
-                    "diff",
-                    tempSnapPath,
-                    sptDataDir,
-                    "--scan-dir",
-                    modScanDir,
-                    "--parent",
-                    "Key",
-                    "--format",
-                    "json",
-                    "--exit-code");
+                var targetsSpt50 = ModTargetsSpt50(modScanDir);
+                var modSptDataDir = targetsSpt50
+                    ? ResolveLiveSpt50DataDir(repoRoot)
+                    : sptDataDir;
 
-                Assert.True(modExit == 0, $"Live mod scan parity failed (exit {modExit}):\n{modErr}\n{modJson}");
+                if (modSptDataDir is not null)
+                {
+                    string modSnapPath;
+                    if (targetsSpt50)
+                    {
+                        tempSpt50SnapPath = Path.Combine(Path.GetTempPath(), $"spt50_live_smoke_{Guid.NewGuid():N}.json.gz");
+                        var (snap50Exit, snap50Out, snap50Err) = RunCli("snapshot", modSptDataDir, tempSpt50SnapPath);
+                        Assert.True(snap50Exit == 0, $"Live SPT 5.0 snapshot failed (exit {snap50Exit}): {snap50Err}");
+                        Assert.Contains("schemaVersion: 2", snap50Out, StringComparison.Ordinal);
+                        Assert.True(File.Exists(tempSpt50SnapPath));
+                        Assert.True(new FileInfo(tempSpt50SnapPath).Length > 1024);
+                        modSnapPath = tempSpt50SnapPath;
+                    }
+                    else
+                    {
+                        modSnapPath = tempSnapPath;
+                    }
 
-                using var modDoc = JsonDocument.Parse(modJson);
-                Assert.Equal(0, modDoc.RootElement.GetProperty("unresolvedParentFilters").GetArrayLength());
-                var impact = modDoc.RootElement.GetProperty("impact");
-                var distinctCount = impact.GetProperty("distinctReferencedIdCount").GetInt32();
-                var verifiedCount = impact.GetProperty("verifiedIdCount").GetInt32();
-                var alertCount = impact.GetProperty("alerts").GetArrayLength();
+                    var (modExit, modJson, modErr) = RunCli(
+                        "diff",
+                        modSnapPath,
+                        modSptDataDir,
+                        "--scan-dir",
+                        modScanDir,
+                        "--parent",
+                        "Key",
+                        "--format",
+                        "json",
+                        "--exit-code");
 
-                Assert.True(distinctCount > 0, "Expected live mod scan directory to contain referenced 24-hex MongoIds.");
-                Assert.Equal(distinctCount, verifiedCount);
-                Assert.Equal(0, alertCount);
+                    Assert.True(modExit == 0, $"Live mod scan parity failed (exit {modExit}):\n{modErr}\n{modJson}");
+
+                    using var modDoc = JsonDocument.Parse(modJson);
+                    Assert.Equal(0, modDoc.RootElement.GetProperty("unresolvedParentFilters").GetArrayLength());
+                    var impact = modDoc.RootElement.GetProperty("impact");
+                    var distinctCount = impact.GetProperty("distinctReferencedIdCount").GetInt32();
+                    var verifiedCount = impact.GetProperty("verifiedIdCount").GetInt32();
+                    var alertCount = impact.GetProperty("alerts").GetArrayLength();
+
+                    Assert.True(distinctCount > 0, "Expected live mod scan directory to contain referenced 24-hex MongoIds.");
+                    Assert.Equal(distinctCount, verifiedCount);
+                    Assert.Equal(0, alertCount);
+                }
             }
         }
         finally
@@ -75,9 +100,18 @@ public sealed class LiveSptSmokeTests
             {
                 File.Delete(tempSnapPath);
             }
+
+            if (tempSpt50SnapPath is not null && File.Exists(tempSpt50SnapPath))
+            {
+                File.Delete(tempSpt50SnapPath);
+            }
         }
 
         Assert.False(File.Exists(tempSnapPath), "Temporary smoke snapshot in $TEMP must be deleted after verification.");
+        if (tempSpt50SnapPath is not null)
+        {
+            Assert.False(File.Exists(tempSpt50SnapPath), "Temporary SPT 5.0 smoke snapshot in $TEMP must be deleted after verification.");
+        }
     }
 
     private static string GetRepoRoot()
@@ -137,6 +171,37 @@ public sealed class LiveSptSmokeTests
 
         var siblingKeysInLoot = Path.GetFullPath(Path.Combine(repoRoot, "..", "keys-in-loot"));
         return Directory.Exists(siblingKeysInLoot) ? siblingKeysInLoot : null;
+    }
+
+    private static bool ModTargetsSpt50(string modScanDir)
+    {
+        var propsPath = Path.Combine(modScanDir, "Directory.Build.props");
+        if (!File.Exists(propsPath))
+        {
+            return false;
+        }
+
+        var propsText = File.ReadAllText(propsPath);
+        return propsText.Contains("<SptPackageVersion>5.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ResolveLiveSpt50DataDir(string repoRoot)
+    {
+        var envPath = ReadEnvOrDotEnv(repoRoot, "SPT_50_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(envPath))
+        {
+            var resolvedEnv = Path.IsPathRooted(envPath)
+                ? Path.GetFullPath(envPath)
+                : Path.GetFullPath(Path.Combine(repoRoot, envPath));
+            if (IsValidSptDataDir(resolvedEnv))
+            {
+                return resolvedEnv;
+            }
+        }
+
+        var relativeCandidate = Path.GetFullPath(
+            Path.Combine(repoRoot, "..", "..", "oss", "server-csharp", "Libraries", "SPTushonka.Server.Assets", "SPT_Data"));
+        return IsValidSptDataDir(relativeCandidate) ? relativeCandidate : null;
     }
 
     private static bool IsValidSptDataDir(string path) =>

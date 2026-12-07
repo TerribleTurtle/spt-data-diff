@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SptDataDiff.Core;
 using SptDataDiff.Core.Diffing;
 using SptDataDiff.Core.Loading;
 using SptDataDiff.Core.Models;
@@ -48,7 +49,7 @@ public sealed class ItemsEconomyConfigsDiffTests
         EconomySection? economy = null,
         IReadOnlyDictionary<string, JsonElement>? configs = null) =>
         new(
-            SchemaVersion: 1,
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
             Locales: locales ?? new Dictionary<string, string>(StringComparer.Ordinal),
             Items: items ?? new Dictionary<MongoId, ItemTemplate>(),
             Economy: economy ?? new EconomySection(
@@ -58,7 +59,10 @@ public sealed class ItemsEconomyConfigsDiffTests
             Configs: configs ?? new Dictionary<string, JsonElement>(StringComparer.Ordinal),
             Locations: new Dictionary<string, LocationData>(StringComparer.Ordinal),
             Quests: new Dictionary<MongoId, QuestEntry>(),
-            Traders: new Dictionary<MongoId, TraderEntry>());
+            Traders: new Dictionary<MongoId, TraderEntry>(),
+            Hideout: HideoutSection.Empty,
+            Globals: GlobalsSection.Empty,
+            Bots: BotsSection.Empty);
 
     [Fact]
     public void JsonElementDiffer_Treats_Integer_And_Float_Parity_Equal_And_Diffs_Item_Props_Sets()

@@ -1,6 +1,6 @@
 {
-  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v1.schema.json",
-  "schemaVersion": 1,
+  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json",
+  "schemaVersion": 2,
   // Mod source directories scanned for 24-hex MongoId references (resolved from this file's folder).
   // Omitting "excludeDirs" keeps the defaults: .*, bin, obj, dist, node_modules, schemas, tools, tests, *Tests*.
   "scanDirs": ["."],

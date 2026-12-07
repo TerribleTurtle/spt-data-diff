@@ -289,8 +289,12 @@ public sealed class ImpactAnalyzerTests
         var snapA = SptDataLoader.LoadFromDirectory(dirA);
         var rawSnapB = SptDataLoader.LoadFromDirectory(dirB);
 
-        // Reject unsupported schemaVersion
-        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse("""{ "schemaVersion": 2 }"""));
+        // Accept schemaVersion 1 and 2; reject <1 and >2
+        Assert.Equal(1, WatchProfileLoader.Parse("""{ "schemaVersion": 1 }""").SchemaVersion);
+        Assert.Equal(2, WatchProfileLoader.Parse("""{ "schemaVersion": 2 }""").SchemaVersion);
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse("""{ "schemaVersion": 0 }"""));
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse("""{ "schemaVersion": -1 }"""));
+        Assert.Throws<InvalidDataException>(() => WatchProfileLoader.Parse("""{ "schemaVersion": 3 }"""));
 
         // Add a brand-new key item under MechKeyNodeId in snapB, mutate RigItemId's Grids, and mutate hideout.json config!
         var brandNewKeyId = FakeId(0x7777);
@@ -415,24 +419,50 @@ public sealed class ImpactAnalyzerTests
     }
 
     [Fact]
-    public void ImpactAnalyzer_Rejects_InMemory_WatchProfile_With_Unsupported_SchemaVersion()
+    public void ImpactAnalyzer_Accepts_V1_And_V2_InMemory_WatchProfiles_And_Rejects_OutOfRange_SchemaVersions_With_SourceLabel()
     {
         using var builder = new TestSptDataBuilder();
         var snap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
 
-        var badProfile = new WatchProfile(
-            SchemaVersion: 99,
-            ScanDirs: [],
-            ExcludeDirs: null,
-            WatchedParents: [],
-            WatchedIds: [],
-            WatchedProps: [],
-            WatchedConfigs: []);
-
-        Assert.Throws<InvalidDataException>(() => SptDiffEngine.Diff(snap, snap, new DiffOptions
+        foreach (var supportedVer in new[] { 1, 2 })
         {
-            WatchProfile = badProfile,
-        }));
+            var validProfile = new WatchProfile(
+                SchemaVersion: supportedVer,
+                ScanDirs: [],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [],
+                WatchedProps: [],
+                WatchedConfigs: []);
+
+            var report = SptDiffEngine.Diff(snap, snap, new DiffOptions { WatchProfile = validProfile });
+            Assert.NotNull(report.Impact);
+        }
+
+        foreach (var badVer in new[] { -1, 0, 3, 99 })
+        {
+            var badInMemory = new WatchProfile(
+                SchemaVersion: badVer,
+                ScanDirs: [],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [],
+                WatchedProps: [],
+                WatchedConfigs: []);
+
+            var inMemEx = Assert.Throws<InvalidDataException>(() => SptDiffEngine.Diff(snap, snap, new DiffOptions
+            {
+                WatchProfile = badInMemory,
+            }));
+            Assert.Contains("<in-memory>", inMemEx.Message, StringComparison.Ordinal);
+
+            var badWithSource = badInMemory with { SourcePath = @"C:\mods\Custom\mod.watch.jsonc" };
+            var srcEx = Assert.Throws<InvalidDataException>(() => SptDiffEngine.Diff(snap, snap, new DiffOptions
+            {
+                WatchProfile = badWithSource,
+            }));
+            Assert.Contains(@"C:\mods\Custom\mod.watch.jsonc", srcEx.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -658,6 +688,7 @@ public sealed class ImpactAnalyzerTests
 
         Assert.Equal(["10000000000000000000dead", "10000000000000000000beef"], parsed.IgnoredIds);
         Assert.Empty(WatchProfileLoader.Parse("""{"schemaVersion":1}""", sourcePath).IgnoredIds!);
+        Assert.Equal(2, WatchProfileLoader.Parse("""{"schemaVersion":2}""", sourcePath).SchemaVersion);
 
         // Every InvalidDataException path includes sourcePath
         string[] invalidPayloads =
@@ -665,7 +696,8 @@ public sealed class ImpactAnalyzerTests
             "{ broken json",
             "[]",
             """{"$schema":123,"schemaVersion":1}""",
-            """{"schemaVersion":2}""",
+            """{"schemaVersion":0}""",
+            """{"schemaVersion":3}""",
             """{"schemaVersion":1,"ignoredIds":null}""",
             """{"schemaVersion":1,"ignoredIds":"not-array"}""",
             """{"schemaVersion":1,"ignoredIds":[123]}""",

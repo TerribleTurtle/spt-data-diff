@@ -474,8 +474,11 @@ internal static class CliOptionsParser
             "locations" => DiffSectionKind.Locations,
             "quests" => DiffSectionKind.Quests,
             "traders" => DiffSectionKind.Traders,
+            "hideout" => DiffSectionKind.Hideout,
+            "globals" => DiffSectionKind.Globals,
+            "bots" => DiffSectionKind.Bots,
             _ => throw new CliUsageException(
-                $"Unknown section '{raw}'. Valid sections: items, economy, configs, locations, quests, traders."),
+                $"Unknown section '{raw}'. Valid sections: items, economy, configs, locations, quests, traders, hideout, globals, bots."),
         };
 
     private static double ParseNonNegativeDouble(string raw, string optionName)

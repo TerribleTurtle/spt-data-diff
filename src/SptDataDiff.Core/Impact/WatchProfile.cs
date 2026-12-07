@@ -89,11 +89,12 @@ public static class WatchProfileLoader
             if (!root.TryGetProperty("schemaVersion", out var verEl)
                 || verEl.ValueKind != JsonValueKind.Number
                 || !verEl.TryGetInt32(out var schemaVersion)
-                || schemaVersion != SchemaConstants.CurrentSchemaVersion)
+                || schemaVersion < SchemaConstants.MinSupportedWatchProfileSchemaVersion
+                || schemaVersion > SchemaConstants.CurrentSchemaVersion)
             {
                 var actual = verEl.ValueKind == JsonValueKind.Undefined ? "missing" : verEl.GetRawText();
                 throw new InvalidDataException(
-                    $"Unsupported watch profile schemaVersion '{actual}' in '{sourceLabel}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
+                    $"Unsupported watch profile schemaVersion '{actual}' in '{sourceLabel}'. Expected '{SchemaConstants.MinSupportedWatchProfileSchemaVersion}'..'{SchemaConstants.CurrentSchemaVersion}'.");
             }
 
             var baseDir = !string.IsNullOrWhiteSpace(sourcePath)

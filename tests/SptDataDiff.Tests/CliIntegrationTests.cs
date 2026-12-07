@@ -28,7 +28,7 @@ public sealed class CliIntegrationTests
             var (snapExit1, snapOut1, snapErr1) = RunCli("snapshot", beforeDir, beforeSnap);
             Assert.Equal(0, snapExit1);
             Assert.Empty(snapErr1);
-            Assert.Contains("schemaVersion: 1", snapOut1, StringComparison.Ordinal);
+            Assert.Contains("schemaVersion: 2", snapOut1, StringComparison.Ordinal);
             Assert.True(File.Exists(beforeSnap));
 
             // 2. snapshot afterDir --out afterSnap (exit 0)
@@ -65,7 +65,25 @@ public sealed class CliIntegrationTests
             Assert.True(File.Exists(jsonOutPath));
 
             using var jsonDoc = JsonDocument.Parse(File.ReadAllText(jsonOutPath, Encoding.UTF8));
-            Assert.Equal(1, jsonDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(2, jsonDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(jsonDoc.RootElement.TryGetProperty("hideout", out _));
+            Assert.True(jsonDoc.RootElement.TryGetProperty("globals", out _));
+            Assert.True(jsonDoc.RootElement.TryGetProperty("bots", out _));
+
+            // 5b. --section hideout,globals,bots filters strictly to the 3 new sections
+            var (tier2Exit, tier2Md, tier2Err) = RunCli(
+                "diff",
+                beforeSnap,
+                afterSnap,
+                "--section",
+                "hideout,globals,bots",
+                "--exit-code");
+            Assert.Equal(0, tier2Exit);
+            Assert.Empty(tier2Err);
+            Assert.DoesNotContain("| Items |", tier2Md, StringComparison.Ordinal);
+            Assert.Contains("| Hideout | No changes |", tier2Md, StringComparison.Ordinal);
+            Assert.Contains("| Globals | No changes |", tier2Md, StringComparison.Ordinal);
+            Assert.Contains("| Bots | No changes |", tier2Md, StringComparison.Ordinal);
 
             // 6. Safety: writing inside an input SPT_Data directory or overwriting an input snapshot exits 2
             var (insideSptExit, _, insideSptErr) = RunCli("snapshot", beforeDir, Path.Combine(beforeDir, "nested.json.gz"));
@@ -226,23 +244,36 @@ public sealed class CliIntegrationTests
     }
 
     [Fact]
-    public void Diff_With_Partial_SchemaVersion1_Snapshot_Exits_Two_With_Stderr_Message()
+    public void Diff_With_Legacy_SchemaVersion1_Or_Partial_SchemaVersion2_Snapshot_Exits_Two_With_Actionable_Stderr()
     {
         using var builder = new TestSptDataBuilder();
         var liveDir = builder.BuildDefaultDataset();
-        var partialSnapPath = Path.Combine(builder.RootDirectory, "partial.json.gz");
+        var legacyV1SnapPath = Path.Combine(builder.RootDirectory, "legacy_v1.json.gz");
 
-        using (var fs = File.Create(partialSnapPath))
+        using (var fs = File.Create(legacyV1SnapPath))
         using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest))
         {
             gz.Write(Encoding.UTF8.GetBytes("{\"schemaVersion\":1}"));
         }
 
-        var (exitCode, stdout, stderr) = RunCli("diff", partialSnapPath, liveDir);
+        var (exitCode, stdout, stderr) = RunCli("diff", legacyV1SnapPath, liveDir);
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
         Assert.Contains("Error:", stderr, StringComparison.Ordinal);
+        Assert.Contains("spt-data-diff snapshot <spt-data-dir> <out.json.gz>", stderr, StringComparison.Ordinal);
+
+        var partialV2SnapPath = Path.Combine(builder.RootDirectory, "partial_v2.json.gz");
+        using (var fs = File.Create(partialV2SnapPath))
+        using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest))
+        {
+            gz.Write(Encoding.UTF8.GetBytes("{\"schemaVersion\":2}"));
+        }
+
+        var (exitCode2, stdout2, stderr2) = RunCli("diff", partialV2SnapPath, liveDir);
+        Assert.Equal(2, exitCode2);
+        Assert.Empty(stdout2);
+        Assert.Contains("Error:", stderr2, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -387,13 +418,13 @@ public sealed class CliIntegrationTests
             var (initExit, initOut, initErr) = RunCli("init", modDir);
             Assert.Equal(0, initExit);
             Assert.Empty(initErr);
-            Assert.Contains("schemaVersion: 1", initOut, StringComparison.Ordinal);
+            Assert.Contains("schemaVersion: 2", initOut, StringComparison.Ordinal);
 
             var expectedWatchPath = Path.Combine(modDir, "mod.watch.jsonc");
             Assert.True(File.Exists(expectedWatchPath));
 
             var loaded = WatchProfileLoader.Load(expectedWatchPath);
-            Assert.Equal(1, loaded.SchemaVersion);
+            Assert.Equal(2, loaded.SchemaVersion);
             Assert.Null(loaded.ExcludeDirs);
             Assert.Single(loaded.ScanDirs);
             Assert.Empty(loaded.WatchedParents);

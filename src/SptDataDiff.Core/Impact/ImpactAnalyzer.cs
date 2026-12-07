@@ -190,10 +190,11 @@ public static class ImpactAnalyzer
         }
 
         var sourceLabel = string.IsNullOrWhiteSpace(profile.SourcePath) ? "<in-memory>" : profile.SourcePath;
-        if (profile.SchemaVersion != SchemaConstants.CurrentSchemaVersion)
+        if (profile.SchemaVersion < SchemaConstants.MinSupportedWatchProfileSchemaVersion
+            || profile.SchemaVersion > SchemaConstants.CurrentSchemaVersion)
         {
             throw new InvalidDataException(
-                $"Unsupported watch profile schemaVersion '{profile.SchemaVersion}' in '{sourceLabel}'. Expected '{SchemaConstants.CurrentSchemaVersion}'.");
+                $"Unsupported watch profile schemaVersion '{profile.SchemaVersion}' in '{sourceLabel}'. Expected '{SchemaConstants.MinSupportedWatchProfileSchemaVersion}'..'{SchemaConstants.CurrentSchemaVersion}'.");
         }
 
         var ignoredSet = new HashSet<MongoId>();

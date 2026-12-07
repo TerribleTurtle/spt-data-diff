@@ -1,0 +1,1285 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/diff-report.v2.schema.json",
+  "title": "spt-data-diff DiffReport (v2)",
+  "description": "Semantic diff and mod impact report (schemaVersion 2) emitted by spt-data-diff for Single Player Tarkov (SPT_Data).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "parentFilters",
+    "unresolvedParentFilters"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 2
+    },
+    "parentFilters": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unresolvedParentFilters": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "items": {
+      "anyOf": [
+        { "$ref": "#/$defs/itemsDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "economy": {
+      "anyOf": [
+        { "$ref": "#/$defs/economyDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "configs": {
+      "anyOf": [
+        { "$ref": "#/$defs/configsDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "locations": {
+      "anyOf": [
+        { "$ref": "#/$defs/locationsDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "quests": {
+      "anyOf": [
+        { "$ref": "#/$defs/questsDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "traders": {
+      "anyOf": [
+        { "$ref": "#/$defs/tradersDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "hideout": {
+      "anyOf": [
+        { "$ref": "#/$defs/hideoutDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "globals": {
+      "anyOf": [
+        { "$ref": "#/$defs/globalsDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "bots": {
+      "anyOf": [
+        { "$ref": "#/$defs/botsDiffSection" },
+        { "type": "null" }
+      ]
+    },
+    "impact": {
+      "anyOf": [
+        { "$ref": "#/$defs/impactReport" },
+        { "type": "null" }
+      ]
+    }
+  },
+  "$defs": {
+    "mongoId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{24}$"
+    },
+    "nullableMongoId": {
+      "anyOf": [
+        { "$ref": "#/$defs/mongoId" },
+        { "type": "null" }
+      ]
+    },
+    "nullableString": {
+      "type": ["string", "null"]
+    },
+    "nullableNumber": {
+      "type": ["number", "null"]
+    },
+    "nullableInteger": {
+      "type": ["integer", "null"]
+    },
+    "nullableBoolean": {
+      "type": ["boolean", "null"]
+    },
+    "jsonChangeKind": {
+      "type": "string",
+      "enum": [
+        "Added",
+        "Removed",
+        "Modified",
+        "SetChanged",
+        "MultisetChanged"
+      ]
+    },
+    "multisetCountDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["element", "beforeCount", "afterCount"],
+      "properties": {
+        "element": { "type": "string" },
+        "beforeCount": { "type": "integer" },
+        "afterCount": { "type": "integer" }
+      }
+    },
+    "jsonValueChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind"],
+      "properties": {
+        "path": { "type": "string" },
+        "kind": { "$ref": "#/$defs/jsonChangeKind" },
+        "beforeValue": {},
+        "afterValue": {},
+        "setAdded": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+            { "type": "null" }
+          ]
+        },
+        "setRemoved": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+            { "type": "null" }
+          ]
+        },
+        "multisetDeltas": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/multisetCountDelta" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "scalarFieldChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field"],
+      "properties": {
+        "field": { "type": "string" },
+        "before": { "$ref": "#/$defs/nullableString" },
+        "after": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "mongoIdSetDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/mongoId" } }
+      }
+    },
+    "itemSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "displayName", "shortName", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "name": { "type": "string" },
+        "displayName": { "type": "string" },
+        "shortName": { "type": "string" },
+        "type": { "type": "string" },
+        "parentId": { "$ref": "#/$defs/nullableMongoId" },
+        "parentDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "itemModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "displayName", "shortName", "type", "spineChanges", "propsChanges"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "name": { "type": "string" },
+        "displayName": { "type": "string" },
+        "shortName": { "type": "string" },
+        "type": { "type": "string" },
+        "spineChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "propsChanges": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } }
+      }
+    },
+    "itemsDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/itemSummaryEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/itemSummaryEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/itemModification" } }
+      }
+    },
+    "handbookCategoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "parentId": { "$ref": "#/$defs/nullableMongoId" },
+        "parentDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "handbookCategoryModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "beforeParentId": { "$ref": "#/$defs/nullableMongoId" },
+        "beforeParentDisplayName": { "$ref": "#/$defs/nullableString" },
+        "afterParentId": { "$ref": "#/$defs/nullableMongoId" },
+        "afterParentDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "priceDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after", "absoluteDelta"],
+      "properties": {
+        "before": { "type": "number" },
+        "after": { "type": "number" },
+        "absoluteDelta": { "type": "number" },
+        "percentDelta": { "$ref": "#/$defs/nullableNumber" }
+      }
+    },
+    "handbookItemEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "categoryId", "categoryDisplayName", "price"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "categoryId": { "$ref": "#/$defs/mongoId" },
+        "categoryDisplayName": { "type": "string" },
+        "price": { "type": "number" }
+      }
+    },
+    "handbookItemModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "categoryMove": {
+          "anyOf": [
+            { "$ref": "#/$defs/handbookCategoryModification" },
+            { "type": "null" }
+          ]
+        },
+        "priceChange": {
+          "anyOf": [
+            { "$ref": "#/$defs/priceDelta" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "fleaPriceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "price"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "price": { "type": "number" }
+      }
+    },
+    "fleaPriceModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "priceChange"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "priceChange": { "$ref": "#/$defs/priceDelta" }
+      }
+    },
+    "economyDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "addedCategories",
+        "removedCategories",
+        "modifiedCategories",
+        "addedHandbookItems",
+        "removedHandbookItems",
+        "modifiedHandbookItems",
+        "addedFleaPrices",
+        "removedFleaPrices",
+        "modifiedFleaPrices"
+      ],
+      "properties": {
+        "addedCategories": { "type": "array", "items": { "$ref": "#/$defs/handbookCategoryEntry" } },
+        "removedCategories": { "type": "array", "items": { "$ref": "#/$defs/handbookCategoryEntry" } },
+        "modifiedCategories": { "type": "array", "items": { "$ref": "#/$defs/handbookCategoryModification" } },
+        "addedHandbookItems": { "type": "array", "items": { "$ref": "#/$defs/handbookItemEntry" } },
+        "removedHandbookItems": { "type": "array", "items": { "$ref": "#/$defs/handbookItemEntry" } },
+        "modifiedHandbookItems": { "type": "array", "items": { "$ref": "#/$defs/handbookItemModification" } },
+        "addedFleaPrices": { "type": "array", "items": { "$ref": "#/$defs/fleaPriceEntry" } },
+        "removedFleaPrices": { "type": "array", "items": { "$ref": "#/$defs/fleaPriceEntry" } },
+        "modifiedFleaPrices": { "type": "array", "items": { "$ref": "#/$defs/fleaPriceModification" } }
+      }
+    },
+    "configFileDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fileName", "changes"],
+      "properties": {
+        "fileName": { "type": "string" },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/jsonValueChange" } }
+      }
+    },
+    "configsDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addedFiles", "removedFiles", "modifiedFiles"],
+      "properties": {
+        "addedFiles": { "type": "array", "items": { "type": "string" } },
+        "removedFiles": { "type": "array", "items": { "type": "string" } },
+        "modifiedFiles": { "type": "array", "items": { "$ref": "#/$defs/configFileDiff" } }
+      }
+    },
+    "locationSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mapKey", "displayName", "enabled"],
+      "properties": {
+        "mapKey": { "type": "string" },
+        "displayName": { "type": "string" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "locationBaseDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scalarChanges", "accessKeys", "accessKeysPvE"],
+      "properties": {
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "accessKeys": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "accessKeysPvE": { "$ref": "#/$defs/mongoIdSetDiff" }
+      }
+    },
+    "staticPoolItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relativeProbability", "share"],
+      "properties": {
+        "relativeProbability": { "type": "number" },
+        "share": { "type": "number" }
+      }
+    },
+    "staticPoolItemEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "relativeProbability", "share"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "relativeProbability": { "type": "number" },
+        "share": { "type": "number" },
+        "expectedPerContainer": { "$ref": "#/$defs/nullableNumber" }
+      }
+    },
+    "staticPoolItemModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "before", "after"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "before": { "$ref": "#/$defs/staticPoolItem" },
+        "after": { "$ref": "#/$defs/staticPoolItem" },
+        "beforeExpectedPerContainer": { "$ref": "#/$defs/nullableNumber" },
+        "afterExpectedPerContainer": { "$ref": "#/$defs/nullableNumber" }
+      }
+    },
+    "staticContainerPoolEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["containerId", "containerDisplayName", "expectedItemCount", "totalPoolWeight", "items"],
+      "properties": {
+        "containerId": { "$ref": "#/$defs/mongoId" },
+        "containerDisplayName": { "type": "string" },
+        "expectedItemCount": { "type": "number" },
+        "totalPoolWeight": { "type": "number" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemEntry" } }
+      }
+    },
+    "staticContainerPoolModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "containerId",
+        "containerDisplayName",
+        "beforeExpectedItemCount",
+        "afterExpectedItemCount",
+        "beforeTotalPoolWeight",
+        "afterTotalPoolWeight",
+        "distributionChanged",
+        "addedItems",
+        "removedItems",
+        "modifiedItems"
+      ],
+      "properties": {
+        "containerId": { "$ref": "#/$defs/mongoId" },
+        "containerDisplayName": { "type": "string" },
+        "beforeExpectedItemCount": { "type": "number" },
+        "afterExpectedItemCount": { "type": "number" },
+        "beforeTotalPoolWeight": { "type": "number" },
+        "afterTotalPoolWeight": { "type": "number" },
+        "distributionChanged": { "type": "boolean" },
+        "addedItems": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemEntry" } },
+        "removedItems": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemEntry" } },
+        "modifiedItems": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemModification" } }
+      }
+    },
+    "staticLootDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addedContainers", "removedContainers", "modifiedContainers"],
+      "properties": {
+        "addedContainers": { "type": "array", "items": { "$ref": "#/$defs/staticContainerPoolEntry" } },
+        "removedContainers": { "type": "array", "items": { "$ref": "#/$defs/staticContainerPoolEntry" } },
+        "modifiedContainers": { "type": "array", "items": { "$ref": "#/$defs/staticContainerPoolModification" } }
+      }
+    },
+    "staticAmmoCaliberEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caliber", "items"],
+      "properties": {
+        "caliber": { "type": "string" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemEntry" } }
+      }
+    },
+    "staticAmmoCaliberModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caliber", "addedItems", "removedItems", "modifiedItems"],
+      "properties": {
+        "caliber": { "type": "string" },
+        "addedItems": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemEntry" } },
+        "removedItems": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemEntry" } },
+        "modifiedItems": { "type": "array", "items": { "$ref": "#/$defs/staticPoolItemModification" } }
+      }
+    },
+    "staticAmmoDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addedCalibers", "removedCalibers", "modifiedCalibers"],
+      "properties": {
+        "addedCalibers": { "type": "array", "items": { "$ref": "#/$defs/staticAmmoCaliberEntry" } },
+        "removedCalibers": { "type": "array", "items": { "$ref": "#/$defs/staticAmmoCaliberEntry" } },
+        "modifiedCalibers": { "type": "array", "items": { "$ref": "#/$defs/staticAmmoCaliberModification" } }
+      }
+    },
+    "canonicalLootItemNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slotId", "tpl", "stackCount", "children"],
+      "properties": {
+        "slotId": { "type": "string" },
+        "tpl": { "$ref": "#/$defs/mongoId" },
+        "stackCount": { "type": "integer" },
+        "fireMode": { "$ref": "#/$defs/nullableString" },
+        "folded": { "$ref": "#/$defs/nullableBoolean" },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/canonicalLootItemNode" } }
+      }
+    },
+    "looseChildTreeVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["childTree", "variantCount"],
+      "properties": {
+        "childTree": { "type": "array", "items": { "$ref": "#/$defs/canonicalLootItemNode" } },
+        "variantCount": { "type": "integer" }
+      }
+    },
+    "looseSpawnSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spawnpointCount",
+        "alwaysSpawnCount",
+        "totalRelWeight",
+        "expectedSpawns",
+        "expectedUnits",
+        "maxProbability",
+        "childVariants"
+      ],
+      "properties": {
+        "spawnpointCount": { "type": "integer" },
+        "alwaysSpawnCount": { "type": "integer" },
+        "totalRelWeight": { "type": "number" },
+        "expectedSpawns": { "type": "number" },
+        "expectedUnits": { "type": "number" },
+        "maxProbability": { "type": "number" },
+        "childVariants": { "type": "array", "items": { "$ref": "#/$defs/looseChildTreeVariant" } }
+      }
+    },
+    "looseSpawnEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "summary"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "summary": { "$ref": "#/$defs/looseSpawnSummary" }
+      }
+    },
+    "looseSpawnModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "before", "after"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "before": { "$ref": "#/$defs/looseSpawnSummary" },
+        "after": { "$ref": "#/$defs/looseSpawnSummary" }
+      }
+    },
+    "forcedSpawnSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pointCount", "alwaysSpawnCount", "expectedSpawns", "expectedUnits"],
+      "properties": {
+        "pointCount": { "type": "integer" },
+        "alwaysSpawnCount": { "type": "integer" },
+        "expectedSpawns": { "type": "number" },
+        "expectedUnits": { "type": "number" }
+      }
+    },
+    "forcedSpawnEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "summary"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "summary": { "$ref": "#/$defs/forcedSpawnSummary" }
+      }
+    },
+    "forcedSpawnModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "before", "after"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "before": { "$ref": "#/$defs/forcedSpawnSummary" },
+        "after": { "$ref": "#/$defs/forcedSpawnSummary" }
+      }
+    },
+    "looseLootDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "addedSpawnpoints",
+        "removedSpawnpoints",
+        "modifiedSpawnpoints",
+        "addedForced",
+        "removedForced",
+        "modifiedForced"
+      ],
+      "properties": {
+        "addedSpawnpoints": { "type": "array", "items": { "$ref": "#/$defs/looseSpawnEntry" } },
+        "removedSpawnpoints": { "type": "array", "items": { "$ref": "#/$defs/looseSpawnEntry" } },
+        "modifiedSpawnpoints": { "type": "array", "items": { "$ref": "#/$defs/looseSpawnModification" } },
+        "addedForced": { "type": "array", "items": { "$ref": "#/$defs/forcedSpawnEntry" } },
+        "removedForced": { "type": "array", "items": { "$ref": "#/$defs/forcedSpawnEntry" } },
+        "modifiedForced": { "type": "array", "items": { "$ref": "#/$defs/forcedSpawnModification" } }
+      }
+    },
+    "staticWeaponEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rootTpl", "children"],
+      "properties": {
+        "rootTpl": { "$ref": "#/$defs/mongoId" },
+        "fireMode": { "$ref": "#/$defs/nullableString" },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/canonicalLootItemNode" } }
+      }
+    },
+    "staticWeaponCountDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["weapon", "displayName", "beforeCount", "afterCount"],
+      "properties": {
+        "weapon": { "$ref": "#/$defs/staticWeaponEntry" },
+        "displayName": { "type": "string" },
+        "beforeCount": { "type": "integer" },
+        "afterCount": { "type": "integer" }
+      }
+    },
+    "staticContainerTplSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["totalCount", "alwaysSpawnCount", "sumProbability"],
+      "properties": {
+        "totalCount": { "type": "integer" },
+        "alwaysSpawnCount": { "type": "integer" },
+        "sumProbability": { "type": "number" }
+      }
+    },
+    "staticContainerCountEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["containerId", "displayName", "summary"],
+      "properties": {
+        "containerId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "summary": { "$ref": "#/$defs/staticContainerTplSummary" }
+      }
+    },
+    "staticContainerCountModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["containerId", "displayName", "before", "after"],
+      "properties": {
+        "containerId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "before": { "$ref": "#/$defs/staticContainerTplSummary" },
+        "after": { "$ref": "#/$defs/staticContainerTplSummary" }
+      }
+    },
+    "staticForcedEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["containerId", "itemTpl"],
+      "properties": {
+        "containerId": { "type": "string" },
+        "containerTpl": { "$ref": "#/$defs/nullableMongoId" },
+        "itemTpl": { "$ref": "#/$defs/mongoId" }
+      }
+    },
+    "staticForcedCountDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["forced", "itemDisplayName", "beforeCount", "afterCount"],
+      "properties": {
+        "forced": { "$ref": "#/$defs/staticForcedEntry" },
+        "itemDisplayName": { "type": "string" },
+        "containerDisplayName": { "$ref": "#/$defs/nullableString" },
+        "beforeCount": { "type": "integer" },
+        "afterCount": { "type": "integer" }
+      }
+    },
+    "staticContainersDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["weaponDeltas", "addedContainers", "removedContainers", "modifiedContainers", "forcedDeltas"],
+      "properties": {
+        "weaponDeltas": { "type": "array", "items": { "$ref": "#/$defs/staticWeaponCountDelta" } },
+        "addedContainers": { "type": "array", "items": { "$ref": "#/$defs/staticContainerCountEntry" } },
+        "removedContainers": { "type": "array", "items": { "$ref": "#/$defs/staticContainerCountEntry" } },
+        "modifiedContainers": { "type": "array", "items": { "$ref": "#/$defs/staticContainerCountModification" } },
+        "forcedDeltas": { "type": "array", "items": { "$ref": "#/$defs/staticForcedCountDelta" } }
+      }
+    },
+    "locationModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mapKey", "displayName"],
+      "properties": {
+        "mapKey": { "type": "string" },
+        "displayName": { "type": "string" },
+        "base": {
+          "anyOf": [
+            { "$ref": "#/$defs/locationBaseDiff" },
+            { "type": "null" }
+          ]
+        },
+        "staticLoot": {
+          "anyOf": [
+            { "$ref": "#/$defs/staticLootDiff" },
+            { "type": "null" }
+          ]
+        },
+        "staticAmmo": {
+          "anyOf": [
+            { "$ref": "#/$defs/staticAmmoDiff" },
+            { "type": "null" }
+          ]
+        },
+        "looseLoot": {
+          "anyOf": [
+            { "$ref": "#/$defs/looseLootDiff" },
+            { "type": "null" }
+          ]
+        },
+        "staticContainers": {
+          "anyOf": [
+            { "$ref": "#/$defs/staticContainersDiff" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "locationsDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addedMaps", "removedMaps", "modifiedMaps"],
+      "properties": {
+        "addedMaps": { "type": "array", "items": { "$ref": "#/$defs/locationSummaryEntry" } },
+        "removedMaps": { "type": "array", "items": { "$ref": "#/$defs/locationSummaryEntry" } },
+        "modifiedMaps": { "type": "array", "items": { "$ref": "#/$defs/locationModification" } }
+      }
+    },
+    "questSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "traderId", "traderDisplayName", "locationDisplayName", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "traderId": { "$ref": "#/$defs/mongoId" },
+        "traderDisplayName": { "type": "string" },
+        "locationDisplayName": { "type": "string" },
+        "type": { "type": "string" }
+      }
+    },
+    "questCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "conditionType", "targets", "counterConditions", "visibilityConditions", "extraProps"],
+      "properties": {
+        "id": { "type": "string" },
+        "conditionType": { "type": "string" },
+        "targets": { "type": "array", "items": { "type": "string" } },
+        "value": { "$ref": "#/$defs/nullableNumber" },
+        "compareMethod": { "$ref": "#/$defs/nullableString" },
+        "onlyFoundInRaid": { "$ref": "#/$defs/nullableBoolean" },
+        "counterConditions": { "type": "array", "items": { "$ref": "#/$defs/questCondition" } },
+        "visibilityConditions": { "type": "array", "items": { "$ref": "#/$defs/questCondition" } },
+        "extraProps": { "type": "object" }
+      }
+    },
+    "questConditionModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conditionId", "before", "after"],
+      "properties": {
+        "conditionId": { "type": "string" },
+        "before": { "$ref": "#/$defs/questCondition" },
+        "after": { "$ref": "#/$defs/questCondition" }
+      }
+    },
+    "questConditionStageDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/questCondition" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/questCondition" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/questConditionModification" } }
+      }
+    },
+    "questRewardItemUpd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stackObjectsCount": { "$ref": "#/$defs/nullableInteger" },
+        "spawnedInSession": { "$ref": "#/$defs/nullableBoolean" },
+        "fireMode": { "$ref": "#/$defs/nullableString" },
+        "folded": { "$ref": "#/$defs/nullableBoolean" },
+        "repairableDurability": { "$ref": "#/$defs/nullableNumber" },
+        "repairableMaxDurability": { "$ref": "#/$defs/nullableNumber" }
+      }
+    },
+    "questRewardItemNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tpl", "children"],
+      "properties": {
+        "tpl": { "$ref": "#/$defs/mongoId" },
+        "slotId": { "$ref": "#/$defs/nullableString" },
+        "upd": {
+          "anyOf": [
+            { "$ref": "#/$defs/questRewardItemUpd" },
+            { "type": "null" }
+          ]
+        },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/questRewardItemNode" } }
+      }
+    },
+    "questReward": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "items"],
+      "properties": {
+        "type": { "type": "string" },
+        "target": { "$ref": "#/$defs/nullableString" },
+        "traderId": { "$ref": "#/$defs/nullableString" },
+        "loyaltyLevel": { "$ref": "#/$defs/nullableInteger" },
+        "findInRaid": { "$ref": "#/$defs/nullableBoolean" },
+        "isEncoded": { "$ref": "#/$defs/nullableBoolean" },
+        "value": { "$ref": "#/$defs/nullableNumber" },
+        "message": { "$ref": "#/$defs/nullableString" },
+        "isHidden": { "$ref": "#/$defs/nullableBoolean" },
+        "unknown": { "$ref": "#/$defs/nullableBoolean" },
+        "gameMode": {
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        },
+        "availableInGameEditions": {
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        },
+        "illustrationConfig": {},
+        "items": { "type": "array", "items": { "$ref": "#/$defs/questRewardItemNode" } }
+      }
+    },
+    "questRewardCountDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reward", "beforeCount", "afterCount"],
+      "properties": {
+        "reward": { "$ref": "#/$defs/questReward" },
+        "beforeCount": { "type": "integer" },
+        "afterCount": { "type": "integer" }
+      }
+    },
+    "questRewardModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after"],
+      "properties": {
+        "before": { "$ref": "#/$defs/questReward" },
+        "after": { "$ref": "#/$defs/questReward" }
+      }
+    },
+    "questRewardStageDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addedOrIncreased", "removedOrDecreased", "modified"],
+      "properties": {
+        "addedOrIncreased": { "type": "array", "items": { "$ref": "#/$defs/questRewardCountDelta" } },
+        "removedOrDecreased": { "type": "array", "items": { "$ref": "#/$defs/questRewardCountDelta" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/questRewardModification" } }
+      }
+    },
+    "questModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "displayName",
+        "traderId",
+        "traderDisplayName",
+        "scalarChanges",
+        "availableForStart",
+        "availableForFinish",
+        "failConditions",
+        "startedRewards",
+        "successRewards",
+        "failRewards"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "traderId": { "$ref": "#/$defs/mongoId" },
+        "traderDisplayName": { "type": "string" },
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "availableForStart": { "$ref": "#/$defs/questConditionStageDiff" },
+        "availableForFinish": { "$ref": "#/$defs/questConditionStageDiff" },
+        "failConditions": { "$ref": "#/$defs/questConditionStageDiff" },
+        "startedRewards": { "$ref": "#/$defs/questRewardStageDiff" },
+        "successRewards": { "$ref": "#/$defs/questRewardStageDiff" },
+        "failRewards": { "$ref": "#/$defs/questRewardStageDiff" }
+      }
+    },
+    "questsDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/questSummaryEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/questSummaryEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/questModification" } }
+      }
+    },
+    "traderSummaryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "currency"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "currency": { "type": "string" }
+      }
+    },
+    "traderBaseDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scalarChanges",
+        "itemsBuyCategory",
+        "itemsBuyIdList",
+        "itemsBuyProhibitedCategory",
+        "itemsBuyProhibitedIdList",
+        "loyaltyChanges",
+        "insuranceChanges",
+        "insuranceExcludedCategory",
+        "repairChanges",
+        "repairExcludedCategory",
+        "repairExcludedIdList"
+      ],
+      "properties": {
+        "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "itemsBuyCategory": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "itemsBuyIdList": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "itemsBuyProhibitedCategory": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "itemsBuyProhibitedIdList": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "loyaltyChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "insuranceChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "insuranceExcludedCategory": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "repairChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
+        "repairExcludedCategory": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "repairExcludedIdList": { "$ref": "#/$defs/mongoIdSetDiff" }
+      }
+    },
+    "traderOfferUpd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buyRestrictionMax": { "$ref": "#/$defs/nullableInteger" },
+        "stackObjectsCount": { "$ref": "#/$defs/nullableInteger" },
+        "unlimitedCount": { "$ref": "#/$defs/nullableBoolean" },
+        "repairableDurability": { "$ref": "#/$defs/nullableNumber" },
+        "repairableMaxDurability": { "$ref": "#/$defs/nullableNumber" },
+        "fireMode": { "$ref": "#/$defs/nullableString" },
+        "folded": { "$ref": "#/$defs/nullableBoolean" }
+      }
+    },
+    "traderOfferChild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parentSlotPath", "tpl", "stackCount"],
+      "properties": {
+        "parentSlotPath": { "type": "string" },
+        "tpl": { "$ref": "#/$defs/mongoId" },
+        "stackCount": { "type": "integer" },
+        "folded": { "$ref": "#/$defs/nullableBoolean" },
+        "loyalLevelOverride": { "$ref": "#/$defs/nullableInteger" }
+      }
+    },
+    "traderBarterRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tpl", "count"],
+      "properties": {
+        "tpl": { "$ref": "#/$defs/mongoId" },
+        "count": { "type": "number" },
+        "level": { "$ref": "#/$defs/nullableInteger" },
+        "side": { "$ref": "#/$defs/nullableString" },
+        "onlyFunctional": { "$ref": "#/$defs/nullableBoolean" }
+      }
+    },
+    "traderQuestUnlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stage", "questId"],
+      "properties": {
+        "stage": { "type": "string" },
+        "questId": { "$ref": "#/$defs/mongoId" }
+      }
+    },
+    "traderOffer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rootTpl", "loyaltyLevel", "upd", "children", "barterGroups", "questUnlocks"],
+      "properties": {
+        "rootTpl": { "$ref": "#/$defs/mongoId" },
+        "loyaltyLevel": { "type": "integer" },
+        "upd": { "$ref": "#/$defs/traderOfferUpd" },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/traderOfferChild" } },
+        "barterGroups": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/traderBarterRequirement" }
+          }
+        },
+        "questUnlocks": { "type": "array", "items": { "$ref": "#/$defs/traderQuestUnlock" } }
+      }
+    },
+    "traderOfferCountDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offer", "displayName", "beforeCount", "afterCount"],
+      "properties": {
+        "offer": { "$ref": "#/$defs/traderOffer" },
+        "displayName": { "type": "string" },
+        "beforeCount": { "type": "integer" },
+        "afterCount": { "type": "integer" }
+      }
+    },
+    "traderOfferModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rootTpl", "displayName", "before", "after"],
+      "properties": {
+        "rootTpl": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "before": { "$ref": "#/$defs/traderOffer" },
+        "after": { "$ref": "#/$defs/traderOffer" }
+      }
+    },
+    "traderOffersDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/traderOfferCountDelta" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/traderOfferCountDelta" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/traderOfferModification" } }
+      }
+    },
+    "suitItemRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tpl", "count"],
+      "properties": {
+        "tpl": { "$ref": "#/$defs/mongoId" },
+        "count": { "type": "number" },
+        "onlyFunctional": { "$ref": "#/$defs/nullableBoolean" }
+      }
+    },
+    "traderSuitRequirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "loyaltyLevel",
+        "profileLevel",
+        "standing",
+        "questRequirements",
+        "achievementRequirements",
+        "itemRequirements",
+        "skillRequirements"
+      ],
+      "properties": {
+        "loyaltyLevel": { "type": "integer" },
+        "profileLevel": { "type": "integer" },
+        "standing": { "type": "number" },
+        "requiredTid": { "$ref": "#/$defs/nullableMongoId" },
+        "prestigeLevel": { "$ref": "#/$defs/nullableInteger" },
+        "questRequirements": { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+        "achievementRequirements": { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+        "itemRequirements": { "type": "array", "items": { "$ref": "#/$defs/suitItemRequirement" } },
+        "skillRequirements": { "type": "array", "items": {} }
+      }
+    },
+    "traderSuit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "suiteId", "isActive", "requirements"],
+      "properties": {
+        "id": { "type": "string" },
+        "suiteId": { "$ref": "#/$defs/mongoId" },
+        "isActive": { "type": "boolean" },
+        "isHiddenInPvE": { "$ref": "#/$defs/nullableBoolean" },
+        "externalObtain": { "$ref": "#/$defs/nullableBoolean" },
+        "internalObtain": { "$ref": "#/$defs/nullableBoolean" },
+        "requirements": { "$ref": "#/$defs/traderSuitRequirements" }
+      }
+    },
+    "traderSuitEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suit", "displayName"],
+      "properties": {
+        "suit": { "$ref": "#/$defs/traderSuit" },
+        "displayName": { "type": "string" }
+      }
+    },
+    "traderSuitModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suiteId", "displayName", "before", "after"],
+      "properties": {
+        "suiteId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "before": { "$ref": "#/$defs/traderSuit" },
+        "after": { "$ref": "#/$defs/traderSuit" }
+      }
+    },
+    "traderSuitsDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/traderSuitEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/traderSuitEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/traderSuitModification" } }
+      }
+    },
+    "traderService": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceType", "itemsToPay", "itemsToReceive", "requirements"],
+      "properties": {
+        "serviceType": { "type": "string" },
+        "itemsToPay": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/mongoId" },
+          "additionalProperties": { "type": "number" }
+        },
+        "itemsToReceive": { "type": "array", "items": { "$ref": "#/$defs/mongoId" } },
+        "requirements": { "type": "object" }
+      }
+    },
+    "traderServiceModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceType", "before", "after"],
+      "properties": {
+        "serviceType": { "type": "string" },
+        "before": { "$ref": "#/$defs/traderService" },
+        "after": { "$ref": "#/$defs/traderService" }
+      }
+    },
+    "traderServicesDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/traderService" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/traderService" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/traderServiceModification" } }
+      }
+    },
+    "traderModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "base": {
+          "anyOf": [
+            { "$ref": "#/$defs/traderBaseDiff" },
+            { "type": "null" }
+          ]
+        },
+        "offers": {
+          "anyOf": [
+            { "$ref": "#/$defs/traderOffersDiff" },
+            { "type": "null" }
+          ]
+        },
+        "suits": {
+          "anyOf": [
+            { "$ref": "#/$defs/traderSuitsDiff" },
+            { "type": "null" }
+          ]
+        },
+        "services": {
+          "anyOf": [
+            { "$ref": "#/$defs/traderServicesDiff" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "tradersDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/traderSummaryEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/traderSummaryEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/traderModification" } }
+      }
+    },
+    "hideoutDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "globalsDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "botsDiffSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "impactAlertKind": {
+      "type": "string",
+      "enum": [
+        "BrokenId",
+        "Removed",
+        "Modified",
+        "NewWatchedDescendant"
+      ]
+    },
+    "sourceProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "properties": {
+        "source": { "type": "string" },
+        "line": { "$ref": "#/$defs/nullableInteger" }
+      }
+    },
+    "verifiedEntityRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "entityKind", "displayName", "provenance"],
+      "properties": {
+        "id": { "$ref": "#/$defs/mongoId" },
+        "entityKind": { "type": "string" },
+        "displayName": { "type": "string" },
+        "provenance": { "type": "array", "items": { "$ref": "#/$defs/sourceProvenance" } }
+      }
+    },
+    "impactAlert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "target", "provenance", "details"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/impactAlertKind" },
+        "target": { "type": "string" },
+        "entityKind": { "$ref": "#/$defs/nullableString" },
+        "displayName": { "$ref": "#/$defs/nullableString" },
+        "provenance": { "type": "array", "items": { "$ref": "#/$defs/sourceProvenance" } },
+        "details": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "impactReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scannedFileCount",
+        "distinctReferencedIdCount",
+        "verifiedIdCount",
+        "verifiedIds",
+        "alerts"
+      ],
+      "properties": {
+        "scannedFileCount": { "type": "integer" },
+        "distinctReferencedIdCount": { "type": "integer" },
+        "verifiedIdCount": { "type": "integer" },
+        "verifiedIds": { "type": "array", "items": { "$ref": "#/$defs/verifiedEntityRef" } },
+        "alerts": { "type": "array", "items": { "$ref": "#/$defs/impactAlert" } }
+      }
+    }
+  }
+}

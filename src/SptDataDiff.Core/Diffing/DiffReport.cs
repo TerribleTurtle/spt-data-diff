@@ -15,6 +15,9 @@ public sealed record DiffReport(
     LocationsDiffSection? Locations,
     QuestsDiffSection? Quests,
     TradersDiffSection? Traders,
+    HideoutDiffSection? Hideout,
+    GlobalsDiffSection? Globals,
+    BotsDiffSection? Bots,
     ImpactReport? Impact)
 {
     [JsonIgnore]
@@ -24,7 +27,10 @@ public sealed record DiffReport(
         || (Configs?.HasChanges ?? false)
         || (Locations?.HasChanges ?? false)
         || (Quests?.HasChanges ?? false)
-        || (Traders?.HasChanges ?? false);
+        || (Traders?.HasChanges ?? false)
+        || (Hideout?.HasChanges ?? false)
+        || (Globals?.HasChanges ?? false)
+        || (Bots?.HasChanges ?? false);
 
     [JsonIgnore]
     public bool HasActionableAlerts => Impact?.HasAlerts ?? false;
@@ -572,7 +578,37 @@ public sealed record TradersDiffSection(
     public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
 }
 
-// --- 7. Impact ---
+// --- 7. Hideout ---
+
+public sealed record HideoutDiffSection
+{
+    public static HideoutDiffSection Empty { get; } = new();
+
+    [JsonIgnore]
+    public bool HasChanges { get; }
+}
+
+// --- 8. Globals ---
+
+public sealed record GlobalsDiffSection
+{
+    public static GlobalsDiffSection Empty { get; } = new();
+
+    [JsonIgnore]
+    public bool HasChanges { get; }
+}
+
+// --- 9. Bots ---
+
+public sealed record BotsDiffSection
+{
+    public static BotsDiffSection Empty { get; } = new();
+
+    [JsonIgnore]
+    public bool HasChanges { get; }
+}
+
+// --- 10. Impact ---
 
 [JsonConverter(typeof(JsonStringEnumConverter<ImpactAlertKind>))]
 public enum ImpactAlertKind

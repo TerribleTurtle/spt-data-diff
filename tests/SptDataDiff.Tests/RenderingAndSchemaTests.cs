@@ -44,7 +44,28 @@ public sealed class RenderingAndSchemaTests
         Assert.Contains("# SPT Data Diff Report", markdown, StringComparison.Ordinal);
         Assert.Contains("No changes detected", markdown, StringComparison.Ordinal);
         Assert.Contains("| Items | No changes |", markdown, StringComparison.Ordinal);
+        Assert.Contains("| Hideout | No changes |", markdown, StringComparison.Ordinal);
+        Assert.Contains("| Globals | No changes |", markdown, StringComparison.Ordinal);
+        Assert.Contains("| Bots | No changes |", markdown, StringComparison.Ordinal);
         Assert.DoesNotContain("## Items\n", markdown, StringComparison.Ordinal);
+
+        var filteredReport = SptDiffEngine.Diff(
+            snap,
+            snap,
+            new DiffOptions
+            {
+                Sections = new HashSet<DiffSectionKind>
+                {
+                    DiffSectionKind.Hideout,
+                    DiffSectionKind.Globals,
+                    DiffSectionKind.Bots,
+                },
+            });
+        var filteredMarkdown = MarkdownDiffRenderer.Render(filteredReport);
+        Assert.DoesNotContain("| Items |", filteredMarkdown, StringComparison.Ordinal);
+        Assert.Contains("| Hideout | No changes |", filteredMarkdown, StringComparison.Ordinal);
+        Assert.Contains("| Globals | No changes |", filteredMarkdown, StringComparison.Ordinal);
+        Assert.Contains("| Bots | No changes |", filteredMarkdown, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -92,7 +113,7 @@ public sealed class RenderingAndSchemaTests
     }
 
     [Fact]
-    public void JsonDiffRenderer_Emits_SchemaVersion_One_CamelCase_And_Rejects_Invalid_SchemaVersion()
+    public void JsonDiffRenderer_Emits_SchemaVersion_Two_CamelCase_And_Rejects_Invalid_SchemaVersion()
     {
         var richReport = BuildComprehensiveDiffReport();
 
@@ -104,6 +125,7 @@ public sealed class RenderingAndSchemaTests
 
         using var doc = JsonDocument.Parse(indentedJson);
         var root = doc.RootElement;
+        Assert.Equal(2, SchemaConstants.CurrentSchemaVersion);
         Assert.Equal(SchemaConstants.CurrentSchemaVersion, root.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("Key", root.GetProperty("parentFilters")[0].GetString());
         Assert.Equal("MissingParentNode", root.GetProperty("unresolvedParentFilters")[0].GetString());
@@ -113,6 +135,9 @@ public sealed class RenderingAndSchemaTests
         Assert.True(root.TryGetProperty("locations", out _));
         Assert.True(root.TryGetProperty("quests", out _));
         Assert.True(root.TryGetProperty("traders", out _));
+        Assert.True(root.TryGetProperty("hideout", out _));
+        Assert.True(root.TryGetProperty("globals", out _));
+        Assert.True(root.TryGetProperty("bots", out _));
         Assert.True(root.TryGetProperty("impact", out _));
 
         // Computed helper booleans must not leak into JSON
@@ -121,25 +146,36 @@ public sealed class RenderingAndSchemaTests
         Assert.False(root.TryGetProperty("hasChangesOrAlerts", out _));
 
         // Invalid schemaVersion must throw InvalidDataException
-        var badReport = richReport with { SchemaVersion = 99 };
-        Assert.Throws<InvalidDataException>(() => JsonDiffRenderer.Render(badReport));
+        Assert.Throws<InvalidDataException>(() => JsonDiffRenderer.Render(richReport with { SchemaVersion = 1 }));
+        Assert.Throws<InvalidDataException>(() => JsonDiffRenderer.Render(richReport with { SchemaVersion = 99 }));
+        Assert.Throws<InvalidDataException>(() => MarkdownDiffRenderer.Render(richReport with { SchemaVersion = 1 }));
     }
 
     [Fact]
     public void Draft202012_Schemas_Validate_Rendered_Reports_WatchProfiles_And_Reject_Malformed_Inputs_Via_TestJson()
     {
         var repoRoot = GetRepoRoot();
-        var diffSchemaPath = Path.Combine(repoRoot, "schemas", "diff-report.v1.schema.json");
-        var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v1.schema.json");
+        var diffV1SchemaPath = Path.Combine(repoRoot, "schemas", "diff-report.v1.schema.json");
+        var watchV1SchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v1.schema.json");
+        var diffSchemaPath = Path.Combine(repoRoot, "schemas", "diff-report.v2.schema.json");
+        var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v2.schema.json");
 
-        Assert.True(File.Exists(diffSchemaPath), $"Missing schema file: {diffSchemaPath}");
-        Assert.True(File.Exists(watchSchemaPath), $"Missing schema file: {watchSchemaPath}");
+        Assert.True(File.Exists(diffV1SchemaPath), $"Missing v1 diff schema file: {diffV1SchemaPath}");
+        Assert.True(File.Exists(watchV1SchemaPath), $"Missing v1 watch schema file: {watchV1SchemaPath}");
+        Assert.True(File.Exists(diffSchemaPath), $"Missing v2 diff schema file: {diffSchemaPath}");
+        Assert.True(File.Exists(watchSchemaPath), $"Missing v2 watch schema file: {watchSchemaPath}");
 
         using (var diffSchemaDoc = JsonDocument.Parse(File.ReadAllText(diffSchemaPath, Encoding.UTF8)))
         {
             Assert.Equal(
                 "https://json-schema.org/draft/2020-12/schema",
                 diffSchemaDoc.RootElement.GetProperty("$schema").GetString());
+            Assert.Equal(
+                "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/diff-report.v2.schema.json",
+                diffSchemaDoc.RootElement.GetProperty("$id").GetString());
+            Assert.Equal(
+                2,
+                diffSchemaDoc.RootElement.GetProperty("properties").GetProperty("schemaVersion").GetProperty("const").GetInt32());
         }
 
         using (var watchSchemaDoc = JsonDocument.Parse(File.ReadAllText(watchSchemaPath, Encoding.UTF8)))
@@ -148,6 +184,12 @@ public sealed class RenderingAndSchemaTests
             Assert.Equal(
                 "https://json-schema.org/draft/2020-12/schema",
                 schemaRoot.GetProperty("$schema").GetString());
+            Assert.Equal(
+                "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json",
+                schemaRoot.GetProperty("$id").GetString());
+            Assert.Equal(
+                2,
+                schemaRoot.GetProperty("properties").GetProperty("schemaVersion").GetProperty("const").GetInt32());
 
             var props = schemaRoot.GetProperty("properties");
             foreach (var propName in new[]
@@ -180,11 +222,23 @@ public sealed class RenderingAndSchemaTests
             snap,
             snap,
             new DiffOptions { Sections = new HashSet<DiffSectionKind> { DiffSectionKind.Items } }));
+        var tier2SectionsJson = JsonDiffRenderer.Render(SptDiffEngine.Diff(
+            snap,
+            snap,
+            new DiffOptions
+            {
+                Sections = new HashSet<DiffSectionKind>
+                {
+                    DiffSectionKind.Hideout,
+                    DiffSectionKind.Globals,
+                    DiffSectionKind.Bots,
+                },
+            }));
         var richJson = JsonDiffRenderer.Render(BuildComprehensiveDiffReport());
 
-        var jsoncWatchProfile = """
+        var jsoncV1WatchProfile = """
             {
-              // Comment-stripped watch profile for KeysInLoot
+              // Legacy v1 watch profile remains supported by WatchProfileLoader
               "$schema": "./schemas/watch-profile.v1.schema.json",
               "schemaVersion": 1,
               "scanDirs": ["./src"],
@@ -196,11 +250,39 @@ public sealed class RenderingAndSchemaTests
               "watchedConfigs": ["item.json:blacklist", "location.json"]
             }
             """;
+        var parsedV1Watch = WatchProfileLoader.Parse(jsoncV1WatchProfile);
+        Assert.Equal(1, parsedV1Watch.SchemaVersion);
+        Assert.Equal(["10000000000000000000dead"], parsedV1Watch.IgnoredIds);
+
+        var jsoncWatchProfile = """
+            {
+              // Comment-stripped v2 watch profile for KeysInLoot
+              "$schema": "./schemas/watch-profile.v2.schema.json",
+              "schemaVersion": 2,
+              "scanDirs": ["./src"],
+              "excludeDirs": ["tests", "*Tests*"],
+              "watchedParents": ["Key"],
+              "watchedIds": ["100000000000000000000004"],
+              "ignoredIds": ["10000000000000000000dead"],
+              "watchedProps": ["MaximumNumberOfUsage", "Weight"],
+              "watchedConfigs": ["item.json:blacklist", "location.json"]
+            }
+            """;
         var parsedWatch = WatchProfileLoader.Parse(jsoncWatchProfile);
-        Assert.Equal(1, parsedWatch.SchemaVersion);
+        Assert.Equal(2, parsedWatch.SchemaVersion);
         Assert.Equal(["10000000000000000000dead"], parsedWatch.IgnoredIds);
 
         // Normalize JSONC (comments + trailing commas) into strict JSON for Test-Json
+        string commentStrippedV1WatchJson;
+        using (var watchV1Doc = JsonDocument.Parse(jsoncV1WatchProfile, new JsonDocumentOptions
+        {
+            CommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+        }))
+        {
+            commentStrippedV1WatchJson = JsonSerializer.Serialize(watchV1Doc.RootElement);
+        }
+
         string commentStrippedWatchJson;
         using (var watchDoc = JsonDocument.Parse(jsoncWatchProfile, new JsonDocumentOptions
         {
@@ -211,28 +293,34 @@ public sealed class RenderingAndSchemaTests
             commentStrippedWatchJson = JsonSerializer.Serialize(watchDoc.RootElement);
         }
 
-        var nullExcludeWatchJson = """{"schemaVersion":1,"excludeDirs":null}""";
+        var nullExcludeWatchJson = """{"schemaVersion":2,"excludeDirs":null}""";
 
-        var invalidDiffWrongVersion = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[]}""";
-        var invalidDiffExtraProp = """{"schemaVersion":1,"parentFilters":[],"unresolvedParentFilters":[],"unexpected":true}""";
-        var invalidWatchBadId = """{"schemaVersion":1,"watchedIds":["not-a-24-hex-mongoid"]}""";
-        var invalidWatchBadIgnoredId = """{"schemaVersion":1,"ignoredIds":["not-a-24-hex-mongoid"]}""";
-        var invalidWatchNullIgnoredIds = """{"schemaVersion":1,"ignoredIds":null}""";
-        var invalidWatchExtraProp = """{"schemaVersion":1,"watchedTypo":["Key"]}""";
+        var invalidDiffWrongVersion = """{"schemaVersion":1,"parentFilters":[],"unresolvedParentFilters":[]}""";
+        var invalidDiffExtraProp = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"unexpected":true}""";
+        var invalidDiffBadHideoutProp = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"hideout":{"unexpected":true}}""";
+        var invalidWatchWrongSchemaConst = """{"schemaVersion":1}""";
+        var invalidWatchBadId = """{"schemaVersion":2,"watchedIds":["not-a-24-hex-mongoid"]}""";
+        var invalidWatchBadIgnoredId = """{"schemaVersion":2,"ignoredIds":["not-a-24-hex-mongoid"]}""";
+        var invalidWatchNullIgnoredIds = """{"schemaVersion":2,"ignoredIds":null}""";
+        var invalidWatchExtraProp = """{"schemaVersion":2,"watchedTypo":["Key"]}""";
 
         var pwshExe = ResolvePwshExecutable();
         Assert.NotNull(pwshExe);
 
         Assert.True(RunPwshTestJson(pwshExe!, cleanJson, diffSchemaPath, out var cleanErr), $"Clean diff report failed schema validation: {cleanErr}");
         Assert.True(RunPwshTestJson(pwshExe!, singleSectionJson, diffSchemaPath, out var singleErr), $"Single-section diff report failed schema validation: {singleErr}");
-        Assert.True(RunPwshTestJson(pwshExe!, richJson, diffSchemaPath, out var richErr), $"Rich 6-section + impact diff report failed schema validation: {richErr}");
+        Assert.True(RunPwshTestJson(pwshExe!, tier2SectionsJson, diffSchemaPath, out var tier2Err), $"Hideout/Globals/Bots diff report failed schema validation: {tier2Err}");
+        Assert.True(RunPwshTestJson(pwshExe!, richJson, diffSchemaPath, out var richErr), $"Rich 9-section + impact diff report failed schema validation: {richErr}");
 
-        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffWrongVersion, diffSchemaPath, out _), "Schema should reject schemaVersion != 1.");
-        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffExtraProp, diffSchemaPath, out _), "Schema should reject unknown properties.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffWrongVersion, diffSchemaPath, out _), "v2 diff schema should reject schemaVersion != 2.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffExtraProp, diffSchemaPath, out _), "v2 diff schema should reject unknown properties.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffBadHideoutProp, diffSchemaPath, out _), "v2 diff schema should reject unknown properties inside hideoutDiffSection.");
 
-        Assert.True(RunPwshTestJson(pwshExe!, commentStrippedWatchJson, watchSchemaPath, out var watchErr), $"Comment-stripped watch profile failed schema validation: {watchErr}");
+        Assert.True(RunPwshTestJson(pwshExe!, commentStrippedV1WatchJson, watchV1SchemaPath, out var watchV1Err), $"v1 watch profile failed v1 schema validation: {watchV1Err}");
+        Assert.True(RunPwshTestJson(pwshExe!, commentStrippedWatchJson, watchSchemaPath, out var watchErr), $"Comment-stripped v2 watch profile failed schema validation: {watchErr}");
         Assert.True(RunPwshTestJson(pwshExe!, nullExcludeWatchJson, watchSchemaPath, out var nullExErr), $"Watch profile with null excludeDirs failed schema validation: {nullExErr}");
 
+        Assert.False(RunPwshTestJson(pwshExe!, invalidWatchWrongSchemaConst, watchSchemaPath, out _), "v2 watch schema file should require schemaVersion const 2.");
         Assert.False(RunPwshTestJson(pwshExe!, invalidWatchBadId, watchSchemaPath, out _), "Watch schema should reject non-24-hex watchedIds.");
         Assert.False(RunPwshTestJson(pwshExe!, invalidWatchBadIgnoredId, watchSchemaPath, out _), "Watch schema should reject non-24-hex ignoredIds.");
         Assert.False(RunPwshTestJson(pwshExe!, invalidWatchNullIgnoredIds, watchSchemaPath, out _), "Watch schema should reject null ignoredIds.");
@@ -249,7 +337,7 @@ public sealed class RenderingAndSchemaTests
     {
         var repoRoot = GetRepoRoot();
         var goldenExamplePath = Path.Combine(repoRoot, "examples", "mod.watch.jsonc");
-        var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v1.schema.json");
+        var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v2.schema.json");
 
         Assert.True(File.Exists(goldenExamplePath), $"Missing golden example file: {goldenExamplePath}");
         Assert.True(File.Exists(watchSchemaPath), $"Missing watch schema file: {watchSchemaPath}");
@@ -257,6 +345,7 @@ public sealed class RenderingAndSchemaTests
         var goldenBytes = File.ReadAllBytes(goldenExamplePath);
         Assert.False(goldenBytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }), "Golden example must be UTF-8 without BOM.");
         var goldenText = Encoding.UTF8.GetString(goldenBytes);
+        Assert.Contains("watch-profile.v2.schema.json", goldenText, StringComparison.Ordinal);
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"spt_golden_init_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -276,6 +365,7 @@ public sealed class RenderingAndSchemaTests
             Assert.Equal(goldenBytes, generatedBytes);
 
             var loadedGolden = WatchProfileLoader.Load(goldenExamplePath);
+            Assert.Equal(2, loadedGolden.SchemaVersion);
             Assert.Equal(SchemaConstants.CurrentSchemaVersion, loadedGolden.SchemaVersion);
             Assert.Null(loadedGolden.ExcludeDirs);
             Assert.Single(loadedGolden.ScanDirs);
@@ -299,7 +389,7 @@ public sealed class RenderingAndSchemaTests
             Assert.NotNull(pwshExe);
             Assert.True(
                 RunPwshTestJson(pwshExe!, commentStrippedInitJson, watchSchemaPath, out var schemaErr),
-                $"CLI init / examples/mod.watch.jsonc failed watch-profile.v1.schema.json validation: {schemaErr}");
+                $"CLI init / examples/mod.watch.jsonc failed watch-profile.v2.schema.json validation: {schemaErr}");
         }
         finally
         {
@@ -777,6 +867,9 @@ public sealed class RenderingAndSchemaTests
             Locations: locations,
             Quests: quests,
             Traders: traders,
+            Hideout: HideoutDiffSection.Empty,
+            Globals: GlobalsDiffSection.Empty,
+            Bots: BotsDiffSection.Empty,
             Impact: impact);
     }
 }

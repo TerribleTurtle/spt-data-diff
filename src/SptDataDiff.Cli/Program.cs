@@ -14,7 +14,7 @@ namespace SptDataDiff.Cli;
 public static class Program
 {
     private const string WatchProfileSchemaUrl =
-        "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v1.schema.json";
+        "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json";
 
     public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
 
@@ -323,14 +323,14 @@ public static class Program
         writer.WriteLine("Diff options (<before> and <after> accept live SPT_Data dirs or .json.gz snapshots):");
         writer.WriteLine("  -f, --format <markdown|json>   Output format (default: markdown)");
         writer.WriteLine("  -o, --out <file>               Write report to file instead of stdout");
-        writer.WriteLine("  -s, --section <name>           Filter sections: items,economy,configs,locations,quests,traders");
+        writer.WriteLine("  -s, --section <name>           Filter sections: items,economy,configs,locations,quests,traders,hideout,globals,bots");
         writer.WriteLine("  -p, --parent <idOrNodeName>    Slice cross-section diffs to template subtree (repeatable)");
         writer.WriteLine("      --min-price-pct <num>      Minimum relative price change % for economy diffs");
         writer.WriteLine("      --min-price-rub <num>      Minimum absolute RUB price change for economy diffs");
         writer.WriteLine("      --min-loot-pct <num>       Minimum relative loot change % for location diffs");
         writer.WriteLine("      --scan-dir <dir>           Scan mod folder for referenced 24-hex MongoIds (repeatable)");
         writer.WriteLine("      --include-tests            Include tests/*Tests* directories during mod scans");
-        writer.WriteLine("  -w, --watch <file.jsonc>       Load watch profile (.json or .jsonc, schemaVersion: 1)");
+        writer.WriteLine($"  -w, --watch <file.jsonc>       Load watch profile (.json or .jsonc, schemaVersion: {SchemaConstants.MinSupportedWatchProfileSchemaVersion} or {SchemaConstants.CurrentSchemaVersion})");
         writer.WriteLine("      --exit-code                Exit 1 when rendered diffs or impact alerts exist (0 if clean)");
     }
 }

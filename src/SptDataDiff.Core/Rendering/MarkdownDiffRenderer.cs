@@ -134,6 +134,21 @@ public static class MarkdownDiffRenderer
             Line(sb, $"| Traders | {FormatAddRemoveModStatus(t.Added.Count, t.Removed.Count, t.Modified.Count)} |");
         }
 
+        if (report.Hideout is { } hideout)
+        {
+            Line(sb, $"| Hideout | {(hideout.HasChanges ? "Changes detected" : "No changes")} |");
+        }
+
+        if (report.Globals is { } globals)
+        {
+            Line(sb, $"| Globals | {(globals.HasChanges ? "Changes detected" : "No changes")} |");
+        }
+
+        if (report.Bots is { } bots)
+        {
+            Line(sb, $"| Bots | {(bots.HasChanges ? "Changes detected" : "No changes")} |");
+        }
+
         if (report.Impact is { } impact)
         {
             var alertPart = impact.Alerts.Count == 0
