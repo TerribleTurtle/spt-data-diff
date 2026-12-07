@@ -83,11 +83,11 @@ Run `spt-data-diff --help` (or `spt-data-diff init --help`) for the full flag li
 }
 ```
 
-- **Scan paths and self-skip:** Relative `scanDirs` resolve from the watch file's directory, and the active watch profile file itself is skipped so IDs inside `mod.watch.jsonc` do not inflate scan counts or provenance.
-- **Directory exclusions:** Omitting `excludeDirs` (or setting `null`) skips `.*`, `bin`, `obj`, `dist`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to include test folders); providing an array replaces that default list.
+- **Scan paths, file types, and self-skip:** Relative `scanDirs` resolve from the watch file's directory, scan `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml` files with extension-aware comment stripping, and automatically skip the active watch profile plus generated `DiffReport`, `WatchProfile`, and `SptSnapshot` JSON artifacts so saved reports never poison later runs.
+- **Directory exclusions:** Omitting `excludeDirs` (or setting `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to include test folders); providing an array replaces that default list.
 - **Entity catalog & reparenting alerts:** Verified 24-hex references cover `Item`, `Node`, `ItemPrototype`, `Quest`, `Trader`, `Location`, `HandbookCategory`, `Suit`, `HideoutArea`, `HideoutRecipe`, `HideoutCustomisation`, and `ItemPreset`. `Reparented` alerts fire when a watched item's `_parent` changes, an item exits a `watchedParents` subtree (such as `Info -> QuestItem`), or an intermediate node is inserted inside a `watchedParents` subtree (such as `Headwear -> Helmet`).
 - **Ignored IDs:** `ignoredIds` suppresses custom or intentionally excluded 24-hex MongoIds from `BrokenId`, `Removed`, `Modified`, `NewWatchedDescendant`, `Reparented`, and `watchedProps` alerts.
-- **Property and config scope:** `watchedProps` checks items matched by `scanDirs`, `watchedIds`, or `watchedParents` subtrees (or all modified items when no entity scope is configured), and `watchedConfigs` monitors `Server/configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]`.
+- **Property, config, and alert details:** `watchedProps` checks items matched by `scanDirs`, `watchedIds`, or `watchedParents` subtrees (or all modified items when no entity scope is configured), and `watchedConfigs` monitors `configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]` (auto-stripping optional `SPT_Runtime/`, `SPT_Data/`, `Aki_Data/`, `Server/`, `configs/`, and `database/` prefixes across SPT 3.11–5.0+ layouts). Alerts sort by urgency (`Removed -> BrokenId -> Reparented -> Modified -> NewWatchedDescendant`) with concrete `before -> after` deltas.
 
 ## Build from source
 

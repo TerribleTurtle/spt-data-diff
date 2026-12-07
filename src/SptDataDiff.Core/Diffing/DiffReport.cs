@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SptDataDiff.Core.Impact;
@@ -37,6 +38,9 @@ public sealed record DiffReport(
 
     [JsonIgnore]
     public bool HasChangesOrAlerts => HasSectionChanges || HasActionableAlerts;
+
+    [JsonIgnore]
+    public DiffNameResolver? NameResolver { get; init; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<JsonChangeKind>))]
@@ -1061,4 +1065,23 @@ public sealed record ImpactReport(
 {
     [JsonIgnore]
     public bool HasAlerts => Alerts.Count > 0;
+
+    [JsonIgnore]
+    public int ConfiguredScanDirCount { get; init; }
+
+    [JsonIgnore]
+    public int SkippedDllCount { get; init; }
+
+    [JsonIgnore]
+    public int SkippedGeneratedFileCount { get; init; }
+
+    [JsonIgnore]
+    public string? ScanWarning =>
+        ConfiguredScanDirCount > 0 && ScannedFileCount == 0
+            ? SkippedDllCount > 0
+                ? string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Scanned 0 source or config files (skipped {SkippedDllCount} compiled .dll binary file(s)). Compiled .dll binaries cannot be scanned for MongoIds; point at your mod's source directory instead.")
+                : "Scanned 0 source or config files in the configured scan directory. Verify the path points to your mod's source or config files."
+            : null;
 }

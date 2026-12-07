@@ -163,6 +163,9 @@ public static class SptDiffEngine
             Hideout: hideout,
             Globals: globals,
             Bots: bots,
-            Impact: impact);
+            Impact: impact)
+        {
+            NameResolver = names,
+        };
     }
 }

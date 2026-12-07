@@ -144,7 +144,7 @@ public static class Program
         sb.Append("  \"$schema\": \"").Append(WatchProfileSchemaUrl).Append("\",\n");
         sb.Append(CultureInfo.InvariantCulture, $"  \"schemaVersion\": {SchemaConstants.CurrentSchemaVersion},\n");
         sb.Append("  // Mod source directories scanned for 24-hex MongoId references (resolved from this file's folder).\n");
-        sb.Append("  // Omitting \"excludeDirs\" keeps the defaults: .*, bin, obj, dist, node_modules, schemas, tools, tests, *Tests*.\n");
+        sb.Append("  // Omitting \"excludeDirs\" keeps the defaults: .*, bin, obj, dist, build, out, artifacts, node_modules, schemas, tools, tests, *Tests*.\n");
         sb.Append("  \"scanDirs\": ").Append(encodedScanDirs).Append(",\n");
         sb.Append("  // Template _name values or 24-hex MongoIds whose item subtrees are watched (e.g. [\"Key\", \"ArmorPlate\"]).\n");
         sb.Append("  \"watchedParents\": [],\n");

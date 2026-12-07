@@ -4,6 +4,7 @@ using SptDataDiff.Core.Diffing;
 using SptDataDiff.Core.Impact;
 using SptDataDiff.Core.Loading;
 using SptDataDiff.Core.Models;
+using SptDataDiff.Core.Rendering;
 using SptDataDiff.Tests.Fixtures;
 
 namespace SptDataDiff.Tests;
@@ -748,7 +749,9 @@ public sealed class ImpactAnalyzerTests
         {
             var modCs = Path.Combine(realDir, "Mod.cs");
             var watchJsonc = Path.Combine(subConfigDir, "mod.watch.jsonc");
+            var customExportJson = Path.Combine(subConfigDir, "custom_export.json");
             var ignoredCustomId = FakeId(0xdead);
+            var watchOnlyIgnoredId = FakeId(0xbeef);
 
             File.WriteAllText(
                 modCs,
@@ -760,7 +763,16 @@ public sealed class ImpactAnalyzerTests
                 {
                   "schemaVersion": 1,
                   "watchedIds": ["{{TestSptDataBuilder.Dorm206KeyId}}"],
-                  "ignoredIds": ["{{ignoredCustomId}}"]
+                  "ignoredIds": ["{{watchOnlyIgnoredId}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                customExportJson,
+                $$"""
+                {
+                  "exportedKey": "{{TestSptDataBuilder.Dorm206KeyId}}",
+                  "customId": "{{ignoredCustomId}}"
                 }
                 """,
                 new UTF8Encoding(false));
@@ -773,30 +785,33 @@ public sealed class ImpactAnalyzerTests
             Assert.Contains(Path.GetFullPath(missingDir), missingEx.Message, StringComparison.Ordinal);
             Assert.Throws<DirectoryNotFoundException>(() => ModDirectoryScanner.ValidateDirectoriesExist([modCs]));
 
-            // 2. Without excludeFiles -> mod.watch.jsonc IS scanned (2 files, ignoredCustomId extracted, 2 provenances on Dorm206KeyId)
+            // 2. Without excludeFiles -> mod.watch.jsonc is auto-skipped by WatchProfile signature, while custom_export.json IS scanned
             var unexcludedScan = ModDirectoryScanner.ScanDirectories([realDir]);
             Assert.Equal(2, unexcludedScan.ScannedFileCount);
+            Assert.Equal(1, unexcludedScan.SkippedGeneratedFileCount);
+            Assert.DoesNotContain(watchOnlyIgnoredId, unexcludedScan.ReferencesById.Keys);
             Assert.Contains(ignoredCustomId, unexcludedScan.ReferencesById.Keys);
             Assert.Equal(2, unexcludedScan.ReferencesById[TestSptDataBuilder.Dorm206KeyId].Count);
 
-            // 3. With relative excludeFiles path -> mod.watch.jsonc excluded from ScannedFileCount and ReferencesById
-            var relativeWatchPath = Path.Combine(realDir, "config", "..", "config", "mod.watch.jsonc");
-            var excludedScan = ModDirectoryScanner.ScanDirectories([realDir], excludeFiles: [relativeWatchPath]);
+            // 3. With relative excludeFiles path -> custom_export.json excluded from ScannedFileCount and ReferencesById
+            var relativeExportPath = Path.Combine(realDir, "config", "..", "config", "custom_export.json");
+            var excludedScan = ModDirectoryScanner.ScanDirectories([realDir], excludeFiles: [relativeExportPath]);
             Assert.Equal(1, excludedScan.ScannedFileCount);
             Assert.DoesNotContain(ignoredCustomId, excludedScan.ReferencesById.Keys);
+            Assert.DoesNotContain(watchOnlyIgnoredId, excludedScan.ReferencesById.Keys);
             var singleProv = Assert.Single(excludedScan.ReferencesById[TestSptDataBuilder.Dorm206KeyId]);
             Assert.Equal(Path.GetFullPath(modCs), singleProv.Source);
             Assert.Equal(1, singleProv.Line);
 
-            // 4. Canonical symlink/junction resolution: alias/config/mod.watch.jsonc <-> real/
+            // 4. Canonical symlink/junction resolution: alias/config/custom_export.json <-> real/
             CreateDirectoryLink(aliasDir, realDir);
-            var aliasWatchPath = Path.Combine(aliasDir, "config", "mod.watch.jsonc");
+            var aliasExportPath = Path.Combine(aliasDir, "config", "custom_export.json");
 
-            var scanRealExcludeAlias = ModDirectoryScanner.ScanDirectories([realDir], excludeFiles: [aliasWatchPath]);
+            var scanRealExcludeAlias = ModDirectoryScanner.ScanDirectories([realDir], excludeFiles: [aliasExportPath]);
             Assert.Equal(1, scanRealExcludeAlias.ScannedFileCount);
             Assert.DoesNotContain(ignoredCustomId, scanRealExcludeAlias.ReferencesById.Keys);
 
-            var scanAliasExcludeReal = ModDirectoryScanner.ScanDirectories([aliasDir], excludeFiles: [watchJsonc]);
+            var scanAliasExcludeReal = ModDirectoryScanner.ScanDirectories([aliasDir], excludeFiles: [customExportJson]);
             Assert.Equal(1, scanAliasExcludeReal.ScannedFileCount);
             Assert.DoesNotContain(ignoredCustomId, scanAliasExcludeReal.ReferencesById.Keys);
         }
@@ -1186,7 +1201,7 @@ public sealed class ImpactAnalyzerTests
         Assert.NotNull(report.Impact);
         var modAlert = Assert.Single(report.Impact!.Alerts, a => a.Kind == ImpactAlertKind.Modified);
         Assert.Equal(TestSptDataBuilder.QuestDebutId.Value, modAlert.Target);
-        Assert.Equal(["quests: AutoStart modified"], modAlert.Details);
+        Assert.Equal(["quests: AutoStart (+1 added: Level >= 5)"], modAlert.Details);
     }
 
     [Fact]
@@ -1578,5 +1593,598 @@ public sealed class ImpactAnalyzerTests
         Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "globals.json:NonExistentGlobalKey");
         Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "bots/core.json:SAVAGE_KILL_DIST");
         Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "bots/core.json:NON_EXISTENT_BOT_CORE_KEY");
+    }
+
+    [Fact]
+    public void ModDirectoryScanner_Scans_Cfg_Yml_Yaml_Xml_Excludes_Build_Out_Artifacts_Blocks_SelfPoisoning_And_Reports_Dll_Warnings()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+        var snapA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawSnapB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        // Remove SafeContainerId in snapB so any full DiffReport written to disk contains SafeContainerId in items.removed!
+        var itemsB = new Dictionary<MongoId, ItemTemplate>(rawSnapB.Items);
+        itemsB.Remove(TestSptDataBuilder.SafeContainerId);
+        var snapB = rawSnapB with { Items = itemsB };
+
+        var cfgActiveId = FakeId(0xcf01);
+        var cfgQuotedId = FakeId(0xcf02);
+        var cfgCommentedId = FakeId(0xcfde);
+
+        var ymlSemiId1 = FakeId(0xcf11);
+        var ymlSemiId2 = FakeId(0xcf12);
+        var yamlQuotedId = FakeId(0xcf13);
+        var yamlCommentedId = FakeId(0xcfdf);
+
+        var xmlActiveId = FakeId(0xcf21);
+        var xmlCdataId = FakeId(0xcf22);
+        var xmlCommentedId = FakeId(0xcfe0);
+
+        var modJsonWithSchemaVerId = TestSptDataBuilder.Dorm206KeyId;
+        var buildExcludedId = FakeId(0xcf91);
+        var outExcludedId = FakeId(0xcf92);
+        var artifactsExcludedId = FakeId(0xcf93);
+
+        var modDir = Path.Combine(Path.GetTempPath(), $"spt_ext_poison_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modDir);
+        try
+        {
+            // 1. BepInEx .cfg file with # and ; comments, apostrophes in unquoted text, and "#" / ";" inside double quotes
+            var cfgPath = Path.Combine(modDir, "BepInEx", "config", "MyMod.cfg");
+            Directory.CreateDirectory(Path.GetDirectoryName(cfgPath)!);
+            File.WriteAllText(
+                cfgPath,
+                $"## Prapor's plugin settings (old: {cfgCommentedId})\n" +
+                $"Description = Prapor's custom reward ; inline comment {cfgCommentedId}\n" +
+                $"RewardItem = {cfgActiveId} ; old {cfgCommentedId}\n" +
+                $"QuotedUrl = \"https://example.test/#{cfgQuotedId};v2\" # trailing {cfgCommentedId}\n",
+                new UTF8Encoding(false));
+
+            // 2. .yml and .yaml files: apostrophe in unquoted value must NOT trap # comment; unquoted ';' in YAML must NOT truncate second ID
+            var ymlPath = Path.Combine(modDir, "config", "loot.yml");
+            Directory.CreateDirectory(Path.GetDirectoryName(ymlPath)!);
+            File.WriteAllText(
+                ymlPath,
+                $"# Prapor's YAML header {yamlCommentedId}\n" +
+                $"title: Prapor's Stash # comment {yamlCommentedId}\n" +
+                $"items: {ymlSemiId1};{ymlSemiId2} # comment {yamlCommentedId}\n",
+                new UTF8Encoding(false));
+
+            var yamlPath = Path.Combine(modDir, "config", "rules.yaml");
+            File.WriteAllText(
+                yamlPath,
+                $"tag: \"item#{yamlQuotedId}\" # comment {yamlCommentedId}\n",
+                new UTF8Encoding(false));
+
+            // 3. .xml file: apostrophe in element text must NOT trap multi-line <!-- ... --> comment; CDATA preserved
+            var xmlPath = Path.Combine(modDir, "config", "items.xml");
+            File.WriteAllText(
+                xmlPath,
+                $"<root>\n" +
+                $"  <desc>Prapor's stash \"special</desc>\n" +
+                $"  <!-- multi-line XML comment\n" +
+                $"       old id: {xmlCommentedId} -->\n" +
+                $"  <item id=\"{xmlActiveId}\" /><!-- inline {xmlCommentedId} -->\n" +
+                $"  <raw><![CDATA[ <!-- {xmlCdataId} --> ]]></raw>\n" +
+                $"</root>\n",
+                new UTF8Encoding(false));
+
+            // 4. Legitimate mod JSON file that happens to define its own "schemaVersion" alongside custom mod properties -> MUST be scanned!
+            var modJsonPath = Path.Combine(modDir, "config", "mod_settings.json");
+            File.WriteAllText(
+                modJsonPath,
+                $$"""
+                {
+                  "schemaVersion": 2,
+                  "customKeyId": "{{modJsonWithSchemaVerId}}"
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 5. Default excluded directories: build/, out/, artifacts/
+            foreach (var (dirName, excludedId) in new[]
+            {
+                ("build", buildExcludedId),
+                ("out", outExcludedId),
+                ("artifacts", artifactsExcludedId),
+            })
+            {
+                var p = Path.Combine(modDir, dirName, "generated.json");
+                Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+                File.WriteAllText(p, $"\"{excludedId}\"\n", new UTF8Encoding(false));
+            }
+
+            // 6. Self-poisoning artifacts written directly into modDir: a full DiffReport JSON (mentioning SafeContainerId!) and a WatchProfile JSONC
+            var priorDiffReportJson = JsonDiffRenderer.Render(SptDiffEngine.Diff(snapA, snapB));
+            Assert.Contains(TestSptDataBuilder.SafeContainerId.Value, priorDiffReportJson, StringComparison.Ordinal);
+            File.WriteAllText(Path.Combine(modDir, "diff-report.json"), priorDiffReportJson, new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(modDir, "mod.watch.jsonc"),
+                $$"""
+                {
+                  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json",
+                  "schemaVersion": 2,
+                  "scanDirs": ["."],
+                  "ignoredIds": ["{{FakeId(0xdead)}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // Re-scan modDir WITHOUT ExcludedOutputFiles or WatchProfilePath -> neither diff-report.json nor mod.watch.jsonc may poison the scan!
+            var scan = ModDirectoryScanner.ScanDirectories([modDir]);
+            Assert.Equal(5, scan.ScannedFileCount);
+            Assert.Equal(2, scan.SkippedGeneratedFileCount);
+
+            // Active IDs with exact 1-based line numbers
+            Assert.Equal(3, Assert.Single(scan.ReferencesById[cfgActiveId]).Line);
+            Assert.Equal(4, Assert.Single(scan.ReferencesById[cfgQuotedId]).Line);
+            Assert.Equal(3, Assert.Single(scan.ReferencesById[ymlSemiId1]).Line);
+            Assert.Equal(3, Assert.Single(scan.ReferencesById[ymlSemiId2]).Line);
+            Assert.Equal(1, Assert.Single(scan.ReferencesById[yamlQuotedId]).Line);
+            Assert.Equal(5, Assert.Single(scan.ReferencesById[xmlActiveId]).Line);
+            Assert.Equal(6, Assert.Single(scan.ReferencesById[xmlCdataId]).Line);
+            Assert.Contains(modJsonWithSchemaVerId, scan.ReferencesById.Keys);
+
+            // Commented, build/out/artifacts-excluded, and self-poisoning report/watch IDs are all absent!
+            Assert.DoesNotContain(cfgCommentedId, scan.ReferencesById.Keys);
+            Assert.DoesNotContain(yamlCommentedId, scan.ReferencesById.Keys);
+            Assert.DoesNotContain(xmlCommentedId, scan.ReferencesById.Keys);
+            Assert.DoesNotContain(buildExcludedId, scan.ReferencesById.Keys);
+            Assert.DoesNotContain(outExcludedId, scan.ReferencesById.Keys);
+            Assert.DoesNotContain(artifactsExcludedId, scan.ReferencesById.Keys);
+            Assert.DoesNotContain(TestSptDataBuilder.SafeContainerId, scan.ReferencesById.Keys);
+            Assert.DoesNotContain(FakeId(0xdead), scan.ReferencesById.Keys);
+        }
+        finally
+        {
+            Directory.Delete(modDir, recursive: true);
+        }
+
+        // 7. Compiled .dll-only folder (even containing mod.watch.jsonc + diff-report.json) emits .dll ScanWarning; empty folder emits 0-file ScanWarning; scanDirs:[] emits null ScanWarning
+        var dllModDir = Path.Combine(Path.GetTempPath(), $"spt_dll_only_{Guid.NewGuid():N}");
+        var emptyModDir = Path.Combine(Path.GetTempPath(), $"spt_empty_only_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dllModDir);
+        Directory.CreateDirectory(emptyModDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dllModDir, "MyCompiledMod.dll"), [0x4D, 0x5A]);
+            File.WriteAllBytes(Path.Combine(dllModDir, "MyCompiledMod.Helper.dll"), [0x4D, 0x5A]);
+            File.WriteAllText(
+                Path.Combine(dllModDir, "diff-report.json"),
+                JsonDiffRenderer.Render(SptDiffEngine.Diff(snapA, snapB)),
+                new UTF8Encoding(false));
+
+            var dllReport = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { ScanDirs = [dllModDir] });
+            Assert.NotNull(dllReport.Impact);
+            Assert.Equal(0, dllReport.Impact!.ScannedFileCount);
+            Assert.Equal(1, dllReport.Impact.ConfiguredScanDirCount);
+            Assert.Equal(2, dllReport.Impact.SkippedDllCount);
+            Assert.Equal(1, dllReport.Impact.SkippedGeneratedFileCount);
+            Assert.Empty(dllReport.Impact.Alerts);
+            Assert.NotNull(dllReport.Impact.ScanWarning);
+            Assert.Contains("2 compiled .dll", dllReport.Impact.ScanWarning!, StringComparison.Ordinal);
+            Assert.Contains("source directory", dllReport.Impact.ScanWarning!, StringComparison.OrdinalIgnoreCase);
+
+            var emptyReport = SptDiffEngine.Diff(snapA, snapB, new DiffOptions { ScanDirs = [emptyModDir] });
+            Assert.NotNull(emptyReport.Impact);
+            Assert.Equal(0, emptyReport.Impact!.ScannedFileCount);
+            Assert.Equal(1, emptyReport.Impact.ConfiguredScanDirCount);
+            Assert.Equal(0, emptyReport.Impact.SkippedDllCount);
+            Assert.NotNull(emptyReport.Impact.ScanWarning);
+            Assert.DoesNotContain(".dll", emptyReport.Impact.ScanWarning!, StringComparison.OrdinalIgnoreCase);
+
+            var noScanDirWatchReport = SptDiffEngine.Diff(snapA, snapB, new DiffOptions
+            {
+                WatchProfile = new WatchProfile(
+                    SchemaVersion: 2,
+                    ScanDirs: [],
+                    ExcludeDirs: null,
+                    WatchedParents: [],
+                    WatchedIds: [TestSptDataBuilder.Dorm206KeyId.Value],
+                    WatchedProps: [],
+                    WatchedConfigs: []),
+            });
+            Assert.NotNull(noScanDirWatchReport.Impact);
+            Assert.Equal(0, noScanDirWatchReport.Impact!.ConfiguredScanDirCount);
+            Assert.Null(noScanDirWatchReport.Impact.ScanWarning);
+        }
+        finally
+        {
+            Directory.Delete(dllModDir, recursive: true);
+            Directory.Delete(emptyModDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Normalizes_WatchedConfigs_Prefixes_Across_311_40_50_Layouts_And_Sorts_Alerts_By_Urgency()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+        var dirA = builderA.BuildDefaultDataset();
+        var dirB = builderB.BuildDefaultDataset();
+
+        var globalsPathB = Path.Combine(dirB, "database", "globals.json");
+        File.WriteAllText(
+            globalsPathB,
+            File.ReadAllText(globalsPathB, Encoding.UTF8)
+                .Replace("\"minUserLevel\": 15", "\"minUserLevel\": 20", StringComparison.Ordinal),
+            new UTF8Encoding(false));
+
+        var botCorePathB = Path.Combine(dirB, "database", "bots", "core.json");
+        File.WriteAllText(
+            botCorePathB,
+            File.ReadAllText(botCorePathB, Encoding.UTF8)
+                .Replace("\"SAVAGE_KILL_DIST\": 40.0", "\"SAVAGE_KILL_DIST\": 55", StringComparison.Ordinal),
+            new UTF8Encoding(false));
+
+        var snapA = SptDataLoader.LoadFromDirectory(dirA);
+        var rawSnapB = SptDataLoader.LoadFromDirectory(dirB);
+
+        using var itemAfter = JsonDocument.Parse($$"""{ "blacklist": ["{{TestSptDataBuilder.ConfigBannedItemId}}", "{{TestSptDataBuilder.Dorm206KeyId}}"] }""");
+        using var pmcBefore = JsonDocument.Parse("""{ "botRelativeLevelDeltaMax": 5 }""");
+        using var pmcAfter = JsonDocument.Parse("""{ "botRelativeLevelDeltaMax": 10 }""");
+        using var locCfg = JsonDocument.Parse("""{ "allowDuplicateItems": false }""");
+
+        var configsA = new Dictionary<string, JsonElement>(rawSnapB.Configs, StringComparer.Ordinal)
+        {
+            ["pmc.json"] = pmcBefore.RootElement.Clone(),
+            ["location.json"] = locCfg.RootElement.Clone(),
+        };
+        var configsB = new Dictionary<string, JsonElement>(rawSnapB.Configs, StringComparer.Ordinal)
+        {
+            ["item.json"] = itemAfter.RootElement.Clone(),
+            ["pmc.json"] = pmcAfter.RootElement.Clone(),
+            ["location.json"] = locCfg.RootElement.Clone(),
+        };
+
+        var newKeyId = FakeId(0x8101);
+        using var emptyPropsDoc = JsonDocument.Parse("{}");
+        var itemsB = new Dictionary<MongoId, ItemTemplate>(rawSnapB.Items)
+        {
+            // Reparented watched item
+            [TestSptDataBuilder.Dorm206KeyId] = rawSnapB.Items[TestSptDataBuilder.Dorm206KeyId] with
+            {
+                ParentId = TestSptDataBuilder.RootNodeId,
+            },
+            // NewWatchedDescendant under Key
+            [newKeyId] = new ItemTemplate(
+                newKeyId,
+                "key_new_8101",
+                TestSptDataBuilder.MechKeyNodeId,
+                "Item",
+                null,
+                1,
+                1,
+                false,
+                "Rare",
+                40,
+                true,
+                true,
+                [],
+                emptyPropsDoc.RootElement.Clone()),
+        };
+        // Removed watched item
+        itemsB.Remove(TestSptDataBuilder.SafeContainerId);
+
+        var snapWithConfigsA = snapA with { Configs = configsA };
+        var snapB = rawSnapB with { Items = itemsB, Configs = configsB };
+
+        var missingWatchedId = FakeId(0x8199);
+        var profile = new WatchProfile(
+            SchemaVersion: 2,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: ["Key"],
+            WatchedIds:
+            [
+                TestSptDataBuilder.SafeContainerId.Value,
+                missingWatchedId.Value,
+                TestSptDataBuilder.Dorm206KeyId.Value,
+            ],
+            WatchedProps: [],
+            WatchedConfigs:
+            [
+                "configs/item.json:blacklist",
+                "Server/configs/item.json:blacklist",
+                "SPT_Data\\Server\\configs\\pmc",
+                "./SPT_Runtime/SPT_Data/Server/configs/location.json",
+                "Aki_Data/Server/configs/item.json",
+                "SPT_Data/Server/database/globals.json:RagFair.minUserLevel",
+                "SPT_Runtime/SPT_Data/database/bots/core.json:SAVAGE_KILL_DIST",
+                "configs/globals.json",
+                "database/item.json",
+                "SPT_Runtime/item.json",
+                "configs/",
+            ]);
+
+        var report = SptDiffEngine.Diff(snapWithConfigsA, snapB, new DiffOptions { WatchProfile = profile });
+        Assert.NotNull(report.Impact);
+        var alerts = report.Impact!.Alerts;
+
+        // Valid SPT 3.11 / 4.0 / 5.0 prefixed configs resolve without BrokenId and deduplicate equivalent selectors
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "configs/item.json:blacklist");
+        Assert.DoesNotContain(alerts, a => a.Target == "Server/configs/item.json:blacklist");
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "SPT_Data\\Server\\configs\\pmc");
+        Assert.DoesNotContain(alerts, a => a.Target == "./SPT_Runtime/SPT_Data/Server/configs/location.json"); // unchanged -> 0 alerts (not BrokenId!)
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "Aki_Data/Server/configs/item.json");
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "SPT_Data/Server/database/globals.json:RagFair.minUserLevel");
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "SPT_Runtime/SPT_Data/database/bots/core.json:SAVAGE_KILL_DIST");
+
+        // Bogus cross-domain or bare root prefixes still emit BrokenId
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "configs/globals.json");
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "database/item.json");
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "SPT_Runtime/item.json");
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.BrokenId && a.Target == "configs/");
+
+        // Urgency sort order: Removed -> BrokenId -> Reparented -> Modified -> NewWatchedDescendant, then Target (Ordinal)
+        static int ExpectedRank(ImpactAlertKind k) => k switch
+        {
+            ImpactAlertKind.Removed => 0,
+            ImpactAlertKind.BrokenId => 1,
+            ImpactAlertKind.Reparented => 2,
+            ImpactAlertKind.Modified => 3,
+            ImpactAlertKind.NewWatchedDescendant => 4,
+            _ => 5,
+        };
+
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Removed);
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.BrokenId);
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Reparented);
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.Modified);
+        Assert.Contains(alerts, a => a.Kind == ImpactAlertKind.NewWatchedDescendant);
+
+        for (var i = 1; i < alerts.Count; i++)
+        {
+            var prev = alerts[i - 1];
+            var curr = alerts[i];
+            var prevRank = ExpectedRank(prev.Kind);
+            var currRank = ExpectedRank(curr.Kind);
+            Assert.True(prevRank <= currRank, $"Expected {prev.Kind} (rank {prevRank}) <= {curr.Kind} (rank {currRank}) at index {i}.");
+            if (prevRank == currRank)
+            {
+                Assert.True(
+                    string.CompareOrdinal(prev.Target, curr.Target) <= 0,
+                    $"Expected Ordinal target order '{prev.Target}' <= '{curr.Target}' within {curr.Kind}.");
+            }
+        }
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Emits_Concrete_BeforeAfter_Deltas_Across_All_Nine_Domains_WatchedProps_And_WatchedConfigs()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+        var dirA = builderA.BuildDefaultDataset();
+        var dirB = builderB.BuildDefaultDataset();
+
+        var globalsPathB = Path.Combine(dirB, "database", "globals.json");
+        File.WriteAllText(
+            globalsPathB,
+            File.ReadAllText(globalsPathB, Encoding.UTF8)
+                .Replace("\"minUserLevel\": 15", "\"minUserLevel\": 20", StringComparison.Ordinal)
+                .Replace("\"Level2\": 1500", "\"Level2\": 1800", StringComparison.Ordinal),
+            new UTF8Encoding(false));
+
+        var botCorePathB = Path.Combine(dirB, "database", "bots", "core.json");
+        File.WriteAllText(
+            botCorePathB,
+            File.ReadAllText(botCorePathB, Encoding.UTF8)
+                .Replace("\"SAVAGE_KILL_DIST\": 40.0", "\"SAVAGE_KILL_DIST\": 55", StringComparison.Ordinal),
+            new UTF8Encoding(false));
+
+        var snapA = SptDataLoader.LoadFromDirectory(dirA);
+        var rawSnapB = SptDataLoader.LoadFromDirectory(dirB);
+
+        // 1. Items: mutate Dorm206KeyId (MaxUses + _props.Weight) and LaserItemId (_props.Weight for watchedProps)
+        using var dormPropsBefore = JsonDocument.Parse("""{ "Weight": 0.01 }""");
+        using var dormPropsAfter = JsonDocument.Parse("""{ "Weight": 0.05 }""");
+        using var laserPropsBefore = JsonDocument.Parse("""{ "Weight": 0.1 }""");
+        using var laserPropsAfter = JsonDocument.Parse("""{ "Weight": 0.25 }""");
+
+        var itemsA = new Dictionary<MongoId, ItemTemplate>(snapA.Items)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = snapA.Items[TestSptDataBuilder.Dorm206KeyId] with { Props = dormPropsBefore.RootElement.Clone() },
+            [TestSptDataBuilder.LaserItemId] = snapA.Items[TestSptDataBuilder.LaserItemId] with { Props = laserPropsBefore.RootElement.Clone() },
+        };
+        var itemsB = new Dictionary<MongoId, ItemTemplate>(rawSnapB.Items)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = rawSnapB.Items[TestSptDataBuilder.Dorm206KeyId] with
+            {
+                MaxUses = 10,
+                Props = dormPropsAfter.RootElement.Clone(),
+            },
+            [TestSptDataBuilder.LaserItemId] = rawSnapB.Items[TestSptDataBuilder.LaserItemId] with
+            {
+                Props = laserPropsAfter.RootElement.Clone(),
+            },
+        };
+
+        // 2. Economy: mutate Dorm206KeyId flea price (20000 -> 25000) and handbook price
+        var hbDormBefore = snapA.Economy.HandbookItems[TestSptDataBuilder.Dorm206KeyId];
+        var fleaDormBefore = snapA.Economy.FleaPrices[TestSptDataBuilder.Dorm206KeyId];
+        var hbItemsB = new Dictionary<MongoId, HandbookItem>(rawSnapB.Economy.HandbookItems)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = hbDormBefore with { Price = hbDormBefore.Price + 3000 },
+        };
+        var fleaPricesB = new Dictionary<MongoId, double>(rawSnapB.Economy.FleaPrices)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = fleaDormBefore + 5000,
+        };
+
+        // 3. Configs: add ScopeItemId to item.json:blacklist and mutate pmc.json:botRelativeLevelDeltaMax (5 -> 10)
+        using var pmcBefore = JsonDocument.Parse("""{ "botRelativeLevelDeltaMax": 5 }""");
+        using var pmcAfter = JsonDocument.Parse("""{ "botRelativeLevelDeltaMax": 10 }""");
+        using var itemCfgAfter = JsonDocument.Parse($$"""{ "blacklist": ["{{TestSptDataBuilder.ConfigBannedItemId}}", "{{TestSptDataBuilder.ScopeItemId}}"] }""");
+        var configsA = new Dictionary<string, JsonElement>(snapA.Configs, StringComparer.Ordinal)
+        {
+            ["pmc.json"] = pmcBefore.RootElement.Clone(),
+        };
+        var configsB = new Dictionary<string, JsonElement>(rawSnapB.Configs, StringComparer.Ordinal)
+        {
+            ["pmc.json"] = pmcAfter.RootElement.Clone(),
+            ["item.json"] = itemCfgAfter.RootElement.Clone(),
+        };
+
+        // 4. Locations: mutate Dorm206KeyId looseLoot spawnpoints on Shoreline
+        var shoreB = rawSnapB.Locations["shoreline"];
+        var dormLooseBefore = shoreB.LooseLoot.Spawnpoints[TestSptDataBuilder.Dorm206KeyId];
+        var looseSpawnsB = new Dictionary<MongoId, LooseSpawnSummary>(shoreB.LooseLoot.Spawnpoints)
+        {
+            [TestSptDataBuilder.Dorm206KeyId] = dormLooseBefore with
+            {
+                SpawnpointCount = dormLooseBefore.SpawnpointCount + 3,
+                ExpectedUnits = dormLooseBefore.ExpectedUnits + 1.25,
+            },
+        };
+
+        // 5. Quests: mutate QuestDebutId Location and AvailableForStart Level (2 -> 5)
+        var debutB = rawSnapB.Quests[TestSptDataBuilder.QuestDebutId];
+        var updatedStart = debutB.Conditions.AvailableForStart
+            .Select(static c => c.ConditionType == "Level" ? c with { Value = 5.0 } : c)
+            .ToArray();
+
+        // 6. Traders: mutate Prapor currency (RUB -> USD) and unique WeaponItemId offer LoyaltyLevel (2 -> 4)
+        var praporB = rawSnapB.Traders[TestSptDataBuilder.TraderPraporId];
+        var offersB = praporB.Offers.ToArray();
+        var weaponOfferIdx = Array.FindIndex(offersB, static o => o.RootTpl == TestSptDataBuilder.WeaponItemId);
+        var firstOfferBefore = offersB[weaponOfferIdx];
+        offersB[weaponOfferIdx] = firstOfferBefore with { LoyaltyLevel = firstOfferBefore.LoyaltyLevel + 2 };
+
+        // 7. Hideout: mutate Workbench NeedsFuel (true -> false) and Rifle Recipe ProductionTime
+        var areasB = new SortedDictionary<MongoId, HideoutAreaEntry>(rawSnapB.Hideout.Areas.ToDictionary());
+        areasB[TestSptDataBuilder.HideoutAreaWorkbenchId] = areasB[TestSptDataBuilder.HideoutAreaWorkbenchId] with { NeedsFuel = false };
+        var recipesB = new SortedDictionary<MongoId, HideoutRecipeEntry>(rawSnapB.Hideout.Recipes.ToDictionary());
+        var rifleRecBefore = recipesB[TestSptDataBuilder.HideoutRecipeRifleId];
+        recipesB[TestSptDataBuilder.HideoutRecipeRifleId] = rifleRecBefore with { ProductionTime = rifleRecBefore.ProductionTime + 600 };
+
+        // 8. Globals: mutate GlobalWeaponPresetId ChangeWeaponName (false -> true); Mastering & RagFair already mutated above
+        var presetsB = new SortedDictionary<MongoId, GlobalItemPresetEntry>(rawSnapB.Globals.ItemPresets.ToDictionary());
+        presetsB[TestSptDataBuilder.GlobalWeaponPresetId] = presetsB[TestSptDataBuilder.GlobalWeaponPresetId] with { ChangeWeaponName = true };
+
+        // 9. Bots: mutate assault Equipment TacticalVest RigItemId weight -> 950
+        var assaultB = rawSnapB.Bots.Types["assault"];
+        var rigWeightBefore = assaultB.Inventory.Equipment["TacticalVest"][TestSptDataBuilder.RigItemId];
+        var eqB = new SortedDictionary<string, IReadOnlyDictionary<MongoId, double>>(assaultB.Inventory.Equipment.ToDictionary(), StringComparer.Ordinal)
+        {
+            ["TacticalVest"] = new SortedDictionary<MongoId, double> { [TestSptDataBuilder.RigItemId] = 950.0 },
+        };
+        var botTypesB = new SortedDictionary<string, BotTypeData>(rawSnapB.Bots.Types.ToDictionary(), StringComparer.Ordinal)
+        {
+            ["assault"] = assaultB with { Inventory = assaultB.Inventory with { Equipment = eqB } },
+        };
+
+        var configuredSnapA = snapA with { Items = itemsA, Configs = configsA };
+        var configuredSnapB = rawSnapB with
+        {
+            Items = itemsB,
+            Economy = rawSnapB.Economy with { HandbookItems = hbItemsB, FleaPrices = fleaPricesB },
+            Configs = configsB,
+            Locations = new Dictionary<string, LocationData>(rawSnapB.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = shoreB with { LooseLoot = shoreB.LooseLoot with { Spawnpoints = looseSpawnsB } },
+            },
+            Quests = new Dictionary<MongoId, QuestEntry>(rawSnapB.Quests)
+            {
+                [TestSptDataBuilder.QuestDebutId] = debutB with
+                {
+                    Location = "any",
+                    Conditions = debutB.Conditions with { AvailableForStart = updatedStart },
+                },
+            },
+            Traders = new Dictionary<MongoId, TraderEntry>(rawSnapB.Traders)
+            {
+                [TestSptDataBuilder.TraderPraporId] = praporB with
+                {
+                    Base = praporB.Base with { Currency = "USD" },
+                    Offers = offersB,
+                },
+            },
+            Hideout = rawSnapB.Hideout with { Areas = areasB, Recipes = recipesB },
+            Globals = rawSnapB.Globals with { ItemPresets = presetsB },
+            Bots = rawSnapB.Bots with { Types = botTypesB },
+        };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 2,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: ["Item"],
+            WatchedIds:
+            [
+                TestSptDataBuilder.Dorm206KeyId.Value,
+                TestSptDataBuilder.ScopeItemId.Value,
+                TestSptDataBuilder.QuestDebutId.Value,
+                TestSptDataBuilder.TraderPraporId.Value,
+                firstOfferBefore.RootTpl.Value,
+                TestSptDataBuilder.HideoutAreaWorkbenchId.Value,
+                TestSptDataBuilder.HideoutRecipeRifleId.Value,
+                TestSptDataBuilder.GlobalWeaponPresetId.Value,
+                TestSptDataBuilder.WeaponItemId.Value,
+                TestSptDataBuilder.RigItemId.Value,
+            ],
+            WatchedProps: ["Weight"],
+            WatchedConfigs:
+            [
+                "pmc.json:botRelativeLevelDeltaMax",
+                "globals.json:RagFair.minUserLevel",
+                "bots/core.json:SAVAGE_KILL_DIST",
+            ]);
+
+        var report = SptDiffEngine.Diff(configuredSnapA, configuredSnapB, new DiffOptions { WatchProfile = profile });
+        Assert.NotNull(report.Impact);
+        var alerts = report.Impact!.Alerts;
+
+        ImpactAlert FindModified(string target) =>
+            Assert.Single(alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == target);
+
+        // 1. Items + 2. Economy + 4. Locations on Dorm206KeyId
+        var dormAlert = FindModified(TestSptDataBuilder.Dorm206KeyId.Value);
+        Assert.Contains(dormAlert.Details, d => d.Contains("items:", StringComparison.Ordinal) && d.Contains("MaxUses: 40 -> 10", StringComparison.Ordinal));
+        Assert.Contains(dormAlert.Details, d => d.Contains("items:", StringComparison.Ordinal) && d.Contains("_props.Weight: 0.01 -> 0.05", StringComparison.Ordinal));
+        Assert.Contains(dormAlert.Details, d => d.Contains("economy:", StringComparison.Ordinal) && d.Contains($"{fleaDormBefore:0} -> {fleaDormBefore + 5000:0} RUB", StringComparison.Ordinal));
+        Assert.Contains(dormAlert.Details, d => d.Contains("economy:", StringComparison.Ordinal) && d.Contains($"{hbDormBefore.Price:0} -> {hbDormBefore.Price + 3000:0} RUB", StringComparison.Ordinal));
+        Assert.Contains(dormAlert.Details, d => d.Contains("locations (Shoreline): looseLoot spawnpoints", StringComparison.Ordinal) && d.Contains($"{dormLooseBefore.SpawnpointCount} -> {dormLooseBefore.SpawnpointCount + 3}", StringComparison.Ordinal));
+
+        // watchedProps _props transition on LaserItemId
+        var laserAlert = FindModified(TestSptDataBuilder.LaserItemId.Value);
+        Assert.Contains(laserAlert.Details, d => d.Contains("_props.Weight", StringComparison.Ordinal) && d.Contains("0.1 -> 0.25", StringComparison.Ordinal));
+
+        // 3. Configs (entity reference + watchedConfigs)
+        var scopeAlert = FindModified(TestSptDataBuilder.ScopeItemId.Value);
+        Assert.Contains(scopeAlert.Details, d => d.Contains("configs (item.json): blacklist", StringComparison.Ordinal) && d.Contains("added", StringComparison.OrdinalIgnoreCase));
+        var pmcCfgAlert = FindModified("pmc.json:botRelativeLevelDeltaMax");
+        Assert.Contains(pmcCfgAlert.Details, d => d.Contains("5 -> 10", StringComparison.Ordinal));
+
+        // 5. Quests
+        var questAlert = FindModified(TestSptDataBuilder.QuestDebutId.Value);
+        Assert.Contains(questAlert.Details, d => d.Contains("quests:", StringComparison.Ordinal) && d.Contains("Shoreline -> Any", StringComparison.Ordinal));
+        Assert.Contains(questAlert.Details, d => d.Contains("AvailableForStart", StringComparison.Ordinal) && d.Contains("2 -> 5", StringComparison.Ordinal));
+
+        // 6. Traders (trader base + offer)
+        var traderAlert = FindModified(TestSptDataBuilder.TraderPraporId.Value);
+        Assert.Contains(traderAlert.Details, d => d.Contains("traders:", StringComparison.Ordinal) && d.Contains("RUB -> USD", StringComparison.Ordinal));
+        var offerItemAlert = FindModified(firstOfferBefore.RootTpl.Value);
+        Assert.Contains(offerItemAlert.Details, d => d.Contains("traders (Prapor):", StringComparison.Ordinal) && d.Contains($"LL{firstOfferBefore.LoyaltyLevel} -> LL{firstOfferBefore.LoyaltyLevel + 2}", StringComparison.Ordinal));
+
+        // 7. Hideout (area + recipe)
+        var areaAlert = FindModified(TestSptDataBuilder.HideoutAreaWorkbenchId.Value);
+        Assert.Contains(areaAlert.Details, d => d.Contains("hideout:", StringComparison.Ordinal) && d.Contains("NeedsFuel: true -> false", StringComparison.Ordinal));
+        var recipeAlert = FindModified(TestSptDataBuilder.HideoutRecipeRifleId.Value);
+        Assert.Contains(recipeAlert.Details, d => d.Contains("hideout", StringComparison.Ordinal) && d.Contains($"{rifleRecBefore.ProductionTime:0} -> {rifleRecBefore.ProductionTime + 600:0}", StringComparison.Ordinal));
+
+        // 8. Globals (preset + mastering + watchedConfigs)
+        var presetAlert = FindModified(TestSptDataBuilder.GlobalWeaponPresetId.Value);
+        Assert.Contains(presetAlert.Details, d => d.Contains("globals (ItemPresets):", StringComparison.Ordinal) && d.Contains("ChangeWeaponName: false -> true", StringComparison.Ordinal));
+        var weaponAlert = FindModified(TestSptDataBuilder.WeaponItemId.Value);
+        Assert.Contains(weaponAlert.Details, d => d.Contains("globals (Mastering", StringComparison.Ordinal) && d.Contains("1500 -> 1800", StringComparison.Ordinal));
+        var globalsCfgAlert = FindModified("globals.json:RagFair.minUserLevel");
+        Assert.Contains(globalsCfgAlert.Details, d => d.Contains("15 -> 20", StringComparison.Ordinal));
+
+        // 9. Bots (pool weight + watchedConfigs)
+        var rigAlert = FindModified(TestSptDataBuilder.RigItemId.Value);
+        Assert.Contains(rigAlert.Details, d => d.Contains("bots (assault):", StringComparison.Ordinal) && d.Contains($"{rigWeightBefore:0} -> 950", StringComparison.Ordinal));
+        var botCoreCfgAlert = FindModified("bots/core.json:SAVAGE_KILL_DIST");
+        Assert.Contains(botCoreCfgAlert.Details, d => d.Contains("40 -> 55", StringComparison.Ordinal));
     }
 }

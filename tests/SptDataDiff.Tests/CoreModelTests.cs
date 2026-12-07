@@ -1,7 +1,11 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using SptDataDiff.Core;
+using SptDataDiff.Core.Diffing;
+using SptDataDiff.Core.Impact;
 using SptDataDiff.Core.Models;
+using SptDataDiff.Core.Rendering;
 using SptDataDiff.Core.Resolution;
 
 namespace SptDataDiff.Tests;
@@ -514,5 +518,103 @@ public sealed class CoreModelTests
         Assert.Equal("Locate the signal tower", resolver.GetConditionTargetName("Quest", storyQuestId.Value));
         Assert.Equal("Falling Skies", resolver.GetQuestName(orphanChapterId));
         Assert.Equal("Prapor", resolver.GetConditionTargetName("TraderLoyalty", traderPrapor.Value));
+    }
+
+    [Fact]
+    public void DiffOptions_ImpactOnly_Suppresses_Data_Sections_Attaches_NameResolver_And_Never_Leaks_JsonIgnore_Properties()
+    {
+        var itemId = FakeId(90);
+        var before = EmptySnapshot(
+            locales: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{itemId} Name"] = "Dorm room 206 key",
+            },
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [itemId] = MakeItem(itemId, "key_206", null) with { Width = 1 },
+            });
+        var after = EmptySnapshot(
+            locales: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{itemId} Name"] = "Dorm room 206 key",
+            },
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [itemId] = MakeItem(itemId, "key_206", null) with { Width = 2 },
+            });
+
+        var tempScanDir = Path.Combine(Path.GetTempPath(), $"spt_core_impact_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempScanDir);
+        try
+        {
+            var excludedOutPath = Path.Combine(tempScanDir, "diff-report.json");
+            File.WriteAllText(excludedOutPath, $"{{\"staleId\":\"{FakeId(0xbad9)}\"}}\n", new UTF8Encoding(false));
+
+            var options = new DiffOptions
+            {
+                ImpactOnly = true,
+                ExcludedOutputFiles = [excludedOutPath],
+                ScanDirs = [tempScanDir],
+                WatchProfile = new WatchProfile(
+                    SchemaVersion: 2,
+                    ScanDirs: [],
+                    ExcludeDirs: null,
+                    WatchedParents: [],
+                    WatchedIds: [itemId.Value],
+                    WatchedProps: [],
+                    WatchedConfigs: []),
+            };
+
+            foreach (var section in Enum.GetValues<DiffSectionKind>())
+            {
+                Assert.False(options.IncludesSection(section));
+            }
+
+            var report = SptDiffEngine.Diff(before, after, options);
+
+            Assert.Null(report.Items);
+            Assert.Null(report.Economy);
+            Assert.Null(report.Configs);
+            Assert.Null(report.Locations);
+            Assert.Null(report.Quests);
+            Assert.Null(report.Traders);
+            Assert.Null(report.Hideout);
+            Assert.Null(report.Globals);
+            Assert.Null(report.Bots);
+            Assert.False(report.HasSectionChanges);
+            Assert.True(report.HasActionableAlerts);
+            Assert.True(report.HasChangesOrAlerts);
+
+            Assert.NotNull(report.NameResolver);
+            Assert.Equal("Dorm room 206 key", report.NameResolver!.GetItemName(itemId));
+
+            Assert.NotNull(report.Impact);
+            Assert.Equal(0, report.Impact!.ScannedFileCount);
+            Assert.Equal(1, report.Impact.ConfiguredScanDirCount);
+            Assert.Equal(0, report.Impact.SkippedDllCount);
+            Assert.NotNull(report.Impact.ScanWarning);
+
+            // Positional constructors remain unchanged
+            var positionalImpact = new ImpactReport(0, 0, 0, [], []);
+            Assert.Null(positionalImpact.ScanWarning);
+
+            // Serialized JSON v2 must not leak any [JsonIgnore] body properties
+            var json = JsonDiffRenderer.Render(report);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            Assert.False(root.TryGetProperty("nameResolver", out _));
+            Assert.False(root.TryGetProperty("items", out _));
+
+            var impactEl = root.GetProperty("impact");
+            Assert.False(impactEl.TryGetProperty("configuredScanDirCount", out _));
+            Assert.False(impactEl.TryGetProperty("skippedDllCount", out _));
+            Assert.False(impactEl.TryGetProperty("skippedGeneratedFileCount", out _));
+            Assert.False(impactEl.TryGetProperty("scanWarning", out _));
+            Assert.False(impactEl.TryGetProperty("hasAlerts", out _));
+        }
+        finally
+        {
+            Directory.Delete(tempScanDir, recursive: true);
+        }
     }
 }

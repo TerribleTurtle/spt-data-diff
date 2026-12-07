@@ -38,12 +38,16 @@ public sealed record DiffOptions
 
     public bool FullMarkdown { get; init; }
 
+    public bool ImpactOnly { get; init; }
+
+    public IReadOnlyList<string> ExcludedOutputFiles { get; init; } = [];
+
     public string? WatchProfilePath { get; init; }
 
     public Impact.WatchProfile? WatchProfile { get; init; }
 
     public bool IncludesSection(DiffSectionKind section) =>
-        Sections is null || Sections.Count == 0 || Sections.Contains(section);
+        !ImpactOnly && (Sections is null || Sections.Count == 0 || Sections.Contains(section));
 
     public bool HasImpactScan =>
         ScanDirs.Count > 0 || WatchProfile is not null || !string.IsNullOrWhiteSpace(WatchProfilePath);
