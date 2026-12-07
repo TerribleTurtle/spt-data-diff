@@ -515,6 +515,784 @@ public sealed class RenderingAndSchemaTests
         Assert.Contains("Modified_00", fullMd, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void MarkdownDiffRenderer_Groups_Impact_Alerts_By_Urgency_With_Fix_Hints_ScanWarning_And_PlainEnglish_Kinds()
+    {
+        var brokenMongoId = FakeId(0x9901).Value;
+        var removedItemId = FakeId(0x9902).Value;
+        var reparentedItemId = FakeId(0x9903).Value;
+        var modifiedItemId = FakeId(0x9904).Value;
+        var newDescendantId = FakeId(0x9905).Value;
+
+        var impact = new ImpactReport(
+            ScannedFileCount: 0,
+            DistinctReferencedIdCount: 5,
+            VerifiedIdCount: 1,
+            VerifiedIds:
+            [
+                new VerifiedEntityRef(
+                    FakeId(0x9906),
+                    "ItemPrototype",
+                    "Proto Key",
+                    [new SourceProvenance("src/Mod.cs", 10)]),
+            ],
+            Alerts:
+            [
+                // Intentionally scrambled input order to prove renderer groups & orders by urgency
+                new ImpactAlert(
+                    ImpactAlertKind.NewWatchedDescendant,
+                    newDescendantId,
+                    "Item",
+                    "New Key",
+                    [new SourceProvenance("watchProfile", null)],
+                    ["New Item added under watched parent 'Key'."]),
+                new ImpactAlert(
+                    ImpactAlertKind.Modified,
+                    modifiedItemId,
+                    "Item",
+                    "Dorm room 206 key",
+                    [new SourceProvenance("src/Mod.cs", 22)],
+                    ["items: Weight: 0.01 -> 0.05"]),
+                new ImpactAlert(
+                    ImpactAlertKind.Reparented,
+                    reparentedItemId,
+                    "Item",
+                    "Moved Key",
+                    [new SourceProvenance("src/Mod.cs", 18)],
+                    ["Item parent changed: Key -> Mechanical keys."]),
+                new ImpactAlert(
+                    ImpactAlertKind.BrokenId,
+                    "item.json:missingProp",
+                    "Config",
+                    "item.json:missingProp",
+                    [new SourceProvenance("watchProfile", null)],
+                    ["Watched config path 'item.json:missingProp' does not exist in before or after snapshot."]),
+                new ImpactAlert(
+                    ImpactAlertKind.BrokenId,
+                    brokenMongoId,
+                    null,
+                    null,
+                    [new SourceProvenance("src/Mod.cs", 12)],
+                    ["Referenced 24-hex MongoId does not exist in before or after snapshot."]),
+                new ImpactAlert(
+                    ImpactAlertKind.Removed,
+                    removedItemId,
+                    "ItemPrototype",
+                    "Old Prototype",
+                    [new SourceProvenance("src/Mod.cs", 8)],
+                    ["Removed in after snapshot (ItemPrototype: Old Prototype)."]),
+            ])
+        {
+            ConfiguredScanDirCount = 1,
+            SkippedDllCount = 2,
+        };
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: new ItemsDiffSection([], [], []),
+            Economy: null,
+            Configs: null,
+            Locations: null,
+            Quests: null,
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: impact);
+
+        var md = MarkdownDiffRenderer.Render(report);
+
+        Assert.DoesNotContain("\r\n", md, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2014", md, StringComparison.Ordinal);
+
+        // Mod Impact appears first in Summary table ahead of Items
+        var summaryImpactIdx = md.IndexOf("| Mod Impact |", StringComparison.Ordinal);
+        var summaryItemsIdx = md.IndexOf("| Items |", StringComparison.Ordinal);
+        Assert.True(summaryImpactIdx >= 0 && summaryItemsIdx > summaryImpactIdx, "Expected Mod Impact row before Items row in Summary.");
+
+        // ScanWarning surfaced in Mod Impact
+        Assert.Contains("skipped 2 compiled .dll binary file(s)", md, StringComparison.Ordinal);
+
+        // Preserved H3 headings
+        Assert.Contains("### Alerts", md, StringComparison.Ordinal);
+        Assert.Contains("### Verified References", md, StringComparison.Ordinal);
+
+        // Urgency sub-tier ordering: Action Required -> Review Changes -> Informational
+        var actionIdx = md.IndexOf("#### Action Required", StringComparison.Ordinal);
+        var reviewIdx = md.IndexOf("#### Review Changes", StringComparison.Ordinal);
+        var infoIdx = md.IndexOf("#### Informational", StringComparison.Ordinal);
+        Assert.True(actionIdx >= 0, "Expected Action Required sub-tier heading.");
+        Assert.True(reviewIdx > actionIdx, "Expected Review Changes after Action Required.");
+        Assert.True(infoIdx > reviewIdx, "Expected Informational after Review Changes.");
+
+        // Action Required internal ordering: Removed -> BrokenId -> Reparented, preserving [Kind] tokens
+        var removedIdx = md.IndexOf($"- **[Removed]** `{removedItemId}`", StringComparison.Ordinal);
+        var brokenMongoIdx = md.IndexOf($"- **[BrokenId]** `{brokenMongoId}`", StringComparison.Ordinal);
+        var brokenCfgIdx = md.IndexOf("- **[BrokenId]** `item.json:missingProp`", StringComparison.Ordinal);
+        var reparentedIdx = md.IndexOf($"- **[Reparented]** `{reparentedItemId}`", StringComparison.Ordinal);
+        var modifiedIdx = md.IndexOf($"- **[Modified]** `{modifiedItemId}`", StringComparison.Ordinal);
+        var newDescIdx = md.IndexOf($"- **[NewWatchedDescendant]** `{newDescendantId}`", StringComparison.Ordinal);
+
+        Assert.True(removedIdx > actionIdx && removedIdx < reviewIdx);
+        Assert.True(brokenMongoIdx > removedIdx && brokenMongoIdx < reparentedIdx);
+        Assert.True(brokenCfgIdx > removedIdx && brokenCfgIdx < reparentedIdx);
+        Assert.True(reparentedIdx > brokenMongoIdx && reparentedIdx < reviewIdx);
+        Assert.True(modifiedIdx > reviewIdx && modifiedIdx < infoIdx);
+        Assert.True(newDescIdx > infoIdx);
+
+        // Fix hints rendered, including ignoredIds guidance for MongoId BrokenId
+        Assert.Contains("Fix hint:", md, StringComparison.Ordinal);
+        Assert.Contains("`ignoredIds`", md, StringComparison.Ordinal);
+        Assert.Contains("watchedConfigs", md, StringComparison.Ordinal);
+
+        // Plain-English entity kind label in Markdown while JSON remains untouched
+        Assert.Contains("Item Prototype", md, StringComparison.Ordinal);
+        var json = JsonDiffRenderer.Render(report);
+        Assert.Contains("\"ItemPrototype\"", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("scanWarning", json, StringComparison.OrdinalIgnoreCase);
+
+        // Single-tier report omits empty sub-tier headings and omits ScanWarning when null
+        var singleTierImpact = new ImpactReport(
+            ScannedFileCount: 1,
+            DistinctReferencedIdCount: 1,
+            VerifiedIdCount: 1,
+            VerifiedIds: [],
+            Alerts:
+            [
+                new ImpactAlert(
+                    ImpactAlertKind.Modified,
+                    modifiedItemId,
+                    "Item",
+                    "Dorm room 206 key",
+                    [new SourceProvenance("src/Mod.cs", 22)],
+                    ["items: Weight: 0.01 -> 0.05"]),
+            ])
+        {
+            ConfiguredScanDirCount = 1,
+            SkippedDllCount = 0,
+        };
+        var singleTierMd = MarkdownDiffRenderer.Render(report with { Impact = singleTierImpact });
+        Assert.DoesNotContain("#### Action Required", singleTierMd, StringComparison.Ordinal);
+        Assert.Contains("#### Review Changes", singleTierMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("#### Informational", singleTierMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("compiled .dll", singleTierMd, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MarkdownDiffRenderer_Caps_VerifiedReferences_And_HighCardinality_Sections_And_Expands_With_Full()
+    {
+        var verified = Enumerable.Range(0, 28)
+            .Select(i => new VerifiedEntityRef(
+                FakeId(0x6100 + i),
+                "Item",
+                $"VerifiedItem_{i:D2}",
+                [new SourceProvenance("src/Mod.cs", i + 1)]))
+            .ToArray();
+
+        var fleaModified = Enumerable.Range(0, 28)
+            .Select(i => new FleaPriceModification(
+                FakeId(0x6200 + i),
+                $"FleaItem_{i:D2}",
+                new PriceDelta(1000, 1000 + ((i + 1) * 100), (i + 1) * 100, (i + 1) * 10.0)))
+            .ToArray();
+
+        var staticLootModified = Enumerable.Range(0, 28)
+            .Select(i => new StaticPoolItemModification(
+                FakeId(0x6300 + i),
+                $"StaticItem_{i:D2}",
+                new StaticPoolItem(10, 0.01),
+                new StaticPoolItem(10 + i + 1, 0.01 + ((i + 1) * 0.001)),
+                0.02,
+                0.02 + ((i + 1) * 0.002)))
+            .ToArray();
+
+        var addedOffers = Enumerable.Range(0, 27)
+            .Select(i => new TraderOfferCountDelta(
+                new TraderOffer(
+                    FakeId(0x6400 + i),
+                    1,
+                    new TraderOfferUpd(null, 1, true, null, null, null, null),
+                    [],
+                    [],
+                    []),
+                $"OfferItem_{i:D2}",
+                0,
+                1))
+            .ToArray();
+
+        var addedQuests = Enumerable.Range(0, 27)
+            .Select(i => new QuestSummaryEntry(
+                FakeId(0x6500 + i),
+                $"QuestItem_{i:D2}",
+                TestSptDataBuilder.TraderPraporId,
+                "Prapor",
+                "Shoreline",
+                "Completion"))
+            .ToArray();
+
+        var botPools = Enumerable.Range(0, 28)
+            .Select(i => new BotPoolItemDelta(
+                "Equipment",
+                "TacticalVest",
+                FakeId(0x6600 + i),
+                $"BotPoolItem_{i:D2}",
+                100,
+                100 + ((i + 1) * 10)))
+            .ToArray();
+
+        var botMods = Enumerable.Range(0, 27)
+            .Select(i => new BotModSlotDiff(
+                FakeId(0x6700 + i),
+                $"BotModParent_{i:D2}",
+                "mod_muzzle",
+                new MongoIdSetDiff([FakeId(0x6800 + i)], [])))
+            .ToArray();
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: new EconomyDiffSection([], [], [], [], [], [], [], [], fleaModified),
+            Configs: null,
+            Locations: new LocationsDiffSection(
+                [],
+                [],
+                [
+                    new LocationModification(
+                        "shoreline",
+                        "Shoreline",
+                        Base: null,
+                        StaticLoot: new StaticLootDiff(
+                            [],
+                            [],
+                            [
+                                new StaticContainerPoolModification(
+                                    TestSptDataBuilder.JacketContainerId,
+                                    "Jacket",
+                                    1.0,
+                                    2.0,
+                                    100.0,
+                                    200.0,
+                                    true,
+                                    [],
+                                    [],
+                                    staticLootModified),
+                            ]),
+                        StaticAmmo: null,
+                        LooseLoot: null,
+                        StaticContainers: null),
+                ]),
+            Quests: new QuestsDiffSection(addedQuests, [], []),
+            Traders: new TradersDiffSection(
+                [],
+                [],
+                [
+                    new TraderModification(
+                        TestSptDataBuilder.TraderPraporId,
+                        "Prapor",
+                        Base: null,
+                        Offers: new TraderOffersDiff(addedOffers, [], []),
+                        Suits: null,
+                        Services: null),
+                ]),
+            Hideout: null,
+            Globals: null,
+            Bots: new BotsDiffSection(
+                [],
+                [],
+                [],
+                [
+                    new BotTypeModification(
+                        "assault",
+                        [],
+                        [],
+                        [],
+                        botPools,
+                        botMods,
+                        [],
+                        []),
+                ]),
+            Impact: new ImpactReport(1, 28, 28, verified, []));
+
+        var defaultMd = MarkdownDiffRenderer.Render(report);
+        Assert.Contains("3 more verified reference(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("VerifiedItem_27", defaultMd, StringComparison.Ordinal);
+
+        Assert.Contains("3 more Flea Market Prices [Modified] entry(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("FleaItem_00", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("FleaItem_27", defaultMd, StringComparison.Ordinal);
+
+        Assert.Contains("3 more StaticLoot [Modified] item(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("StaticItem_00", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("StaticItem_27", defaultMd, StringComparison.Ordinal);
+
+        Assert.Contains("2 more Offer [Added] entry(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("OfferItem_26", defaultMd, StringComparison.Ordinal);
+
+        Assert.Contains("2 more Added Quests entry(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("QuestItem_26", defaultMd, StringComparison.Ordinal);
+
+        Assert.Contains("3 more bot pool change(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("BotPoolItem_00", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("BotPoolItem_27", defaultMd, StringComparison.Ordinal);
+
+        Assert.Contains("2 more bot mod slot change(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("BotModParent_26", defaultMd, StringComparison.Ordinal);
+
+        var fullMd = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("pass `--full` to expand", fullMd, StringComparison.Ordinal);
+        Assert.Contains("VerifiedItem_27", fullMd, StringComparison.Ordinal);
+        Assert.Contains("FleaItem_00", fullMd, StringComparison.Ordinal);
+        Assert.Contains("StaticItem_00", fullMd, StringComparison.Ordinal);
+        Assert.Contains("OfferItem_26", fullMd, StringComparison.Ordinal);
+        Assert.Contains("QuestItem_26", fullMd, StringComparison.Ordinal);
+        Assert.Contains("BotPoolItem_00", fullMd, StringComparison.Ordinal);
+        Assert.Contains("BotModParent_26", fullMd, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MarkdownDiffRenderer_Resolves_24Hex_Ids_Via_NameResolver_And_Falls_Back_Safely_When_Null()
+    {
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+        var snap = SptDataLoader.LoadFromDirectory(dir);
+
+        // Add a custom locale entry for the scav recipe ID to verify Scav Recipe name resolution
+        var enrichedLocales = new Dictionary<string, string>(snap.Locales, StringComparer.Ordinal)
+        {
+            [$"{TestSptDataBuilder.HideoutScavRecipeId} Name"] = "Moonshine Scav Run",
+        };
+        var enrichedSnap = snap with { Locales = enrichedLocales };
+        var resolver = new DiffNameResolver(enrichedSnap, enrichedSnap);
+
+        var unknownId = FakeId(0x9abc);
+        using var emptyDoc = JsonDocument.Parse("{}");
+        var emptyObj = emptyDoc.RootElement.Clone();
+
+        var offerBefore = new TraderOffer(
+            TestSptDataBuilder.Dorm206KeyId,
+            1,
+            new TraderOfferUpd(3, 1, false, null, null, null, null),
+            [],
+            [[new TraderBarterRequirement(TestSptDataBuilder.RoubleItemId, 12000, null, null, null)]],
+            []);
+        var offerAfter = offerBefore with
+        {
+            BarterGroups = [[new TraderBarterRequirement(TestSptDataBuilder.RoubleItemId, 15000, null, null, null)]],
+        };
+
+        var condBefore = new QuestCondition("c1", "HandoverItem", [TestSptDataBuilder.Dorm206KeyId.Value], 1, ">=", true, [], [], emptyObj);
+        var condAfter = condBefore with { Value = 2 };
+        var rewardBefore = new QuestReward(
+            "Item",
+            null,
+            null,
+            null,
+            true,
+            false,
+            1,
+            null,
+            false,
+            false,
+            [],
+            [],
+            emptyObj,
+            [new QuestRewardItemNode(TestSptDataBuilder.Dorm206KeyId, null, new QuestRewardItemUpd(1, true, null, null, null, null), [])]);
+        var rewardAfter = rewardBefore with { Value = 3 };
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: new ConfigsDiffSection(
+                [],
+                [],
+                [
+                    new ConfigFileDiff(
+                        "item.json",
+                        [
+                            new JsonValueChange(
+                                "blacklist",
+                                JsonChangeKind.SetChanged,
+                                SetAdded: [TestSptDataBuilder.Dorm206KeyId, unknownId],
+                                SetRemoved: []),
+                        ]),
+                ]),
+            Locations: new LocationsDiffSection(
+                [],
+                [],
+                [
+                    new LocationModification(
+                        "shoreline",
+                        "Shoreline",
+                        Base: new LocationBaseDiff(
+                            [],
+                            AccessKeys: new MongoIdSetDiff([TestSptDataBuilder.Dorm206KeyId], []),
+                            AccessKeysPvE: new MongoIdSetDiff([], []),
+                            AccessRequirements: []),
+                        StaticLoot: null,
+                        StaticAmmo: null,
+                        LooseLoot: null,
+                        StaticContainers: null),
+                ]),
+            Quests: new QuestsDiffSection(
+                [],
+                [],
+                [
+                    new QuestModification(
+                        TestSptDataBuilder.QuestDebutId,
+                        "Debut",
+                        TestSptDataBuilder.TraderPraporId,
+                        "Prapor",
+                        [],
+                        new QuestConditionStageDiff([], [], []),
+                        new QuestConditionStageDiff([], [], [new QuestConditionModification("c1", condBefore, condAfter)]),
+                        new QuestConditionStageDiff([], [], []),
+                        new QuestConditionStageDiff([], [], []),
+                        new QuestRewardStageDiff([], [], []),
+                        new QuestRewardStageDiff([], [], [new QuestRewardModification(rewardBefore, rewardAfter)]),
+                        new QuestRewardStageDiff([], [], [])),
+                ]),
+            Traders: new TradersDiffSection(
+                [],
+                [],
+                [
+                    new TraderModification(
+                        TestSptDataBuilder.TraderPraporId,
+                        "Prapor",
+                        Base: new TraderBaseDiff(
+                            [],
+                            ItemsBuyCategory: new MongoIdSetDiff([TestSptDataBuilder.HbKeysCatId], []),
+                            ItemsBuyIdList: new MongoIdSetDiff([], []),
+                            ItemsBuyProhibitedCategory: new MongoIdSetDiff([], []),
+                            ItemsBuyProhibitedIdList: new MongoIdSetDiff([], []),
+                            [],
+                            [],
+                            new MongoIdSetDiff([], []),
+                            [],
+                            new MongoIdSetDiff([], []),
+                            new MongoIdSetDiff([], [])),
+                        Offers: new TraderOffersDiff(
+                            [],
+                            [],
+                            [new TraderOfferModification(TestSptDataBuilder.Dorm206KeyId, "Dorm room 206 key", offerBefore, offerAfter)]),
+                        Suits: null,
+                        Services: null),
+                ]),
+            Hideout: new HideoutDiffSection(
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                AddedScavRecipes:
+                [
+                    new HideoutScavRecipeSummaryEntry(
+                        TestSptDataBuilder.HideoutScavRecipeId,
+                        2500,
+                        new SortedDictionary<string, ScavRecipeProductRange>(StringComparer.Ordinal)
+                        {
+                            ["Common"] = new ScavRecipeProductRange(1, 2),
+                        }),
+                ],
+                RemovedScavRecipes: [],
+                ModifiedScavRecipes: [],
+                AddedCustomisations:
+                [
+                    new HideoutCustomisationSummaryEntry(
+                        TestSptDataBuilder.HideoutCustomisationSlotId,
+                        "Slot",
+                        "poster",
+                        "Poster_Workbench_1",
+                        true,
+                        null,
+                        null,
+                        10,
+                        "Workbench"),
+                ],
+                RemovedCustomisations: [],
+                ModifiedCustomisations:
+                [
+                    new HideoutCustomisationModification(
+                        TestSptDataBuilder.HideoutCustomisationFloorId,
+                        "Global",
+                        "Floor_Tile",
+                        "Config Referenced Jacket",
+                        [new ScalarFieldChange("IsEnabled", "true", "false")],
+                        0,
+                        0),
+                ]),
+            Globals: new GlobalsDiffSection(
+                [],
+                [],
+                [],
+                [
+                    new WeaponMasteringModification(
+                        "CustomRifle",
+                        [],
+                        new MongoIdSetDiff([TestSptDataBuilder.WeaponItemId], [])),
+                ],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                []),
+            Bots: new BotsDiffSection(
+                [],
+                [],
+                [],
+                [
+                    new BotTypeModification(
+                        "assault",
+                        [],
+                        [],
+                        [],
+                        [],
+                        [
+                            new BotModSlotDiff(
+                                TestSptDataBuilder.WeaponItemId,
+                                "Custom Rifle",
+                                "mod_muzzle",
+                                new MongoIdSetDiff([TestSptDataBuilder.SuppressorItemId], [])),
+                        ],
+                        [],
+                        []),
+                ]),
+            Impact: null)
+        {
+            NameResolver = resolver,
+        };
+
+        var resolvedMd = MarkdownDiffRenderer.Render(report);
+
+        // SetChanged & MongoIdSetDiff resolved to display names while unknown ID stays raw without duplication
+        Assert.Contains($"Dorm room 206 key (`{TestSptDataBuilder.Dorm206KeyId.Value}`)", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains($"Keys Handbook (`{TestSptDataBuilder.HbKeysCatId.Value}`)", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains($"`{unknownId.Value}`", resolvedMd, StringComparison.Ordinal);
+        Assert.DoesNotContain($"{unknownId.Value} (`{unknownId.Value}`)", resolvedMd, StringComparison.Ordinal);
+
+        // Trader offer cost delta resolved instead of degenerate "LL1 -> LL1"
+        Assert.DoesNotContain("LL1 -> LL1", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains("12000", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains("15000", resolvedMd, StringComparison.Ordinal);
+
+        // Globals mastering templates & Bots mod items resolved
+        Assert.Contains($"Custom Rifle (`{TestSptDataBuilder.WeaponItemId.Value}`)", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains($"mod_suppressor (`{TestSptDataBuilder.SuppressorItemId.Value}`)", resolvedMd, StringComparison.Ordinal);
+
+        // Hideout scav recipe & customisations resolved
+        Assert.Contains($"Moonshine Scav Run (`{TestSptDataBuilder.HideoutScavRecipeId.Value}`)", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains("Common: 1..2", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains("Workbench", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains("Config Referenced Jacket", resolvedMd, StringComparison.Ordinal);
+
+        // Quest condition & reward sub-bullets resolve targets via NameResolver
+        Assert.Contains($"- **[Modified]** `HandoverItem` (Dorm room 206 key (`{TestSptDataBuilder.Dorm206KeyId.Value}`))", resolvedMd, StringComparison.Ordinal);
+        Assert.Contains($"- **[Modified]** `Item`: Dorm room 206 key (`{TestSptDataBuilder.Dorm206KeyId.Value}`)", resolvedMd, StringComparison.Ordinal);
+
+        // Null NameResolver must fall back cleanly to raw IDs without throwing
+        var fallbackMd = MarkdownDiffRenderer.Render(report with { NameResolver = null });
+        Assert.Contains(TestSptDataBuilder.Dorm206KeyId.Value, fallbackMd, StringComparison.Ordinal);
+        Assert.Contains(TestSptDataBuilder.HbKeysCatId.Value, fallbackMd, StringComparison.Ordinal);
+        Assert.Contains(TestSptDataBuilder.HideoutScavRecipeId.Value, fallbackMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("Moonshine Scav Run", fallbackMd, StringComparison.Ordinal);
+        Assert.Contains($"- **[Modified]** `HandoverItem` (`{TestSptDataBuilder.Dorm206KeyId.Value}`)", fallbackMd, StringComparison.Ordinal);
+        Assert.Contains($"- **[Modified]** `Item`: `{TestSptDataBuilder.Dorm206KeyId.Value}`", fallbackMd, StringComparison.Ordinal);
+
+        // NameResolver must never leak into JSON output
+        var json = JsonDiffRenderer.Render(report);
+        Assert.DoesNotContain("nameResolver", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void MarkdownDiffRenderer_Caps_Inline_SetChanged_And_MultisetChanged_And_Expands_With_Full()
+    {
+        var setAdded = Enumerable.Range(0, 12).Select(i => FakeId(0x7100 + i)).ToArray();
+        var multisetDeltas = Enumerable.Range(0, 7)
+            .Select(i => new MultisetCountDelta($"slot_{i:D2}", 1, 2))
+            .ToArray();
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: new ConfigsDiffSection(
+                [],
+                [],
+                [
+                    new ConfigFileDiff(
+                        "item.json",
+                        [
+                            new JsonValueChange("blacklist", JsonChangeKind.SetChanged, SetAdded: setAdded, SetRemoved: []),
+                            new JsonValueChange("rewards", JsonChangeKind.MultisetChanged, MultisetDeltas: multisetDeltas),
+                        ]),
+                ]),
+            Locations: null,
+            Quests: null,
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: new ImpactReport(0, 0, 0, [], [])
+            {
+                ConfiguredScanDirCount = 1,
+                SkippedDllCount = 0,
+            });
+
+        var defaultMd = MarkdownDiffRenderer.Render(report);
+        Assert.Contains("... +2 more (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain(FakeId(0x710b).Value, defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("slot_06", defaultMd, StringComparison.Ordinal);
+        // Non-DLL 0-file ScanWarning surfaced in header, summary, and Mod Impact
+        Assert.Contains("Scanned 0 source or config files in the configured scan directory", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("No impact alerts (warning: 0 source or config files were scanned", defaultMd, StringComparison.Ordinal);
+
+        var fullMd = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+        Assert.DoesNotContain("pass `--full` to expand", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.Contains(FakeId(0x710b).Value, fullMd, StringComparison.Ordinal);
+        Assert.Contains("slot_06", fullMd, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MarkdownDiffRenderer_Renders_ThirdPlus_QuestCondition_Target_Deltas_And_MultiIngredient_Barter_Deltas()
+    {
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+        var snap = SptDataLoader.LoadFromDirectory(dir);
+        var resolver = new DiffNameResolver(snap, snap);
+
+        using var emptyDoc = JsonDocument.Parse("{}");
+        var emptyObj = emptyDoc.RootElement.Clone();
+
+        var condBefore = new QuestCondition(
+            "c_multi",
+            "HandoverItem",
+            [TestSptDataBuilder.Dorm206KeyId.Value, TestSptDataBuilder.RigItemId.Value, TestSptDataBuilder.WeaponItemId.Value],
+            1,
+            ">=",
+            true,
+            [],
+            [],
+            emptyObj);
+        var condAfter = condBefore with
+        {
+            Targets = [TestSptDataBuilder.Dorm206KeyId.Value, TestSptDataBuilder.RigItemId.Value, TestSptDataBuilder.AmmoItemId.Value],
+        };
+
+        var barterOfferBefore = new TraderOffer(
+            TestSptDataBuilder.Dorm206KeyId,
+            1,
+            new TraderOfferUpd(null, 1, true, null, null, null, null),
+            [],
+            [
+                [
+                    new TraderBarterRequirement(TestSptDataBuilder.RoubleItemId, 1000, null, null, null),
+                    new TraderBarterRequirement(TestSptDataBuilder.RigItemId, 1, null, null, null),
+                    new TraderBarterRequirement(TestSptDataBuilder.WeaponItemId, 1, null, null, null),
+                ],
+                [
+                    new TraderBarterRequirement(TestSptDataBuilder.EncryptedCassetteItemId, 2, null, null, null),
+                ],
+            ],
+            []);
+        var barterOfferAfter = barterOfferBefore with
+        {
+            BarterGroups =
+            [
+                [
+                    new TraderBarterRequirement(TestSptDataBuilder.RoubleItemId, 1000, null, null, null),
+                    new TraderBarterRequirement(TestSptDataBuilder.RigItemId, 1, null, null, null),
+                    new TraderBarterRequirement(TestSptDataBuilder.WeaponItemId, 2, null, null, null),
+                ],
+                [
+                    new TraderBarterRequirement(TestSptDataBuilder.EncryptedCassetteItemId, 3, null, null, null),
+                ],
+            ],
+        };
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: null,
+            Locations: null,
+            Quests: new QuestsDiffSection(
+                [],
+                [],
+                [
+                    new QuestModification(
+                        TestSptDataBuilder.QuestDebutId,
+                        "Debut",
+                        TestSptDataBuilder.TraderPraporId,
+                        "Prapor",
+                        [],
+                        new QuestConditionStageDiff([], [], []),
+                        new QuestConditionStageDiff([], [], [new QuestConditionModification("c_multi", condBefore, condAfter)]),
+                        new QuestConditionStageDiff([], [], []),
+                        new QuestConditionStageDiff([], [], []),
+                        new QuestRewardStageDiff([], [], []),
+                        new QuestRewardStageDiff([], [], []),
+                        new QuestRewardStageDiff([], [], [])),
+                ]),
+            Traders: new TradersDiffSection(
+                [],
+                [],
+                [
+                    new TraderModification(
+                        TestSptDataBuilder.TraderPraporId,
+                        "Prapor",
+                        Base: null,
+                        Offers: new TraderOffersDiff(
+                            Added: [new TraderOfferCountDelta(barterOfferAfter, "Dorm room 206 key", 0, 1)],
+                            Removed: [],
+                            Modified: [new TraderOfferModification(TestSptDataBuilder.Dorm206KeyId, "Dorm room 206 key", barterOfferBefore, barterOfferAfter)]),
+                        Suits: null,
+                        Services: null),
+                ]),
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: null)
+        {
+            NameResolver = resolver,
+        };
+
+        var md = MarkdownDiffRenderer.Render(report);
+
+        // Quest condition delta must show the actual 3rd-index added/removed targets (not identical [T1, T2] -> [T1, T2])
+        Assert.Contains($"5.45x39mm BP gs (`{TestSptDataBuilder.AmmoItemId.Value}`)", md, StringComparison.Ordinal);
+        Assert.Contains($"Custom Rifle (`{TestSptDataBuilder.WeaponItemId.Value}`)", md, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            $"targets [Dorm room 206 key (`{TestSptDataBuilder.Dorm206KeyId.Value}`), Tactical Rig (`{TestSptDataBuilder.RigItemId.Value}`)] -> [Dorm room 206 key (`{TestSptDataBuilder.Dorm206KeyId.Value}`), Tactical Rig (`{TestSptDataBuilder.RigItemId.Value}`)]",
+            md,
+            StringComparison.Ordinal);
+
+        // Trader offer must retain 3rd barter ingredient and 2nd barter group in both [Added] and [Modified] cost delta
+        Assert.Contains("1 Custom Rifle", md, StringComparison.Ordinal);
+        Assert.Contains("2 Custom Rifle", md, StringComparison.Ordinal);
+        Assert.Contains("2 Cassette", md, StringComparison.Ordinal);
+        Assert.Contains("3 Cassette", md, StringComparison.Ordinal);
+        Assert.Contains("cost ", md, StringComparison.Ordinal);
+    }
+
     private static string? ResolvePwshExecutable()
     {
         var candidates = OperatingSystem.IsWindows()

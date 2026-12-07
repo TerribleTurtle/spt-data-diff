@@ -215,6 +215,8 @@ public sealed class LiveSptSmokeTests
             // 5. Compacted default Markdown vs expanded --full Markdown
             var (defMdExit, defMd, defMdErr) = RunCli("diff", tempSnap416, tempSnap50);
             Assert.True(defMdExit == 0, $"Default Markdown diff failed: {defMdErr}");
+            Assert.DoesNotContain("\r\n", defMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u2014", defMd, StringComparison.Ordinal);
             Assert.Contains("### Parent Hierarchy Migrations", defMd, StringComparison.Ordinal);
             Assert.Contains("### Bulk Schema Property Rollups", defMd, StringComparison.Ordinal);
             Assert.Contains("## Hideout", defMd, StringComparison.Ordinal);
@@ -224,6 +226,8 @@ public sealed class LiveSptSmokeTests
 
             var (fullMdExit, fullMd, fullMdErr) = RunCli("diff", tempSnap416, tempSnap50, "--full");
             Assert.True(fullMdExit == 0, $"--full Markdown diff failed: {fullMdErr}");
+            Assert.DoesNotContain("\r\n", fullMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u2014", fullMd, StringComparison.Ordinal);
             Assert.Contains("### Parent Hierarchy Migrations", fullMd, StringComparison.Ordinal);
             Assert.Contains("### Bulk Schema Property Rollups", fullMd, StringComparison.Ordinal);
             Assert.DoesNotContain("pass `--full` to expand", fullMd, StringComparison.Ordinal);
