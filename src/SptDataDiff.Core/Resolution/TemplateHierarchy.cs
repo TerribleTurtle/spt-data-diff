@@ -73,7 +73,12 @@ public sealed class TemplateHierarchy
     public IReadOnlySet<MongoId> ResolveSubtree(string idOrNodeName)
     {
         ArgumentNullException.ThrowIfNull(idOrNodeName);
-        var roots = ResolveMatchingRoots(idOrNodeName);
+        return ResolveSubtree(ResolveMatchingRoots(idOrNodeName));
+    }
+
+    public IReadOnlySet<MongoId> ResolveSubtree(IReadOnlySet<MongoId> roots)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
         if (roots.Count == 0)
         {
             return FrozenSet<MongoId>.Empty;
@@ -138,6 +143,7 @@ public sealed class TemplateHierarchy
         var indexById = indexPairs.ToFrozenDictionary();
         var beforeParents = BuildParentArray(ids, before.Items, indexById);
         var afterParents = after is null ? null : BuildParentArray(ids, after.Items, indexById);
+        var isNode = BuildNodeFlags(ids, before.Items, after?.Items);
 
         var nameBuckets = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
         IndexNames(before, indexById, nameBuckets);
@@ -148,10 +154,49 @@ public sealed class TemplateHierarchy
 
         var frozenNames = nameBuckets.ToFrozenDictionary(
             static kvp => kvp.Key,
-            static kvp => kvp.Value.Order().ToArray(),
+            kvp => SelectPreferredIndices(kvp.Value, isNode),
             StringComparer.OrdinalIgnoreCase);
 
         return new TemplateHierarchy(ids, indexById, beforeParents, afterParents, frozenNames);
+    }
+
+    private static bool[] BuildNodeFlags(
+        MongoId[] ids,
+        IReadOnlyDictionary<MongoId, ItemTemplate> beforeItems,
+        IReadOnlyDictionary<MongoId, ItemTemplate>? afterItems)
+    {
+        var isNode = new bool[ids.Length];
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var id = ids[i];
+            if ((beforeItems.TryGetValue(id, out var bTpl) && IsNodeTemplate(bTpl))
+                || (afterItems is not null && afterItems.TryGetValue(id, out var aTpl) && IsNodeTemplate(aTpl)))
+            {
+                isNode[i] = true;
+            }
+        }
+
+        return isNode;
+    }
+
+    private static bool IsNodeTemplate(ItemTemplate template) =>
+        string.Equals(template.Type, "Node", StringComparison.OrdinalIgnoreCase);
+
+    private static int[] SelectPreferredIndices(HashSet<int> indices, bool[] isNode)
+    {
+        var hasNode = false;
+        foreach (var idx in indices)
+        {
+            if (isNode[idx])
+            {
+                hasNode = true;
+                break;
+            }
+        }
+
+        return hasNode
+            ? indices.Where(idx => isNode[idx]).Order().ToArray()
+            : indices.Order().ToArray();
     }
 
     private static int[] BuildParentArray(

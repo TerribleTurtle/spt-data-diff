@@ -415,6 +415,11 @@ public static class Program
                     $"  Note: Suppressed {impact.SuppressedModDeclaredIdCount} mod-declared JSON self-ID(s) from BrokenId checks."));
             }
 
+            if (impact.ResolvedSymbolicSummary is { Length: > 0 } resolvedSymbolicSummary)
+            {
+                stdout.WriteLine($"  Note: {resolvedSymbolicSummary}");
+            }
+
             if (impact.SymbolicReferenceHint is { Length: > 0 } symbolicHint)
             {
                 stdout.WriteLine($"  Hint: {symbolicHint}");

@@ -199,6 +199,51 @@ public sealed class CoreModelTests
     }
 
     [Fact]
+    public void TemplateHierarchy_Prefers_Node_Over_SameNamed_Item_And_Falls_Back_To_Item_When_No_Node_Matches()
+    {
+        var rootId = FakeId(300);
+        var lootContainerNodeId = FakeId(301);
+        var ammoBoxNodeId = FakeId(302);
+        var woodenAmmoBoxItemId = FakeId(303);
+        var bpAmmoPackItemId = FakeId(304);
+
+        var items = new Dictionary<MongoId, ItemTemplate>
+        {
+            [rootId] = MakeItem(rootId, "Item", null, "Node"),
+            [lootContainerNodeId] = MakeItem(lootContainerNodeId, "LootContainer", rootId, "Node"),
+            [ammoBoxNodeId] = MakeItem(ammoBoxNodeId, "AmmoBox", rootId, "Node"),
+            [woodenAmmoBoxItemId] = MakeItem(woodenAmmoBoxItemId, "AmmoBox", lootContainerNodeId, "Item"),
+            [bpAmmoPackItemId] = MakeItem(bpAmmoPackItemId, "ammo_box_545x39_bp", ammoBoxNodeId, "Item"),
+        };
+
+        var snapshot = EmptySnapshot(
+            locales: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{ammoBoxNodeId} Name"] = "Ammo container",
+                [$"{woodenAmmoBoxItemId} Name"] = "Wooden ammo box",
+            },
+            items: items);
+
+        var hierarchy = TemplateHierarchy.FromSnapshot(snapshot);
+
+        // "AmmoBox" matches both the AmmoBox category Node and the Wooden ammo box Item (_name: "AmmoBox");
+        // ResolveMatchingRoots and ResolveSubtree must prefer the Node and exclude the LootContainer Item.
+        Assert.Equal(new HashSet<MongoId> { ammoBoxNodeId }, hierarchy.ResolveMatchingRoots("AmmoBox"));
+        Assert.Equal(new HashSet<MongoId> { ammoBoxNodeId }, hierarchy.ResolveMatchingRoots("ammobox"));
+        Assert.Equal(
+            new HashSet<MongoId> { ammoBoxNodeId, bpAmmoPackItemId },
+            hierarchy.ResolveSubtree("AmmoBox"));
+
+        // When no Node matches the query, fallback to matching Item templates remains intact.
+        Assert.Equal(
+            new HashSet<MongoId> { woodenAmmoBoxItemId },
+            hierarchy.ResolveMatchingRoots("Wooden ammo box"));
+        Assert.Equal(
+            new HashSet<MongoId> { woodenAmmoBoxItemId },
+            hierarchy.ResolveMatchingRoots(woodenAmmoBoxItemId.Value));
+    }
+
+    [Fact]
     public void SptNameResolver_Disambiguates_Duplicate_Locations_And_Resolves_Fallbacks()
     {
         var itemWithLocale = FakeId(10);

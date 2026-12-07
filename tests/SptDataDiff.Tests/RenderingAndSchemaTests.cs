@@ -2333,4 +2333,91 @@ public sealed class RenderingAndSchemaTests
             Bots: bots,
             Impact: impact);
     }
+
+    [Fact]
+    public void ResolvedSymbolicSummary_Renders_In_Markdown_And_Cli_OutputSummary_Without_Leaking_Into_JsonSchema()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        // Mutate item.json in afterDir so profile-free ConfigTypes.ITEM triggers a real Modified config alert
+        File.WriteAllText(
+            Path.Combine(afterDir, "configs", "item.json"),
+            $$"""{ "blacklist": ["{{TestSptDataBuilder.ConfigBannedItemId}}", "{{TestSptDataBuilder.Dorm206KeyId}}"] }""",
+            new UTF8Encoding(false));
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_render_sym_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(modDir, "src", "mod.ts"),
+                """
+                export function load() {
+                    _ = Traders.PRAPOR;
+                    _ = HideoutAreas.WORKBENCH;
+                    _ = ConfigTypes.ITEM;
+                    _ = ItemTpl.MONEY_ROUBLES;
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var mdOutPath = Path.Combine(tempRoot, "report.md");
+            using var mdStdout = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            using var mdStderr = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            var mdExit = SptDataDiff.Cli.Program.Run(
+                ["check", beforeDir, afterDir, modDir, "-o", mdOutPath, "--exit-code"],
+                mdStdout,
+                mdStderr,
+                tempRoot);
+
+            Assert.Equal(1, mdExit);
+            Assert.Empty(mdStderr.ToString());
+            var summary = mdStdout.ToString();
+            Assert.Contains("2/2 ID(s) verified, 1 alert(s).", summary, StringComparison.Ordinal);
+            Assert.Contains("Note: Resolved 3 symbolic SPT reference(s) against snapshots", summary, StringComparison.Ordinal);
+            Assert.Contains("Hint:", summary, StringComparison.Ordinal);
+            Assert.Contains("ItemTpl: 1", summary, StringComparison.Ordinal);
+
+            var markdown = File.ReadAllText(mdOutPath, Encoding.UTF8);
+            Assert.DoesNotContain("\r\n", markdown, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u2014", markdown, StringComparison.Ordinal);
+            Assert.Contains("- **Note:** Resolved 3 symbolic SPT reference(s) against snapshots", markdown, StringComparison.Ordinal);
+            Assert.Contains("- **[Modified]** `item.json`", markdown, StringComparison.Ordinal);
+
+            var jsonOutPath = Path.Combine(tempRoot, "report.json");
+            using var jsonStdout = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            using var jsonStderr = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            var jsonExit = SptDataDiff.Cli.Program.Run(
+                ["check", beforeDir, afterDir, modDir, "-f", "json", "-o", jsonOutPath],
+                jsonStdout,
+                jsonStderr,
+                tempRoot);
+
+            Assert.Equal(0, jsonExit);
+            Assert.Empty(jsonStderr.ToString());
+            var json = File.ReadAllText(jsonOutPath, Encoding.UTF8);
+            Assert.DoesNotContain("resolvedSymbolicSummary", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("symbolicReferenceHint", json, StringComparison.OrdinalIgnoreCase);
+
+            var pwshExe = ResolvePwshExecutable();
+            if (pwshExe is not null)
+            {
+                var schemaPath = Path.Combine(GetRepoRoot(), "schemas", "diff-report.v2.schema.json");
+                Assert.True(
+                    RunPwshTestJson(pwshExe, json, schemaPath, out var schemaErr),
+                    $"JSON report failed diff-report.v2.schema.json validation: {schemaErr}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

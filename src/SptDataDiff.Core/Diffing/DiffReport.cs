@@ -1079,6 +1079,9 @@ public sealed record ImpactReport(
     public int SuppressedModDeclaredIdCount { get; init; }
 
     [JsonIgnore]
+    public string? ResolvedSymbolicSummary { get; init; }
+
+    [JsonIgnore]
     public string? SymbolicReferenceHint { get; init; }
 
     [JsonIgnore]
