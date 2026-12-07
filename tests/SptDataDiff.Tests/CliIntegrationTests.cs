@@ -237,6 +237,13 @@ public sealed class CliIntegrationTests
     [InlineData("init", "--out", "   ")]
     [InlineData("init", "--out", "a.jsonc", "-o", "b.jsonc")]
     [InlineData("init", "--force=notabool")]
+    [InlineData("init", "--detect=notabool")]
+    [InlineData("init", "--from", "some_spt_source")]
+    [InlineData("init", "--detect=false", "--from", "some_spt_source")]
+    [InlineData("init", "--detect", "--from")]
+    [InlineData("init", "--detect", "--from", "   ")]
+    [InlineData("init", "--detect", "--from", "a", "--from", "b")]
+    [InlineData("init", ".", "--detect", "--from", "nonexistent_spt_source_xyz")]
     [InlineData("diff", "a", "b", "--impact-only")]
     [InlineData("diff", "a", "b", "-s", "impact")]
     [InlineData("diff", "a", "b", "-s", "impact,items")]
@@ -1134,6 +1141,217 @@ public sealed class CliIntegrationTests
             Assert.Contains("Suppressed 1 mod-declared JSON self-ID(s)", hybSummary, StringComparison.Ordinal);
             Assert.Contains("Hint:", hybSummary, StringComparison.Ordinal);
             Assert.Contains("Traders: 1", hybSummary, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Init_Detect_Populates_ScanDirs_WatchedParents_WatchedConfigs_Commented_WatchedIds_DllWarning_And_Preserves_Plain_Init()
+    {
+        using var builder = new TestSptDataBuilder();
+        var liveDir = builder.BuildDefaultDataset();
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_smart_init_{Guid.NewGuid():N}");
+        var tsModDir = Path.Combine(tempRoot, "ts_mod");
+        var csModDir = Path.Combine(tempRoot, "cs_mod");
+        var mixedRootDir = Path.Combine(tempRoot, "mixed_mod");
+        var rootRefManifestDir = Path.Combine(tempRoot, "root_ref_manifest_mod");
+        var wideModDir = Path.Combine(tempRoot, "wide_mod");
+        var dllOnlyDir = Path.Combine(tempRoot, "dll_only_mod");
+
+        Directory.CreateDirectory(Path.Combine(tsModDir, "config"));
+        Directory.CreateDirectory(Path.Combine(tsModDir, "src"));
+        Directory.CreateDirectory(Path.Combine(tsModDir, "types"));
+        Directory.CreateDirectory(Path.Combine(tsModDir, "dist"));
+        Directory.CreateDirectory(Path.Combine(csModDir, "src"));
+        Directory.CreateDirectory(Path.Combine(csModDir, "tests"));
+        Directory.CreateDirectory(Path.Combine(mixedRootDir, "src"));
+        Directory.CreateDirectory(Path.Combine(rootRefManifestDir, "src"));
+        Directory.CreateDirectory(dllOnlyDir);
+
+        try
+        {
+            var snapPath = Path.Combine(tempRoot, "baseline.json.gz");
+            var (snapExit, _, snapErr) = RunCli("snapshot", liveDir, snapPath);
+            Assert.Equal(0, snapExit);
+            Assert.Empty(snapErr);
+
+            // 1. TypeScript mod layout: root tooling manifests + .d.ts stubs + dist/ + active config/ & src/
+            File.WriteAllText(Path.Combine(tsModDir, "package.json"), "{ \"name\": \"ts-mod\", \"version\": \"1.0.0\" }\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(tsModDir, "tsconfig.json"), "{ \"compilerOptions\": { \"strict\": true } }\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(tsModDir, "packageBuild.ts"), "console.log('packaging');\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(tsModDir, ".eslintrc.json"), "{ \"root\": true }\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(tsModDir, "types", "ItemTpl.d.ts"), "export declare enum ItemTpl { FOO = '10000000000000000000dead' }\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(tsModDir, "dist", "mod.js"), "exports.x = '10000000000000000000beef';\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(tsModDir, "config", "config.json"), "{ \"enabled\": true }\n", new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(tsModDir, "src", "mod.ts"),
+                """
+                export function preSptLoad(): void {
+                    const root = BaseClasses.ITEM;
+                    const boxes = BaseClasses.AMMO_BOX;
+                    const launcher = BaseClasses.UBGL;
+                    const cfgA = ConfigTypes.ITEM;
+                    const cfgB = ConfigTypes.BTR;
+                    const trader = Traders.PRAPOR;
+                    const bench = HideoutAreas.WORKBENCH;
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (tsExit1, tsOut1, tsErr1) = RunCli("init", tsModDir, "--detect");
+            Assert.Equal(0, tsExit1);
+            Assert.Empty(tsErr1);
+            Assert.Contains("schemaVersion: 2", tsOut1, StringComparison.Ordinal);
+
+            var tsWatchPath = Path.Combine(tsModDir, "mod.watch.jsonc");
+            var tsWatchText1 = File.ReadAllText(tsWatchPath, Encoding.UTF8);
+            Assert.DoesNotContain("\r\n", tsWatchText1, StringComparison.Ordinal);
+            Assert.Contains("\"scanDirs\": [\"config\", \"src\"]", tsWatchText1, StringComparison.Ordinal);
+            Assert.Contains("\"watchedParents\": [\"AmmoBox\", \"Launcher\"]", tsWatchText1, StringComparison.Ordinal);
+            Assert.Contains("\"watchedIds\": []", tsWatchText1, StringComparison.Ordinal);
+            Assert.Contains("\"watchedConfigs\": [\"btrdelivery.json\", \"item.json\"]", tsWatchText1, StringComparison.Ordinal);
+
+            // Re-running with --force is byte-identical (existing mod.watch.jsonc in root does not defeat narrowing)
+            var (tsExitForce, _, tsErrForce) = RunCli("init", tsModDir, "--detect", "--force");
+            Assert.Equal(0, tsExitForce);
+            Assert.Empty(tsErrForce);
+            Assert.Equal(tsWatchText1, File.ReadAllText(tsWatchPath, Encoding.UTF8));
+
+            // 2. --detect --from <snapshot> populates sorted 24-hex watchedIds with // <DisplayName> comments
+            var (tsFromExit, _, tsFromErr) = RunCli("init", tsModDir, "--detect", "--from", snapPath, "--force");
+            Assert.Equal(0, tsFromExit);
+            Assert.Empty(tsFromErr);
+
+            var tsFromText = File.ReadAllText(tsWatchPath, Encoding.UTF8);
+            Assert.Contains($"\"{TestSptDataBuilder.TraderPraporId}\", // Prapor", tsFromText, StringComparison.Ordinal);
+            Assert.Contains($"\"{TestSptDataBuilder.HideoutAreaWorkbenchId}\" // Workbench", tsFromText, StringComparison.Ordinal);
+
+            var loadedTsFrom = WatchProfileLoader.Load(tsWatchPath);
+            Assert.Equal(
+                [Path.Combine(tsModDir, "config"), Path.Combine(tsModDir, "src")],
+                loadedTsFrom.ScanDirs);
+            Assert.Equal(["AmmoBox", "Launcher"], loadedTsFrom.WatchedParents);
+            Assert.Equal(
+                [TestSptDataBuilder.TraderPraporId.Value, TestSptDataBuilder.HideoutAreaWorkbenchId.Value],
+                loadedTsFrom.WatchedIds);
+            Assert.Equal(["btrdelivery.json", "item.json"], loadedTsFrom.WatchedConfigs);
+
+            // Safety guard: --out inside --from SPT_Data directory or overwriting --from snapshot exits 2
+            var (overlapSnapExit, _, overlapSnapErr) = RunCli("init", tsModDir, "--detect", "--from", snapPath, "--out", snapPath, "--force");
+            Assert.Equal(2, overlapSnapExit);
+            Assert.Contains("must not overwrite input path", overlapSnapErr, StringComparison.Ordinal);
+
+            var (overlapDirExit, _, overlapDirErr) = RunCli(
+                "init", tsModDir, "--detect", "--from", liveDir, "--out", Path.Combine(liveDir, "configs", "evil.watch.jsonc"));
+            Assert.Equal(2, overlapDirExit);
+            Assert.Contains("must not write inside input SPT_Data directory", overlapDirErr, StringComparison.Ordinal);
+
+            // 3. C# DI + PascalCase HideoutAreas layout (with sentinel NotSet and absent ChristmasTree skipped)
+            File.WriteAllText(Path.Combine(csModDir, "MyMod.sln"), "\n", new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(csModDir, "src", "Mod.cs"),
+                """
+                using SPTarkov.Server.Core.Models.Spt.Config;
+                namespace CsMod;
+                public sealed class ModConfig;
+                public sealed class Loader(RagfairConfig ragfair, ModConfig localCfg)
+                {
+                    public void Run()
+                    {
+                        _ = HideoutAreas.Workbench;
+                        _ = HideoutAreas.NotSet;
+                        _ = HideoutAreas.ChristmasTree;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(csModDir, "tests", "ModTests.cs"),
+                "public static class ModTests { public static void T() { _ = ConfigTypes.QUEST; } }\n",
+                new UTF8Encoding(false));
+
+            var (csExit, _, csErr) = RunCli("init", csModDir, "--detect", "--from", liveDir);
+            Assert.Equal(0, csExit);
+            Assert.Empty(csErr);
+
+            var loadedCs = WatchProfileLoader.Load(Path.Combine(csModDir, "mod.watch.jsonc"));
+            Assert.Equal([Path.Combine(csModDir, "src")], loadedCs.ScanDirs);
+            Assert.Empty(loadedCs.WatchedParents);
+            Assert.Equal([TestSptDataBuilder.HideoutAreaWorkbenchId.Value], loadedCs.WatchedIds);
+            Assert.Equal(["ragfair.json"], loadedCs.WatchedConfigs);
+
+            // 4. Mixed-root layout, root-manifest-with-reference layout, and >4 active subdirs layout all keep ["."]
+            File.WriteAllText(Path.Combine(mixedRootDir, "bundles.json"), "{ \"manifest\": [] }\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(mixedRootDir, "src", "Mod.cs"), "namespace Mixed;\n", new UTF8Encoding(false));
+            var (mixedExit, _, mixedErr) = RunCli("init", mixedRootDir, "--detect");
+            Assert.Equal(0, mixedExit);
+            Assert.Empty(mixedErr);
+            Assert.Contains("\"scanDirs\": [\".\"]", File.ReadAllText(Path.Combine(mixedRootDir, "mod.watch.jsonc"), Encoding.UTF8), StringComparison.Ordinal);
+
+            File.WriteAllText(
+                Path.Combine(rootRefManifestDir, "package.json"),
+                $$"""{ "name": "quirky-mod", "customRef": "{{TestSptDataBuilder.WeaponItemId}}" }""",
+                new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(rootRefManifestDir, "src", "mod.ts"), "export const ok = true;\n", new UTF8Encoding(false));
+            var (quirkyExit, _, quirkyErr) = RunCli("init", rootRefManifestDir, "--detect");
+            Assert.Equal(0, quirkyExit);
+            Assert.Empty(quirkyErr);
+            Assert.Contains("\"scanDirs\": [\".\"]", File.ReadAllText(Path.Combine(rootRefManifestDir, "mod.watch.jsonc"), Encoding.UTF8), StringComparison.Ordinal);
+
+            for (var i = 1; i <= 5; i++)
+            {
+                var sub = Path.Combine(wideModDir, $"Project{i}");
+                Directory.CreateDirectory(sub);
+                File.WriteAllText(Path.Combine(sub, "Entry.cs"), $"namespace P{i};\n", new UTF8Encoding(false));
+            }
+
+            var (wideExit, _, wideErr) = RunCli("init", wideModDir, "--detect");
+            Assert.Equal(0, wideExit);
+            Assert.Empty(wideErr);
+            Assert.Contains("\"scanDirs\": [\".\"]", File.ReadAllText(Path.Combine(wideModDir, "mod.watch.jsonc"), Encoding.UTF8), StringComparison.Ordinal);
+
+            // 5. .dll-only folder retains ["."] and writes warning to stderr
+            File.WriteAllBytes(Path.Combine(dllOnlyDir, "CompiledMod.dll"), [0x4D, 0x5A, 0x90, 0x00]);
+            var (dllExit, _, dllErr) = RunCli("init", dllOnlyDir, "--detect");
+            Assert.Equal(0, dllExit);
+            Assert.Contains("Warning:", dllErr, StringComparison.Ordinal);
+            Assert.Contains("1 compiled .dll", dllErr, StringComparison.Ordinal);
+            Assert.Contains("\"scanDirs\": [\".\"]", File.ReadAllText(Path.Combine(dllOnlyDir, "mod.watch.jsonc"), Encoding.UTF8), StringComparison.Ordinal);
+
+            // 6. Sibling --out and cross-root (Windows \\?\) --out resolve narrowed scanDirs accurately
+            var siblingOut = Path.Combine(tempRoot, "profiles", "ts.watch.jsonc");
+            var (sibExit, _, sibErr) = RunCli("init", tsModDir, "--detect", "--out", siblingOut);
+            Assert.Equal(0, sibExit);
+            Assert.Empty(sibErr);
+            var sibText = File.ReadAllText(siblingOut, Encoding.UTF8);
+            Assert.Contains("\"scanDirs\": [\"../ts_mod/config\", \"../ts_mod/src\"]", sibText, StringComparison.Ordinal);
+            var loadedSib = WatchProfileLoader.Load(siblingOut);
+            Assert.Equal([Path.Combine(tsModDir, "config"), Path.Combine(tsModDir, "src")], loadedSib.ScanDirs);
+
+            if (OperatingSystem.IsWindows())
+            {
+                var crossPath = Path.Combine(tempRoot, "cross_detect", "ts.watch.jsonc");
+                var deviceCrossPath = crossPath.StartsWith(@"\\", StringComparison.Ordinal) ? crossPath : @"\\?\" + crossPath;
+                var (crossExit, _, crossErr) = RunCli("init", tsModDir, "--detect", "--out", deviceCrossPath);
+                Assert.Equal(0, crossExit);
+                Assert.Empty(crossErr);
+                var loadedCross = WatchProfileLoader.Load(crossPath);
+                Assert.Equal([Path.Combine(tsModDir, "config"), Path.Combine(tsModDir, "src")], loadedCross.ScanDirs);
+            }
+
+            // 7. init --help lists --detect and --from
+            var (helpExit, helpOut, helpErr) = RunCli("init", "--help");
+            Assert.Equal(0, helpExit);
+            Assert.Empty(helpErr);
+            Assert.Contains("--detect", helpOut, StringComparison.Ordinal);
+            Assert.Contains("--from", helpOut, StringComparison.Ordinal);
         }
         finally
         {

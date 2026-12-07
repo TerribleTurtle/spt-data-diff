@@ -141,6 +141,7 @@ public sealed class LiveSptSmokeTests
         var tempSnap50 = Path.Combine(Path.GetTempPath(), $"spt50_xver_{Guid.NewGuid():N}.json.gz");
         var tempReportJson = Path.Combine(Path.GetTempPath(), $"spt_416_50_report_{Guid.NewGuid():N}.json");
         var tempModDir = Path.Combine(Path.GetTempPath(), $"spt_416_50_mod_{Guid.NewGuid():N}");
+        var tempSmartInitDir = Path.Combine(Path.GetTempPath(), $"spt_416_50_smart_init_{Guid.NewGuid():N}");
 
         try
         {
@@ -303,6 +304,80 @@ public sealed class LiveSptSmokeTests
             Assert.DoesNotContain("pass `--full` to expand", chkFullMd, StringComparison.Ordinal);
             Assert.DoesNotContain("(+1 more)", chkFullMd, StringComparison.Ordinal);
             Assert.Contains("Mod.cs:6]", chkFullMd, StringComparison.Ordinal);
+
+            // 7. Live `init --detect --from <tempSnap50>` resolves Traders + HideoutAreas with // <DisplayName> comments and validates against watch-profile.v2.schema.json
+            Directory.CreateDirectory(Path.Combine(tempSmartInitDir, "src"));
+            File.WriteAllText(
+                Path.Combine(tempSmartInitDir, "src", "SmartMod.cs"),
+                """
+                using SPTarkov.Server.Core.Models.Spt.Config;
+                namespace SmartSmokeMod;
+                public sealed class SmartMod(RagfairConfig ragfair)
+                {
+                    public void Load()
+                    {
+                        _ = Traders.FENCE;
+                        _ = HideoutAreas.WaterCloset;
+                        _ = BaseClasses.AMMO_BOX;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (smartInitExit, _, smartInitErr) = RunCli("init", tempSmartInitDir, "--detect", "--from", tempSnap50);
+            Assert.True(smartInitExit == 0, $"Live smart init failed (exit {smartInitExit}): {smartInitErr}");
+
+            var smartWatchPath = Path.Combine(tempSmartInitDir, "mod.watch.jsonc");
+            var smartWatchText = File.ReadAllText(smartWatchPath, Encoding.UTF8);
+            Assert.Contains("// Fence\n", smartWatchText, StringComparison.Ordinal);
+            Assert.Contains("// Lavatory\n", smartWatchText, StringComparison.Ordinal);
+            Assert.Contains("\"scanDirs\": [\"src\"]", smartWatchText, StringComparison.Ordinal);
+            Assert.Contains("\"watchedParents\": [\"AmmoBox\"]", smartWatchText, StringComparison.Ordinal);
+            Assert.Contains("\"watchedConfigs\": [\"ragfair.json\"]", smartWatchText, StringComparison.Ordinal);
+
+            var loadedSmartWatch = SptDataDiff.Core.Impact.WatchProfileLoader.Load(smartWatchPath);
+            Assert.Equal(2, loadedSmartWatch.WatchedIds.Count);
+
+            if (pwshExe is not null)
+            {
+                var normalizedWatchJsonPath = Path.Combine(tempSmartInitDir, "normalized.watch.json");
+                using (var watchDoc = JsonDocument.Parse(smartWatchText, new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = false,
+                }))
+                {
+                    File.WriteAllText(normalizedWatchJsonPath, JsonSerializer.Serialize(watchDoc.RootElement), new UTF8Encoding(false));
+                }
+
+                var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v2.schema.json");
+                var watchPsi = new ProcessStartInfo
+                {
+                    FileName = pwshExe,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                watchPsi.ArgumentList.Add("-NoProfile");
+                watchPsi.ArgumentList.Add("-NonInteractive");
+                watchPsi.ArgumentList.Add("-Command");
+                watchPsi.ArgumentList.Add(
+                    $"Test-Json -Path '{normalizedWatchJsonPath.Replace("'", "''", StringComparison.Ordinal)}' -SchemaFile '{watchSchemaPath.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction SilentlyContinue");
+
+                using var watchProc = Process.Start(watchPsi)
+                    ?? throw new InvalidOperationException("Failed to start pwsh process.");
+                var watchOut = watchProc.StandardOutput.ReadToEnd().Trim();
+                var watchErr = watchProc.StandardError.ReadToEnd().Trim();
+                watchProc.WaitForExit(30_000);
+                Assert.True(
+                    watchProc.ExitCode == 0 && string.Equals(watchOut, "True", StringComparison.OrdinalIgnoreCase),
+                    $"Live smart-init watch profile failed watch-profile.v2.schema.json validation: {watchErr}");
+            }
+
+            var (smartChkExit, smartChkJson, smartChkErr) = RunCli(
+                "check", tempSnap416, tempSnap50, tempSmartInitDir, "-f", "json", "--exit-code");
+            Assert.True(smartChkExit == 1, $"Expected live 4.1.6->5.0 smart-init check to surface alerts (exit 1), got {smartChkExit}: {smartChkErr}\n{smartChkJson}");
         }
         finally
         {
@@ -325,12 +400,18 @@ public sealed class LiveSptSmokeTests
             {
                 Directory.Delete(tempModDir, recursive: true);
             }
+
+            if (Directory.Exists(tempSmartInitDir))
+            {
+                Directory.Delete(tempSmartInitDir, recursive: true);
+            }
         }
 
         Assert.False(File.Exists(tempSnap416));
         Assert.False(File.Exists(tempSnap50));
         Assert.False(File.Exists(tempReportJson));
         Assert.False(Directory.Exists(tempModDir));
+        Assert.False(Directory.Exists(tempSmartInitDir));
     }
 
     private static string? ResolvePwshExecutable()

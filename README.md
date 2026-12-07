@@ -8,7 +8,7 @@
 
 > **Scope: Game Data Checker (What It Checks vs. What It Cannot Check)**
 > - **CAN check (server game data):** Literal 24-hex MongoIds across items, item sub-slots (`Slots`, `Grids`, `Chambers`, `StackSlots`, `Cartridges`), clothing/customization templates, parent categories, quests, quest conditions, story chapters, traders, maps, handbook categories, hideout areas/recipes/customisations, weapon presets, suits, and slot/clothing prototypes; snapshot-backed symbolic `Traders.*` (`UPPER_SNAKE_CASE`), `HideoutAreas.*` (TypeScript `UPPER_SNAKE_CASE` and C# PascalCase such as `HideoutAreas.WaterCloset`), and profile-free SPT configs (`ConfigTypes.*` and C# `<Stem>Config` DI types in `.cs` files importing `SPTarkov.Server.Core.Models.Spt.Config`) with `file:line` provenance; removed or reparented items and clothing templates; concrete `before -> after` changes on watched clothing templates and across `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and `bots`; and watched SPT config keys.
-> - **CANNOT check (code & runtime hooks):** C# or TypeScript API signature changes, BepInEx or Harmony IL client patches, high-cardinality symbolic constants `ItemTpl.*`, `QuestTpl.*`, and `BaseClasses.*` (detected and hinted toward `watchedIds` or canonical `watchedParents` category names, not auto-resolved to 24-hex IDs at runtime), or compiled `.dll` binaries (always scan your mod's **source or config folder**, not a compiled `BepInEx\plugins` output folder).
+> - **CANNOT check (code & runtime hooks):** C# or TypeScript API signature changes, BepInEx or Harmony IL client patches, high-cardinality symbolic constants `ItemTpl.*`, `QuestTpl.*`, and `BaseClasses.*` (detected and hinted toward `watchedIds` or canonical `watchedParents` category names—or pre-populated into `watchedParents` via `init --detect`—not auto-resolved to 24-hex IDs at runtime), or compiled `.dll` binaries (always scan your mod's **source or config folder**, not a compiled `BepInEx\plugins` output folder).
 
 ## What You Need Before Running
 
@@ -67,6 +67,8 @@ If your mod creates custom C# or TypeScript 24-hex IDs, modifies whole item cate
 ```powershell
 cd C:\Dev\MyMod
 spt-data-diff init
+# Or scan your mod to pre-populate scanDirs, watchedParents, watchedConfigs, and commented watchedIds:
+spt-data-diff init --detect --from "C:\SPT_500" --force
 spt-data-diff check "C:\SPT_500" "C:\SPT_500" --exit-code
 ```
 
@@ -116,7 +118,7 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
 
 ## Watch Profiles (`mod.watch.jsonc`)
 
-`spt-data-diff init` generates a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) (`schemaVersion: 2`; `schemaVersion: 1` profiles remain supported):
+`spt-data-diff init` generates a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) (`schemaVersion: 2`; `schemaVersion: 1` profiles remain supported). Pass `--detect` to pre-populate `scanDirs` (narrowing to `1`–`4` active subdirectories when the mod root contains only tooling manifests, while keeping `["."]` on mixed-root or wide layouts), `watchedParents` (from `BaseClasses.*`, excluding root `Item`), and `watchedConfigs` (from `ConfigTypes.*` and gated C# `<Stem>Config` DI types); add `--from <spt-dir|snap.json.gz>` alongside `--detect` to also resolve scanned `Traders.*` and `HideoutAreas.*` into `watchedIds` with `// <DisplayName>` comments:
 
 ```jsonc
 {
