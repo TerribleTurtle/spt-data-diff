@@ -1293,7 +1293,7 @@ public sealed class SnapshotRoundTripTests
         using (var itemsDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(itemsPath)))
         {
             var dict = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, System.Text.Json.JsonElement>>(itemsDoc.RootElement.GetRawText())!;
-            dict[TestSptDataBuilder.Id(0x99).Value] = System.Text.Json.JsonDocument.Parse(
+            dict[TestSptDataBuilder.Id(0x99).Value] = System.Text.Json.JsonElement.Parse(
                 $$"""
                 {
                   "_id": "{{TestSptDataBuilder.Id(0x99)}}",
@@ -1306,7 +1306,7 @@ public sealed class SnapshotRoundTripTests
                     "MaximumNumberOfUsage": ""
                   }
                 }
-                """).RootElement.Clone();
+                """);
             File.WriteAllText(itemsPath, System.Text.Json.JsonSerializer.Serialize(dict), new UTF8Encoding(false));
         }
 
