@@ -7,7 +7,7 @@
 `spt-data-diff` helps Single Player Tarkov (SPT / Escape from Tarkov) modders port and maintain mods across **any older -> newer SPT 3.11+ version pair** (`3.11 -> 4.0`, `4.0 -> 4.1`, `4.1 -> 5.0+`, or multi-major jumps like `3.11 -> 5.0+`). Point it at your old and new SPT data plus your mod folder to immediately see which referenced 24-hex MongoIds or SPT config keys broke, moved, or changed.
 
 > **Scope: Game Data Checker (What It Checks vs. What It Cannot Check)**
-> - **CAN check (server game data):** Literal 24-hex MongoIds across items, parent categories, quests, traders, maps, handbook categories, hideout areas/recipes/customisations, weapon presets, suits, and slot prototypes; removed or reparented items; concrete `before -> after` changes across `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and `bots`; and watched SPT config keys.
+> - **CAN check (server game data):** Literal 24-hex MongoIds across items, item sub-slots (`Slots`, `Grids`, `Chambers`, `StackSlots`, `Cartridges`), clothing/customization templates, parent categories, quests, quest conditions, story chapters, traders, maps, handbook categories, hideout areas/recipes/customisations, weapon presets, suits, and slot prototypes; removed or reparented items and clothing templates; concrete `before -> after` changes across `items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, and `bots`; and watched SPT config keys.
 > - **CANNOT check (code & runtime hooks):** C# or TypeScript API signature changes, BepInEx or Harmony IL client patches, symbolic constants like `ItemTpl.*` (unless you watch their item categories via `watchedParents` or IDs via `watchedIds`), or compiled `.dll` binaries (always scan your mod's **source or config folder**, not a compiled `BepInEx\plugins` output folder).
 
 ## What You Need Before Running
@@ -108,7 +108,7 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
 
 | Alert Kind | Urgency Tier | What It Means | What To Do |
 |---|---|---|---|
-| `Removed` | **Action Required** | An item, quest, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
+| `Removed` | **Action Required** | An item, item sub-slot, clothing template, quest, quest condition, story chapter, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
 | `BrokenId` | **Action Required** | A 24-hex ID (or watched config file) does not exist in `<before>` or `<after>`. | Fix the typo if it meant a vanilla SPT/EFT ID, or add it to `ignoredIds` in `mod.watch.jsonc` if your mod creates that custom ID. |
 | `Reparented` | **Action Required** | A watched item changed `_parent`, exited a `watchedParents` category, or gained an intermediate parent node. | Re-check `IsOfBaseclass` / parent-tree filters and slot compatibility rules. |
 | `Modified` | **Review Changes** | Data changed on a referenced entity, `watchedProps` field, or `watchedConfigs` selector (shown with `before -> after` deltas). | Review the changed stats, prices, quest conditions, loot, or config values to verify your mod's balance and logic still hold. |

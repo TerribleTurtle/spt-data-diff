@@ -2187,4 +2187,456 @@ public sealed class ImpactAnalyzerTests
         var botCoreCfgAlert = FindModified("bots/core.json:SAVAGE_KILL_DIST");
         Assert.Contains(botCoreCfgAlert.Details, d => d.Contains("40 -> 55", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void ImpactAnalyzer_Indexes_Customization_Prevents_FalseRemoved_When_Dropped_From_Configs_And_Emits_Removed_Reparented_And_Modified()
+    {
+        using var builder = new TestSptDataBuilder();
+        var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+        var lowerBodyNodeId = FakeId(0x8201);
+        var reparentedPantsId = FakeId(0x8202);
+        var removedProtoCustId = FakeId(0x8203);
+        var removedOnlyProtoId = FakeId(0x8204);
+
+        using var emptyPropsDoc = JsonDocument.Parse("{}");
+        using var pantsPropsDoc = JsonDocument.Parse("""{ "BodyPart": "Feet", "AvailableAsDefault": false }""");
+        using var custRefModifiedPropsDoc = JsonDocument.Parse("""{ "BodyPart": "Feet", "Side": ["Bear"] }""");
+
+        var locales = new Dictionary<string, string>(baseSnap.Locales, StringComparer.Ordinal)
+        {
+            [$"{reparentedPantsId} Name"] = "Tactical Cargo Pants",
+            [$"{removedProtoCustId} Name"] = "Removed Prototype Jacket",
+        };
+
+        var customizationBefore = new SortedDictionary<MongoId, CustomizationTemplate>(baseSnap.Customization.ToDictionary())
+        {
+            [lowerBodyNodeId] = new CustomizationTemplate(
+                lowerBodyNodeId,
+                "LowerBody",
+                null,
+                "Node",
+                null,
+                emptyPropsDoc.RootElement.Clone()),
+            [reparentedPantsId] = new CustomizationTemplate(
+                reparentedPantsId,
+                "cust_cargo_pants",
+                TestSptDataBuilder.CustomizationRootNodeId,
+                "Item",
+                null,
+                pantsPropsDoc.RootElement.Clone()),
+            [removedProtoCustId] = new CustomizationTemplate(
+                removedProtoCustId,
+                "cust_removed_proto",
+                TestSptDataBuilder.CustomizationRootNodeId,
+                "Item",
+                removedOnlyProtoId,
+                emptyPropsDoc.RootElement.Clone()),
+        };
+
+        // After:
+        // 1. ConfigReferencedCustId is dropped from configs/pmc.json (4.1.6 -> 5.0 pattern), stays in Customization, AND mutates Name + _props!
+        // 2. StandaloneCustShirtId is deleted from Customization, EVEN THOUGH a stale orphan reference lingers in configs/pmc.json!
+        // 3. reparentedPantsId moves ParentId from UpperBody (CustomizationRootNodeId) -> LowerBody (lowerBodyNodeId)!
+        // 4. removedProtoCustId is deleted from Customization (so removedOnlyProtoId disappears from customization _proto, even with orphan config ref)!
+        var customizationAfter = new SortedDictionary<MongoId, CustomizationTemplate>(customizationBefore)
+        {
+            [TestSptDataBuilder.ConfigReferencedCustId] = customizationBefore[TestSptDataBuilder.ConfigReferencedCustId] with
+            {
+                Name = "cust_ref_v2",
+                Props = custRefModifiedPropsDoc.RootElement.Clone(),
+            },
+            [reparentedPantsId] = customizationBefore[reparentedPantsId] with
+            {
+                ParentId = lowerBodyNodeId,
+            },
+        };
+        customizationAfter.Remove(TestSptDataBuilder.StandaloneCustShirtId);
+        customizationAfter.Remove(removedProtoCustId);
+
+        using var beforePmcConfigDoc = JsonDocument.Parse(
+            $$"""
+            {
+              "customOutfits": {
+                "{{TestSptDataBuilder.ConfigReferencedCustId}}": true,
+                "{{TestSptDataBuilder.StandaloneCustShirtId}}": true,
+                "{{TestSptDataBuilder.CustProtoId}}": true,
+                "{{removedOnlyProtoId}}": true
+              }
+            }
+            """);
+        var configsBefore = new Dictionary<string, JsonElement>(baseSnap.Configs, StringComparer.Ordinal)
+        {
+            ["pmc.json"] = beforePmcConfigDoc.RootElement.Clone(),
+        };
+
+        using var afterPmcConfigDoc = JsonDocument.Parse(
+            $$"""
+            {
+              "customOutfits": {
+                "{{TestSptDataBuilder.StandaloneCustShirtId}}": true,
+                "{{TestSptDataBuilder.CustProtoId}}": true,
+                "{{removedOnlyProtoId}}": true
+              }
+            }
+            """);
+        var configsAfter = new Dictionary<string, JsonElement>(baseSnap.Configs, StringComparer.Ordinal)
+        {
+            ["pmc.json"] = afterPmcConfigDoc.RootElement.Clone(),
+        };
+
+        var snapBefore = baseSnap with { Locales = locales, Customization = customizationBefore, Configs = configsBefore };
+        var snapAfter = baseSnap with { Locales = locales, Customization = customizationAfter, Configs = configsAfter };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 2,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds:
+            [
+                TestSptDataBuilder.CustomizationRootNodeId.Value,
+                TestSptDataBuilder.ConfigReferencedCustId.Value,
+                TestSptDataBuilder.StandaloneCustShirtId.Value,
+                TestSptDataBuilder.CustProtoId.Value,
+                reparentedPantsId.Value,
+                removedOnlyProtoId.Value,
+            ],
+            WatchedProps: [],
+            WatchedConfigs: []);
+
+        var report = SptDiffEngine.Diff(snapBefore, snapAfter, new DiffOptions { WatchProfile = profile });
+        Assert.NotNull(report.Impact);
+        var impact = report.Impact!;
+
+        // 0 BrokenId alerts
+        Assert.DoesNotContain(impact.Alerts, static a => a.Kind == ImpactAlertKind.BrokenId);
+
+        // ConfigReferencedCustId was dropped from configs/pmc.json while remaining in Customization -> NO false Removed!
+        Assert.DoesNotContain(
+            impact.Alerts,
+            a => a.Kind == ImpactAlertKind.Removed && a.Target == TestSptDataBuilder.ConfigReferencedCustId.Value);
+        var verifiedCustRef = Assert.Single(impact.VerifiedIds, v => v.Id == TestSptDataBuilder.ConfigReferencedCustId);
+        Assert.Equal("Customization", verifiedCustRef.EntityKind);
+        Assert.Equal("Config Referenced Jacket", verifiedCustRef.DisplayName);
+
+        // CustomizationNode verified
+        var verifiedNode = Assert.Single(impact.VerifiedIds, v => v.Id == TestSptDataBuilder.CustomizationRootNodeId);
+        Assert.Equal("CustomizationNode", verifiedNode.EntityKind);
+        Assert.Equal("UpperBody", verifiedNode.DisplayName);
+
+        // ConfigReferencedCustId Modified alert includes customization Name and _props deltas
+        var modCustAlert = Assert.Single(
+            impact.Alerts,
+            a => a.Kind == ImpactAlertKind.Modified && a.Target == TestSptDataBuilder.ConfigReferencedCustId.Value);
+        Assert.Equal("Customization", modCustAlert.EntityKind);
+        Assert.Contains(modCustAlert.Details, static d => d.Contains("customization: Name: cust_ref -> cust_ref_v2", StringComparison.Ordinal));
+        Assert.Contains(modCustAlert.Details, static d => d.Contains("customization: _props.BodyPart:", StringComparison.Ordinal) && d.Contains("\"Body\" -> \"Feet\"", StringComparison.Ordinal));
+
+        // reparentedPantsId emits Reparented alert with resolved CustomizationNode parent names
+        var reparentAlert = Assert.Single(
+            impact.Alerts,
+            a => a.Kind == ImpactAlertKind.Reparented && a.Target == reparentedPantsId.Value);
+        Assert.Equal("Customization", reparentAlert.EntityKind);
+        Assert.Contains(
+            reparentAlert.Details,
+            d => d.Contains($"UpperBody ({TestSptDataBuilder.CustomizationRootNodeId})", StringComparison.Ordinal)
+                && d.Contains($"LowerBody ({lowerBodyNodeId})", StringComparison.Ordinal));
+
+        // StandaloneCustShirtId and customization _proto (CustProtoId & removedOnlyProtoId) emit Removed despite orphan config refs!
+        var removedShirt = Assert.Single(
+            impact.Alerts,
+            a => a.Kind == ImpactAlertKind.Removed && a.Target == TestSptDataBuilder.StandaloneCustShirtId.Value);
+        Assert.Equal("Customization", removedShirt.EntityKind);
+        Assert.Equal("BEAR Summer Field", removedShirt.DisplayName);
+
+        Assert.Contains(
+            impact.Alerts,
+            a => a.Kind == ImpactAlertKind.Removed && a.Target == TestSptDataBuilder.CustProtoId.Value && a.EntityKind == "ItemPrototype");
+        Assert.Contains(
+            impact.Alerts,
+            a => a.Kind == ImpactAlertKind.Removed && a.Target == removedOnlyProtoId.Value && a.EntityKind == "ItemPrototype");
+
+        // Also verify legacy before-snapshot (empty Customization, ID only in configs/pmc.json) -> new after-snapshot (dropped from configs, present in Customization) has 0 false Removed!
+        using var cleanAfterPmcDoc = JsonDocument.Parse("""{ "customOutfits": {} }""");
+        var legacyBefore = baseSnap with { Customization = new SortedDictionary<MongoId, CustomizationTemplate>() };
+        var cleanAfter = baseSnap with
+        {
+            Configs = new Dictionary<string, JsonElement>(baseSnap.Configs, StringComparer.Ordinal)
+            {
+                ["pmc.json"] = cleanAfterPmcDoc.RootElement.Clone(),
+            },
+        };
+        var legacyReport = SptDiffEngine.Diff(legacyBefore, cleanAfter, new DiffOptions
+        {
+            WatchProfile = new WatchProfile(
+                SchemaVersion: 2,
+                ScanDirs: [],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [TestSptDataBuilder.ConfigReferencedCustId.Value],
+                WatchedProps: [],
+                WatchedConfigs: []),
+        });
+        Assert.DoesNotContain(legacyReport.Impact!.Alerts, static a => a.Kind is ImpactAlertKind.Removed or ImpactAlertKind.BrokenId);
+        var legacyVerified = Assert.Single(legacyReport.Impact.VerifiedIds);
+        Assert.Equal("Customization", legacyVerified.EntityKind);
+
+        var markdown = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+        Assert.Contains("| `100000000000000000000053` | Customization Node | UpperBody |", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Indexes_All_Five_ItemSubSlot_Arrays_QuestConditions_And_StoryChapters_And_Detects_Removals()
+    {
+        using var builder = new TestSptDataBuilder();
+        var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+        var slotGripId = FakeId(0x8301);
+        var gridMainId = FakeId(0x8302);
+        var chamberMainId = FakeId(0x8303);
+        var stackSlotId = FakeId(0x8304);
+        var cartridgeSlotId = FakeId(0x8305);
+        var removedChamberId = FakeId(0x8306);
+
+        var failCondId = FakeId(0x8311);
+        var removedCounterCondId = FakeId(0x8312);
+        var standaloneChapterId = FakeId(0x8320);
+        var removedChapterId = FakeId(0x8321);
+        var storyQuestAId = FakeId(0x8322);
+        var storyQuestBId = FakeId(0x8323);
+
+        using var weaponPropsBefore = JsonDocument.Parse(
+            $$"""
+            {
+              "Width": 4,
+              "Height": 2,
+              "Slots": [
+                { "_id": "{{slotGripId}}", "_name": "mod_pistol_grip", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "Grids": [
+                { "_id": "{{gridMainId}}", "_name": "main", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "Chambers": [
+                { "_id": "{{chamberMainId}}", "_name": "patron_in_weapon", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" },
+                { "_id": "{{removedChamberId}}", "_name": "patron_in_weapon_aux", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "StackSlots": [
+                { "_id": "{{stackSlotId}}", "_name": "cartridges", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "Cartridges": [
+                { "_id": "{{cartridgeSlotId}}", "_name": "cartridges_mag", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ]
+            }
+            """);
+
+        using var weaponPropsAfter = JsonDocument.Parse(
+            $$"""
+            {
+              "Width": 4,
+              "Height": 2,
+              "Slots": [
+                { "_id": "{{slotGripId}}", "_name": "mod_pistol_grip", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "Grids": [
+                { "_id": "{{gridMainId}}", "_name": "main", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "Chambers": [
+                { "_id": "{{chamberMainId}}", "_name": "patron_in_weapon", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "StackSlots": [
+                { "_id": "{{stackSlotId}}", "_name": "cartridges", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ],
+              "Cartridges": [
+                { "_id": "{{cartridgeSlotId}}", "_name": "cartridges_mag", "_parent": "{{TestSptDataBuilder.WeaponItemId}}" }
+              ]
+            }
+            """);
+
+        var itemsBefore = new Dictionary<MongoId, ItemTemplate>(baseSnap.Items)
+        {
+            [TestSptDataBuilder.WeaponItemId] = baseSnap.Items[TestSptDataBuilder.WeaponItemId] with
+            {
+                Props = weaponPropsBefore.RootElement.Clone(),
+            },
+        };
+        var itemsAfter = new Dictionary<MongoId, ItemTemplate>(baseSnap.Items)
+        {
+            [TestSptDataBuilder.WeaponItemId] = baseSnap.Items[TestSptDataBuilder.WeaponItemId] with
+            {
+                Props = weaponPropsAfter.RootElement.Clone(),
+            },
+        };
+
+        using var emptyExtraDoc = JsonDocument.Parse("{}");
+        var emptyExtra = emptyExtraDoc.RootElement.Clone();
+        var debutBefore = baseSnap.Quests[TestSptDataBuilder.QuestDebutId];
+        var failCond = new QuestCondition(failCondId.Value, "Standing", [], 0.1, "<", null, [], [], emptyExtra);
+        var extraCounterCond = new QuestCondition(removedCounterCondId.Value, "VisitPlace", ["zone_a"], 1, ">=", null, [], [], emptyExtra);
+        var finishWithExtraCounter = debutBefore.Conditions.AvailableForFinish
+            .Select(c => c.ConditionType == "CounterCreator"
+                ? c with { CounterConditions = [.. c.CounterConditions, extraCounterCond] }
+                : c)
+            .ToArray();
+
+        var emptyConditions = new QuestConditions([], [], [], []);
+        var emptyRewards = new QuestRewards([], [], []);
+        var storyQuestA = new QuestEntry(
+            storyQuestAId,
+            "Story A",
+            string.Empty,
+            TestSptDataBuilder.TraderPraporId,
+            "any",
+            "Completion",
+            "Pmc",
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            standaloneChapterId,
+            ["regular"],
+            emptyConditions,
+            emptyRewards);
+        var storyQuestB = storyQuestA with
+        {
+            Id = storyQuestBId,
+            RawQuestName = "Story B",
+            StoryChapterId = removedChapterId,
+        };
+
+        var locales = new Dictionary<string, string>(baseSnap.Locales, StringComparer.Ordinal)
+        {
+            [$"{standaloneChapterId} name"] = "Falling Skies",
+            [$"{removedChapterId} name"] = "Deleted Chapter",
+        };
+
+        var questsBefore = new Dictionary<MongoId, QuestEntry>(baseSnap.Quests)
+        {
+            [TestSptDataBuilder.QuestDebutId] = debutBefore with
+            {
+                Conditions = debutBefore.Conditions with
+                {
+                    AvailableForFinish = finishWithExtraCounter,
+                    Fail = [failCond],
+                },
+            },
+            [storyQuestAId] = storyQuestA,
+            [storyQuestBId] = storyQuestB,
+        };
+
+        var questsAfter = new Dictionary<MongoId, QuestEntry>(baseSnap.Quests)
+        {
+            [TestSptDataBuilder.QuestDebutId] = debutBefore with
+            {
+                Conditions = debutBefore.Conditions with
+                {
+                    Fail = [failCond],
+                },
+            },
+            [storyQuestAId] = storyQuestA,
+            [storyQuestBId] = storyQuestB with { StoryChapterId = null },
+        };
+
+        var startCondId = TestSptDataBuilder.Id(0xe1);
+
+        // Put shared/orphan refs in BOTH before.Configs AND after.Configs to verify typed sub-entities always beat Config in BuildEntityCatalog!
+        using var sharedConfigDoc = JsonDocument.Parse(
+            $$"""
+            {
+              "blacklist": [
+                "{{TestSptDataBuilder.ConfigBannedItemId}}",
+                "{{slotGripId}}",
+                "{{startCondId}}",
+                "{{standaloneChapterId}}",
+                "{{removedChamberId}}",
+                "{{removedCounterCondId}}",
+                "{{removedChapterId}}"
+              ]
+            }
+            """);
+        var sharedConfigs = new Dictionary<string, JsonElement>(baseSnap.Configs, StringComparer.Ordinal)
+        {
+            ["item.json"] = sharedConfigDoc.RootElement.Clone(),
+        };
+
+        var snapBefore = baseSnap with { Locales = locales, Items = itemsBefore, Quests = questsBefore, Configs = sharedConfigs };
+        var snapAfter = baseSnap with { Locales = locales, Items = itemsAfter, Quests = questsAfter, Configs = sharedConfigs };
+        var visibilityCondId = TestSptDataBuilder.Id(0xe3);
+        var counterKillsCondId = TestSptDataBuilder.Id(0xe6);
+        var autoStartCondId = TestSptDataBuilder.Id(0xef03);
+
+        var profile = new WatchProfile(
+            SchemaVersion: 2,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds:
+            [
+                slotGripId.Value,
+                gridMainId.Value,
+                chamberMainId.Value,
+                stackSlotId.Value,
+                cartridgeSlotId.Value,
+                removedChamberId.Value,
+                startCondId.Value,
+                visibilityCondId.Value,
+                counterKillsCondId.Value,
+                failCondId.Value,
+                autoStartCondId.Value,
+                removedCounterCondId.Value,
+                standaloneChapterId.Value,
+                removedChapterId.Value,
+                TestSptDataBuilder.StoryChapterTourId.Value,
+            ],
+            WatchedProps: [],
+            WatchedConfigs: []);
+
+        var report = SptDiffEngine.Diff(snapBefore, snapAfter, new DiffOptions { WatchProfile = profile });
+        Assert.NotNull(report.Impact);
+        var impact = report.Impact!;
+
+        Assert.DoesNotContain(impact.Alerts, static a => a.Kind == ImpactAlertKind.BrokenId);
+
+        // All 5 item sub-slot arrays verify as ItemSlot with "<ItemName> (<slotName>)"
+        foreach (var (slotId, expectedLabel) in new (MongoId Id, string Label)[]
+        {
+            (slotGripId, "Custom Rifle (mod_pistol_grip)"),
+            (gridMainId, "Custom Rifle (main)"),
+            (chamberMainId, "Custom Rifle (patron_in_weapon)"),
+            (stackSlotId, "Custom Rifle (cartridges)"),
+            (cartridgeSlotId, "Custom Rifle (cartridges_mag)"),
+        })
+        {
+            var v = Assert.Single(impact.VerifiedIds, x => x.Id == slotId);
+            Assert.Equal("ItemSlot", v.EntityKind);
+            Assert.Equal(expectedLabel, v.DisplayName);
+        }
+
+        // All 4 quest condition stages + nested visibility & counter conditions verify as QuestCondition
+        foreach (var condId in new[] { startCondId, visibilityCondId, counterKillsCondId, failCondId, autoStartCondId })
+        {
+            var v = Assert.Single(impact.VerifiedIds, x => x.Id == condId);
+            Assert.Equal("QuestCondition", v.EntityKind);
+        }
+
+        // Non-quest StoryChapterId verifies as StoryChapter, while top-level Quest StoryChapterTourId keeps EntityKind == "Quest"
+        var verifiedChapter = Assert.Single(impact.VerifiedIds, x => x.Id == standaloneChapterId);
+        Assert.Equal("StoryChapter", verifiedChapter.EntityKind);
+        Assert.Equal("Falling Skies", verifiedChapter.DisplayName);
+
+        var verifiedTopQuestChapter = Assert.Single(impact.VerifiedIds, x => x.Id == TestSptDataBuilder.StoryChapterTourId);
+        Assert.Equal("Quest", verifiedTopQuestChapter.EntityKind);
+
+        // Removed slot, nested counter condition, and story chapter all emit Removed despite lingering orphan config refs
+        Assert.Contains(impact.Alerts, a => a.Kind == ImpactAlertKind.Removed && a.Target == removedChamberId.Value && a.EntityKind == "ItemSlot");
+        Assert.Contains(impact.Alerts, a => a.Kind == ImpactAlertKind.Removed && a.Target == removedCounterCondId.Value && a.EntityKind == "QuestCondition");
+        Assert.Contains(impact.Alerts, a => a.Kind == ImpactAlertKind.Removed && a.Target == removedChapterId.Value && a.EntityKind == "StoryChapter");
+
+        var markdown = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+        Assert.Contains("| Item Slot | Custom Rifle (mod_pistol_grip) |", markdown, StringComparison.Ordinal);
+        Assert.Contains("| Quest Condition |", markdown, StringComparison.Ordinal);
+        Assert.Contains("| Story Chapter | Falling Skies |", markdown, StringComparison.Ordinal);
+    }
 }

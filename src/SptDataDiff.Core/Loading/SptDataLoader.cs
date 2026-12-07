@@ -81,6 +81,7 @@ public static class SptDataLoader
         var databaseDir = resolved.DatabaseDir;
         var (configs, configReferencedIds) = ConfigReader.ReadConfigs(resolved.DataRoot);
         var (items, economy) = ItemEconomyReader.ReadItemsAndEconomy(databaseDir);
+        var customization = ItemEconomyReader.ReadCustomization(databaseDir);
         var locations = LocationReader.ReadLocations(databaseDir);
         var traders = TraderReader.ReadTraders(databaseDir);
         var (quests, embeddedQuestNames) = QuestReader.ReadQuests(databaseDir);
@@ -90,6 +91,7 @@ public static class SptDataLoader
         var locales = LocaleReader.ReadAndPruneLocales(
             databaseDir,
             items,
+            customization,
             economy,
             locations,
             traders,
@@ -110,7 +112,8 @@ public static class SptDataLoader
             Traders: traders,
             Hideout: hideout,
             Globals: globals,
-            Bots: bots);
+            Bots: bots,
+            Customization: customization);
     }
 }
 

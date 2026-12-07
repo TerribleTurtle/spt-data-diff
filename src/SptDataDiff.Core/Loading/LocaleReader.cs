@@ -10,6 +10,7 @@ internal static class LocaleReader
     public static SortedDictionary<string, string> ReadAndPruneLocales(
         string databaseDir,
         IReadOnlyDictionary<MongoId, ItemTemplate> items,
+        IReadOnlyDictionary<MongoId, CustomizationTemplate> customization,
         EconomySection economy,
         IReadOnlyDictionary<string, LocationData> locations,
         IReadOnlyDictionary<MongoId, TraderEntry> traders,
@@ -19,7 +20,7 @@ internal static class LocaleReader
         HideoutSection hideout,
         GlobalsSection globals)
     {
-        var retainKeys = BuildRetainKeySet(items, economy, locations, traders, quests, configReferencedIds, hideout, globals);
+        var retainKeys = BuildRetainKeySet(items, customization, economy, locations, traders, quests, configReferencedIds, hideout, globals);
         var enPath = Path.Combine(databaseDir, "locales", "global", "en.json");
         var rawOrdinal = StreamEnLocaleOrdinal(enPath);
 
@@ -132,6 +133,7 @@ internal static class LocaleReader
 
     private static HashSet<string> BuildRetainKeySet(
         IReadOnlyDictionary<MongoId, ItemTemplate> items,
+        IReadOnlyDictionary<MongoId, CustomizationTemplate> customization,
         EconomySection economy,
         IReadOnlyDictionary<string, LocationData> locations,
         IReadOnlyDictionary<MongoId, TraderEntry> traders,
@@ -146,6 +148,12 @@ internal static class LocaleReader
         {
             retain.Add($"{itemId.Value} Name");
             retain.Add($"{itemId.Value} ShortName");
+        }
+
+        foreach (var custId in customization.Keys)
+        {
+            retain.Add($"{custId.Value} Name");
+            retain.Add($"{custId.Value} ShortName");
         }
 
         foreach (var (traderId, trader) in traders)

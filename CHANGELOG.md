@@ -2,6 +2,13 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Optional `database/templates/customization.json` loading and `<id> Name` / `<id> ShortName` locale retention in `SptSnapshot` (`schemaVersion: 2`) with backward-compatible `.v2.json.gz` deserialization when `"customization"` is omitted or `null`, plus `"customization"` artifact-skip recognition in `ModDirectoryScanner`.
+- `ImpactAnalyzer` entity indexing and domain-removal checks for `Customization` / `CustomizationNode` (including `_proto` prototypes and `Reparented` / `Modified` `_name` & `_props` alerts), all five item sub-slot `_id` arrays (`Slots`, `Grids`, `Chambers`, `StackSlots`, `Cartridges` as `ItemSlot`), and quest `QuestCondition` (across all stages plus recursive counter/visibility conditions) and `StoryChapter` IDs, ensuring typed entities always take precedence over `Config` references.
+
 ## [0.4.0] - 2026-12-07
 
 SPT 3.11–5.0+ compatibility (`schemaVersion: 2`), `spt-data-diff check` one-command mod porting workflow, `hideout`/`globals`/`bots` diff sections, major-version Markdown rollups (`--full`), and urgency-grouped Mod Impact alerts.

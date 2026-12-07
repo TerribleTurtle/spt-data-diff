@@ -43,6 +43,9 @@ public sealed class TestSptDataBuilder : IDisposable
     public static readonly MongoId ConfigReferencedCustId = Id(0x50);
     public static readonly MongoId UnreferencedCustId = Id(0x51);
     public static readonly MongoId ConfigBannedItemId = Id(0x52);
+    public static readonly MongoId CustomizationRootNodeId = Id(0x53);
+    public static readonly MongoId CustProtoId = Id(0x54);
+    public static readonly MongoId StandaloneCustShirtId = Id(0x55);
 
     public static readonly MongoId ShorelineBaseId = Id(0x60);
     public static readonly MongoId TerminalBaseId = Id(0x61);
@@ -74,7 +77,7 @@ public sealed class TestSptDataBuilder : IDisposable
     public string BuildDefaultDataset(bool shuffleOrderAndJitter = false)
     {
         WriteLocales();
-        WriteItemsAndCustomization();
+        WriteItemsAndCustomization(shuffleOrderAndJitter);
         WriteEconomy();
         WriteConfigs();
         WriteLocations(shuffleOrderAndJitter);
@@ -125,6 +128,8 @@ public sealed class TestSptDataBuilder : IDisposable
         writer.WriteString($"{CustomizationRewardTargetId} Name", " Camo Trousers ");
         writer.WriteString($"{ConfigReferencedCustId} Name", "Config Referenced Jacket");
         writer.WriteString($"{UnreferencedCustId} Name", "Unreferenced Customization");
+        writer.WriteString($"{StandaloneCustShirtId} Name", "BEAR Summer Field");
+        writer.WriteString($"{StandaloneCustShirtId} ShortName", "Summer Field");
         writer.WriteString($"{ConfigBannedItemId} Name", "Banned Config Item");
         writer.WriteString("Laboratory", "The Lab Upper");
         writer.WriteString("laboratory", "The Lab Lower");
@@ -135,7 +140,7 @@ public sealed class TestSptDataBuilder : IDisposable
         writer.WriteEndObject();
     }
 
-    private void WriteItemsAndCustomization()
+    private void WriteItemsAndCustomization(bool shuffle = false)
     {
         WriteJson("database/templates/items.json", new Dictionary<string, object?>
         {
@@ -323,11 +328,84 @@ public sealed class TestSptDataBuilder : IDisposable
             },
         });
 
-        WriteJson("database/templates/customization.json", new Dictionary<string, object?>
-        {
-            [ConfigReferencedCustId.Value] = new { _id = ConfigReferencedCustId.Value, _name = "cust_ref" },
-            [UnreferencedCustId.Value] = new { _id = UnreferencedCustId.Value, _name = "cust_unref" },
-        });
+        // UnreferencedCustId stays in en.json only (absent from customization.json and configs) so orphan <id> Name pruning remains verified.
+        var customizationEntries = shuffle
+            ? new Dictionary<string, object?>
+            {
+                [StandaloneCustShirtId.Value] = new
+                {
+                    _id = StandaloneCustShirtId.Value,
+                    _name = "cust_bear_summer",
+                    _parent = CustomizationRootNodeId.Value,
+                    _type = "Item",
+                    _proto = CustProtoId.Value,
+                    _props = new Dictionary<string, object?>
+                    {
+                        ["Side"] = new[] { "Bear" },
+                        ["BodyPart"] = "Body",
+                        ["AvailableAsDefault"] = true,
+                    },
+                },
+                [ConfigReferencedCustId.Value] = new
+                {
+                    _id = ConfigReferencedCustId.Value,
+                    _name = "cust_ref",
+                    _parent = CustomizationRootNodeId.Value,
+                    _type = "Item",
+                    _props = new Dictionary<string, object?>
+                    {
+                        ["Side"] = new[] { "Bear", "Usec" },
+                        ["BodyPart"] = "Body",
+                    },
+                },
+                [CustomizationRootNodeId.Value] = new
+                {
+                    _id = CustomizationRootNodeId.Value,
+                    _name = "UpperBody",
+                    _parent = "",
+                    _type = "Node",
+                    _props = new { },
+                },
+            }
+            : new Dictionary<string, object?>
+            {
+                [CustomizationRootNodeId.Value] = new
+                {
+                    _id = CustomizationRootNodeId.Value,
+                    _name = "UpperBody",
+                    _parent = "",
+                    _type = "Node",
+                    _props = new { },
+                },
+                [ConfigReferencedCustId.Value] = new
+                {
+                    _id = ConfigReferencedCustId.Value,
+                    _name = "cust_ref",
+                    _parent = CustomizationRootNodeId.Value,
+                    _type = "Item",
+                    _props = new Dictionary<string, object?>
+                    {
+                        ["BodyPart"] = "Body",
+                        ["Side"] = new[] { "Bear", "Usec" },
+                    },
+                },
+                [StandaloneCustShirtId.Value] = new
+                {
+                    _id = StandaloneCustShirtId.Value,
+                    _name = "cust_bear_summer",
+                    _parent = CustomizationRootNodeId.Value,
+                    _type = "Item",
+                    _proto = CustProtoId.Value,
+                    _props = new Dictionary<string, object?>
+                    {
+                        ["AvailableAsDefault"] = true,
+                        ["BodyPart"] = "Body",
+                        ["Side"] = new[] { "Bear" },
+                    },
+                },
+            };
+
+        WriteJson("database/templates/customization.json", customizationEntries);
     }
 
     private void WriteEconomy()

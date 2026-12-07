@@ -41,6 +41,36 @@ public sealed class SptNameResolver
         return GetItemName(id);
     }
 
+    public string GetCustomizationName(MongoId id)
+    {
+        if (TryGetLocale($"{id.Value} Name", out var enName))
+        {
+            return enName;
+        }
+
+        if (TryGetLocale($"{id.Value} name", out var lowerName))
+        {
+            return lowerName;
+        }
+
+        if (_snapshot.Customization.TryGetValue(id, out var cust))
+        {
+            if (!string.IsNullOrWhiteSpace(cust.Name))
+            {
+                return cust.Name;
+            }
+
+            if (cust.Props.ValueKind == System.Text.Json.JsonValueKind.Object
+                && Loading.LoaderJsonHelpers.ReadOptionalString(cust.Props, "Name") is { } propName
+                && !string.IsNullOrWhiteSpace(propName))
+            {
+                return propName;
+            }
+        }
+
+        return id.Value;
+    }
+
     public string GetTraderName(MongoId id)
     {
         if (TryGetLocale($"{id.Value} Nickname", out var nickname))
@@ -213,6 +243,11 @@ public sealed class SptNameResolver
                 return custLower;
             }
 
+            if (MongoId.TryParse(target, out var custId) && _snapshot.Customization.ContainsKey(custId))
+            {
+                return GetCustomizationName(custId);
+            }
+
             return target;
         }
 
@@ -288,6 +323,11 @@ public sealed class SptNameResolver
             if (_snapshot.Items.ContainsKey(parsedId))
             {
                 return GetItemName(parsedId);
+            }
+
+            if (_snapshot.Customization.ContainsKey(parsedId))
+            {
+                return GetCustomizationName(parsedId);
             }
 
             if (_snapshot.Quests.ContainsKey(parsedId))

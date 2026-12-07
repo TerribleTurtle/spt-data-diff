@@ -435,6 +435,11 @@ public static class MarkdownDiffRenderer
     private static string FormatEntityKindLabel(string entityKind) =>
         entityKind switch
         {
+            "CustomizationNode" => "Customization Node",
+            "ItemSlot" => "Item Slot",
+            "QuestCondition" => "Quest Condition",
+            "StoryChapter" => "Story Chapter",
+            "WatchedParent" => "Watched Parent",
             "ItemPrototype" => "Item Prototype",
             "HandbookCategory" => "Handbook Category",
             "HideoutArea" => "Hideout Area",

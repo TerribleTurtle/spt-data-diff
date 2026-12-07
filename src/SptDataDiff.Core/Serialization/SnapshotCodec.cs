@@ -364,6 +364,28 @@ public static class SnapshotCodec
         var globals = NormalizeGlobals(Require(raw.Globals, "globals"));
         var bots = NormalizeBots(Require(raw.Bots, "bots"));
 
+        var customization = new SortedDictionary<MongoId, CustomizationTemplate>();
+        if (raw.Customization is not null)
+        {
+            foreach (var (cid, cust) in raw.Customization)
+            {
+                var validCust = Require(cust, $"customization['{cid}']");
+                var custProps = validCust.Props.ValueKind switch
+                {
+                    JsonValueKind.Object => LoaderJsonHelpers.CanonicalizeJsonElement(validCust.Props),
+                    JsonValueKind.Undefined or JsonValueKind.Null => BotsSection.EmptyJsonObject,
+                    _ => throw new InvalidDataException($"Snapshot field 'customization['{cid}'].props' must be a JSON object."),
+                };
+                customization[cid] = validCust with
+                {
+                    Id = cid,
+                    Name = Require(validCust.Name, $"customization['{cid}'].name"),
+                    Type = Require(validCust.Type, $"customization['{cid}'].type"),
+                    Props = custProps,
+                };
+            }
+        }
+
         return new SptSnapshot(
             SchemaVersion: raw.SchemaVersion,
             Locales: locales,
@@ -375,7 +397,8 @@ public static class SnapshotCodec
             Traders: traders,
             Hideout: hideout,
             Globals: globals,
-            Bots: bots);
+            Bots: bots,
+            Customization: customization);
     }
 
     private static HideoutSection NormalizeHideout(HideoutSection raw)

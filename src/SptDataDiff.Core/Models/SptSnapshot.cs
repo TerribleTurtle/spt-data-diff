@@ -13,4 +13,12 @@ public sealed record SptSnapshot(
     IReadOnlyDictionary<MongoId, TraderEntry> Traders,
     HideoutSection Hideout,
     GlobalsSection Globals,
-    BotsSection Bots);
+    BotsSection Bots,
+    IReadOnlyDictionary<MongoId, CustomizationTemplate>? Customization = null)
+{
+    private static readonly IReadOnlyDictionary<MongoId, CustomizationTemplate> EmptyCustomization =
+        new SortedDictionary<MongoId, CustomizationTemplate>();
+
+    public IReadOnlyDictionary<MongoId, CustomizationTemplate> Customization { get; init; } =
+        Customization ?? EmptyCustomization;
+}

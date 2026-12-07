@@ -9,6 +9,17 @@ namespace SptDataDiff.Core.Impact;
 
 public static class ImpactAnalyzer
 {
+    private const int MaxConditionRecursionDepth = 16;
+
+    private static readonly string[] ItemSubSlotArrayNames =
+    [
+        "Slots",
+        "Grids",
+        "Chambers",
+        "StackSlots",
+        "Cartridges",
+    ];
+
     public static ImpactReport Analyze(
         UnslicedDiffState unslicedState,
         DiffOptions options)
@@ -181,6 +192,19 @@ public static class ImpactAnalyzer
                     aInfo.DisplayName,
                     provenance,
                     $"Item parent changed: {FormatParentRef(bWatchedItem.ParentId, unslicedState.Names)} -> {FormatParentRef(aWatchedItem.ParentId, unslicedState.Names)}.");
+            }
+
+            if (inBefore
+                && unslicedState.Before.Customization.TryGetValue(id, out var bWatchedCust)
+                && unslicedState.After.Customization.TryGetValue(id, out var aWatchedCust)
+                && bWatchedCust.ParentId != aWatchedCust.ParentId)
+            {
+                AddReparentedAlert(
+                    id,
+                    aInfo.EntityKind,
+                    aInfo.DisplayName,
+                    provenance,
+                    $"Customization parent changed: {FormatCustomizationParentRef(bWatchedCust.ParentId, unslicedState)} -> {FormatCustomizationParentRef(aWatchedCust.ParentId, unslicedState)}.");
             }
 
             if (inBefore && unslicedMutations.TryGetValue(id, out var changeDetails) && changeDetails.Count > 0)
@@ -699,6 +723,20 @@ public static class ImpactAnalyzer
 
     private static string FormatParentRef(MongoId? parentId, DiffNameResolver names) =>
         parentId is { } pid ? $"{names.GetItemName(pid)} ({pid.Value})" : "none";
+
+    private static string ResolveCustomizationName(MongoId id, UnslicedDiffState state)
+    {
+        var afterName = state.Names.After.GetCustomizationName(id);
+        return !string.Equals(afterName, id.Value, StringComparison.Ordinal)
+            ? afterName
+            : state.Names.Before.GetCustomizationName(id);
+    }
+
+    private static string FormatCustomizationParentRef(MongoId? parentId, UnslicedDiffState state) =>
+        parentId is { } pid ? $"{ResolveCustomizationName(pid, state)} ({pid.Value})" : "none";
+
+    private static string? FormatCustomizationMongoRef(MongoId? id, UnslicedDiffState state) =>
+        id is { } pid ? $"{ResolveCustomizationName(pid, state)} ({pid.Value})" : null;
 
     private static bool IsGlobalsConfigFile(string normalizedFile) =>
         string.Equals(normalizedFile, "globals.json", StringComparison.OrdinalIgnoreCase)
@@ -1394,14 +1432,28 @@ public static class ImpactAnalyzer
     {
         var catalog = new Dictionary<MongoId, (string EntityKind, string DisplayName)>();
 
-        // 1. Configs (lowest priority so typed entities win when shared; canonicalize first to strip ephemeral _items/_parent IDs)
-        foreach (var (cfgName, rawCfg) in snapshot.Configs)
+        // 1a. Item sub-slot _id arrays (Slots, Grids, Chambers, StackSlots, Cartridges)
+        foreach (var (itemId, tpl) in snapshot.Items)
         {
-            var canonicalCfg = ConfigsDiffEngine.CanonicalizeConfig(cfgName, rawCfg);
-            CollectConfigIdsIntoCatalog(canonicalCfg, snapshot, catalog);
+            CollectItemSubSlotsIntoCatalog(itemId, tpl.Props, names, catalog);
         }
 
-        // 1b. Item and nested slot/grid/stackslot prototypes (_proto) — overwritten below when an ID is also a top-level entity
+        // 1b. Quest conditions (all 4 stages + recursive counter/visibility conditions) and StoryChapterId
+        foreach (var (questId, quest) in snapshot.Quests)
+        {
+            if (quest.StoryChapterId is { } chapterId)
+            {
+                catalog.TryAdd(chapterId, ("StoryChapter", names.GetQuestName(chapterId)));
+            }
+
+            var questName = names.GetQuestName(questId);
+            CollectQuestConditionsIntoCatalog(quest.Conditions.AvailableForStart, questName, catalog, depth: 0);
+            CollectQuestConditionsIntoCatalog(quest.Conditions.AvailableForFinish, questName, catalog, depth: 0);
+            CollectQuestConditionsIntoCatalog(quest.Conditions.Fail, questName, catalog, depth: 0);
+            CollectQuestConditionsIntoCatalog(quest.Conditions.AutoStart, questName, catalog, depth: 0);
+        }
+
+        // 1c. Item, customization, and nested slot/grid/stackslot prototypes (_proto) — overwritten below when an ID is also a top-level entity
         foreach (var tpl in snapshot.Items.Values)
         {
             if (tpl.ProtoId is { } protoId)
@@ -1410,6 +1462,16 @@ public static class ImpactAnalyzer
             }
 
             CollectItemPrototypeIdsIntoCatalog(tpl.Props, snapshot, catalog);
+        }
+
+        foreach (var cust in snapshot.Customization.Values)
+        {
+            if (cust.ProtoId is { } protoId)
+            {
+                catalog.TryAdd(protoId, ("ItemPrototype", ResolveConfigIdName(snapshot, protoId)));
+            }
+
+            CollectItemPrototypeIdsIntoCatalog(cust.Props, snapshot, catalog);
         }
 
         // 2. Suits
@@ -1494,11 +1556,27 @@ public static class ImpactAnalyzer
             catalog[presetId] = ("ItemPreset", label);
         }
 
+        // 6d. Customization templates & category nodes
+        foreach (var (custId, cust) in snapshot.Customization)
+        {
+            var kind = string.Equals(cust.Type, "Node", StringComparison.OrdinalIgnoreCase)
+                ? "CustomizationNode"
+                : "Customization";
+            catalog[custId] = (kind, names.GetCustomizationName(custId));
+        }
+
         // 7. Items & Nodes (highest priority)
         foreach (var (itemId, tpl) in snapshot.Items)
         {
             var kind = string.Equals(tpl.Type, "Node", StringComparison.OrdinalIgnoreCase) ? "Node" : "Item";
             catalog[itemId] = (kind, names.GetItemName(itemId));
+        }
+
+        // 8. Configs (lowest priority fallback via TryAdd so every typed entity above wins when shared; canonicalize first to strip ephemeral _items/_parent IDs)
+        foreach (var (cfgName, rawCfg) in snapshot.Configs)
+        {
+            var canonicalCfg = ConfigsDiffEngine.CanonicalizeConfig(cfgName, rawCfg);
+            CollectConfigIdsIntoCatalog(canonicalCfg, snapshot, catalog);
         }
 
         return catalog;
@@ -1512,12 +1590,17 @@ public static class ImpactAnalyzer
         entityKind switch
         {
             "Item" or "Node" => snapshot.Items.ContainsKey(id),
+            "Customization" or "CustomizationNode" => snapshot.Customization.ContainsKey(id),
+            "ItemSlot" => HasItemSlotId(snapshot, id),
             "Quest" => snapshot.Quests.ContainsKey(id),
+            "QuestCondition" => HasQuestConditionId(snapshot, id),
+            "StoryChapter" => HasStoryChapterId(snapshot, id),
             "Trader" => snapshot.Traders.ContainsKey(id),
             "HandbookCategory" => snapshot.Economy.HandbookCategories.ContainsKey(id),
             "Location" => snapshot.Locations.Values.Any(l => MongoId.TryParse(l.Base.BaseId, out var lid) && lid == id),
             "Suit" => snapshot.Traders.Values.SelectMany(static t => t.Suits)
-                .Any(s => s.SuiteId == id || (MongoId.TryParse(s.Id, out var sid) && sid == id)),
+                .Any(s => s.SuiteId == id || (MongoId.TryParse(s.Id, out var sid) && sid == id))
+                || snapshot.Customization.ContainsKey(id),
             "HideoutArea" => snapshot.Hideout.Areas.ContainsKey(id),
             "HideoutRecipe" => snapshot.Hideout.Recipes.ContainsKey(id) || snapshot.Hideout.ScavRecipes.ContainsKey(id),
             "HideoutCustomisation" => snapshot.Hideout.CustomisationGlobals.ContainsKey(id)
@@ -1605,9 +1688,189 @@ public static class ImpactAnalyzer
 
     private static bool HasItemPrototypeId(SptSnapshot snapshot, MongoId id)
     {
+        if (snapshot.Items.ContainsKey(id) || snapshot.Customization.ContainsKey(id))
+        {
+            return true;
+        }
+
         foreach (var tpl in snapshot.Items.Values)
         {
             if (tpl.ProtoId == id || ElementContainsPrototypeId(tpl.Props, id))
+            {
+                return true;
+            }
+        }
+
+        foreach (var cust in snapshot.Customization.Values)
+        {
+            if (cust.ProtoId == id || ElementContainsPrototypeId(cust.Props, id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void CollectItemSubSlotsIntoCatalog(
+        MongoId itemId,
+        JsonElement props,
+        SptNameResolver names,
+        Dictionary<MongoId, (string EntityKind, string DisplayName)> catalog)
+    {
+        if (props.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        string? itemDisplayName = null;
+        foreach (var arrayName in ItemSubSlotArrayNames)
+        {
+            if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(props, arrayName, out var arrEl)
+                || arrEl.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var slotEl in arrEl.EnumerateArray())
+            {
+                if (slotEl.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var rawId = LoaderJsonHelpers.ReadOptionalString(slotEl, "_id");
+                if (rawId is not { Length: MongoId.HexLength } || !MongoId.TryParse(rawId, out var slotId))
+                {
+                    continue;
+                }
+
+                itemDisplayName ??= names.GetItemName(itemId);
+                var rawSlotName = LoaderJsonHelpers.ReadOptionalString(slotEl, "_name");
+                var slotLabel = !string.IsNullOrWhiteSpace(rawSlotName) ? rawSlotName : arrayName;
+                catalog.TryAdd(slotId, ("ItemSlot", $"{itemDisplayName} ({slotLabel})"));
+            }
+        }
+    }
+
+    private static bool HasItemSlotId(SptSnapshot snapshot, MongoId id)
+    {
+        foreach (var tpl in snapshot.Items.Values)
+        {
+            if (tpl.Props.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            foreach (var arrayName in ItemSubSlotArrayNames)
+            {
+                if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(tpl.Props, arrayName, out var arrEl)
+                    || arrEl.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                foreach (var slotEl in arrEl.EnumerateArray())
+                {
+                    if (slotEl.ValueKind == JsonValueKind.Object
+                        && LoaderJsonHelpers.ReadOptionalString(slotEl, "_id") is { Length: MongoId.HexLength } rawId
+                        && MongoId.TryParse(rawId, out var slotId)
+                        && slotId == id)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void CollectQuestConditionsIntoCatalog(
+        IReadOnlyList<QuestCondition> conditions,
+        string questName,
+        Dictionary<MongoId, (string EntityKind, string DisplayName)> catalog,
+        int depth)
+    {
+        if (depth > MaxConditionRecursionDepth)
+        {
+            return;
+        }
+
+        foreach (var cond in conditions)
+        {
+            if (cond.Id is { Length: MongoId.HexLength } && MongoId.TryParse(cond.Id, out var condId))
+            {
+                var label = !string.IsNullOrWhiteSpace(cond.ConditionType)
+                    ? $"{questName} ({cond.ConditionType})"
+                    : questName;
+                catalog.TryAdd(condId, ("QuestCondition", label));
+            }
+
+            if (cond.CounterConditions.Count > 0)
+            {
+                CollectQuestConditionsIntoCatalog(cond.CounterConditions, questName, catalog, depth + 1);
+            }
+
+            if (cond.VisibilityConditions.Count > 0)
+            {
+                CollectQuestConditionsIntoCatalog(cond.VisibilityConditions, questName, catalog, depth + 1);
+            }
+        }
+    }
+
+    private static bool HasQuestConditionId(SptSnapshot snapshot, MongoId id)
+    {
+        foreach (var quest in snapshot.Quests.Values)
+        {
+            if (ConditionListContainsId(quest.Conditions.AvailableForStart, id, depth: 0)
+                || ConditionListContainsId(quest.Conditions.AvailableForFinish, id, depth: 0)
+                || ConditionListContainsId(quest.Conditions.Fail, id, depth: 0)
+                || ConditionListContainsId(quest.Conditions.AutoStart, id, depth: 0))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ConditionListContainsId(IReadOnlyList<QuestCondition> conditions, MongoId id, int depth)
+    {
+        if (depth > MaxConditionRecursionDepth)
+        {
+            return false;
+        }
+
+        foreach (var cond in conditions)
+        {
+            if (cond.Id is { Length: MongoId.HexLength }
+                && MongoId.TryParse(cond.Id, out var condId)
+                && condId == id)
+            {
+                return true;
+            }
+
+            if ((cond.CounterConditions.Count > 0 && ConditionListContainsId(cond.CounterConditions, id, depth + 1))
+                || (cond.VisibilityConditions.Count > 0 && ConditionListContainsId(cond.VisibilityConditions, id, depth + 1)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasStoryChapterId(SptSnapshot snapshot, MongoId id)
+    {
+        if (snapshot.Quests.ContainsKey(id))
+        {
+            return true;
+        }
+
+        foreach (var quest in snapshot.Quests.Values)
+        {
+            if (quest.StoryChapterId == id)
             {
                 return true;
             }
@@ -1718,6 +1981,32 @@ public static class ImpactAnalyzer
             if (itemDeltas.Count > MaxItemDetails)
             {
                 AddReason(itemMod.Id, $"items: ... (+{IntStr(itemDeltas.Count - MaxItemDetails)} more property change(s))");
+            }
+        }
+
+        // 1b. Customization
+        foreach (var (custId, bCust) in state.Before.Customization)
+        {
+            if (!state.After.Customization.TryGetValue(custId, out var aCust))
+            {
+                continue;
+            }
+
+            var custDeltas = DiffCustomizationDeltas(bCust, aCust, state);
+            if (custDeltas.Count == 0)
+            {
+                continue;
+            }
+
+            const int MaxCustomizationDetails = 5;
+            foreach (var d in custDeltas.Take(MaxCustomizationDetails))
+            {
+                AddReason(custId, $"customization: {d}");
+            }
+
+            if (custDeltas.Count > MaxCustomizationDetails)
+            {
+                AddReason(custId, $"customization: ... (+{IntStr(custDeltas.Count - MaxCustomizationDetails)} more property change(s))");
             }
         }
 
@@ -3169,4 +3458,45 @@ public static class ImpactAnalyzer
             .OrderBy(static p => p.Source, StringComparer.Ordinal)
             .ThenBy(static p => p.Line ?? int.MaxValue)
             .ToArray();
+
+    private static List<string> DiffCustomizationDeltas(
+        CustomizationTemplate before,
+        CustomizationTemplate after,
+        UnslicedDiffState state)
+    {
+        var deltas = new List<string>();
+
+        if (!string.Equals(before.Name, after.Name, StringComparison.Ordinal))
+        {
+            deltas.Add(FormatScalarChange(new ScalarFieldChange("Name", before.Name, after.Name)));
+        }
+
+        if (before.ParentId != after.ParentId)
+        {
+            deltas.Add(FormatScalarChange(new ScalarFieldChange(
+                "ParentId",
+                FormatCustomizationMongoRef(before.ParentId, state),
+                FormatCustomizationMongoRef(after.ParentId, state))));
+        }
+
+        if (!string.Equals(before.Type, after.Type, StringComparison.Ordinal))
+        {
+            deltas.Add(FormatScalarChange(new ScalarFieldChange("Type", before.Type, after.Type)));
+        }
+
+        if (before.ProtoId != after.ProtoId)
+        {
+            deltas.Add(FormatScalarChange(new ScalarFieldChange(
+                "ProtoId",
+                FormatCustomizationMongoRef(before.ProtoId, state),
+                FormatCustomizationMongoRef(after.ProtoId, state))));
+        }
+
+        foreach (var p in JsonElementDiffer.DiffItemProps(before.Props, after.Props))
+        {
+            deltas.Add(FormatJsonValueChangeInline($"_props.{p.Path}", p));
+        }
+
+        return deltas;
+    }
 }

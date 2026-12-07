@@ -97,6 +97,7 @@ public static class ModDirectoryScanner
         "hideout",
         "globals",
         "bots",
+        "customization",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     public static void ValidateDirectoriesExist(IEnumerable<string> directories)

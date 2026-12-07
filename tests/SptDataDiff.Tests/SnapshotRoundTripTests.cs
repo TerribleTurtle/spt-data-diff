@@ -1406,6 +1406,140 @@ public sealed class SnapshotRoundTripTests
         }
     }
 
+    [Fact]
+    public void Loader_And_SnapshotCodec_Load_Optional_Customization_Retain_Locales_Coalesce_Legacy_V2_And_Skip_Snapshot_Artifact()
+    {
+        using var builder = new TestSptDataBuilder();
+        var dir = builder.BuildDefaultDataset();
+
+        var snap = SptDataLoader.LoadFromDirectory(dir);
+        Assert.Equal(3, snap.Customization.Count);
+
+        var rootNode = snap.Customization[TestSptDataBuilder.CustomizationRootNodeId];
+        Assert.Null(rootNode.ParentId);
+        Assert.Equal("Node", rootNode.Type);
+        Assert.Equal("UpperBody", rootNode.Name);
+
+        var standaloneShirt = snap.Customization[TestSptDataBuilder.StandaloneCustShirtId];
+        Assert.Equal(TestSptDataBuilder.CustomizationRootNodeId, standaloneShirt.ParentId);
+        Assert.Equal(TestSptDataBuilder.CustProtoId, standaloneShirt.ProtoId);
+        Assert.Equal("Item", standaloneShirt.Type);
+        var shirtPropKeys = standaloneShirt.Props.EnumerateObject().Select(static p => p.Name).ToArray();
+        Assert.Equal(["AvailableAsDefault", "BodyPart", "Side"], shirtPropKeys);
+
+        // Standalone customization Name and ShortName retained even when absent from configs/*.json
+        Assert.Equal("BEAR Summer Field", snap.Locales[$"{TestSptDataBuilder.StandaloneCustShirtId} Name"]);
+        Assert.Equal("Summer Field", snap.Locales[$"{TestSptDataBuilder.StandaloneCustShirtId} ShortName"]);
+
+        var resolver = new SptNameResolver(snap);
+        Assert.Equal("BEAR Summer Field", resolver.GetCustomizationName(TestSptDataBuilder.StandaloneCustShirtId));
+        Assert.Equal("UpperBody", resolver.GetCustomizationName(TestSptDataBuilder.CustomizationRootNodeId));
+
+        // Uncompressed SptSnapshot JSON containing "customization" must be auto-skipped by ModDirectoryScanner
+        using var msPopulated = new MemoryStream();
+        SnapshotCodec.Save(snap, msPopulated);
+        var populatedSnapshotJson = DecompressUtf8(msPopulated.ToArray());
+        Assert.Contains("\"customization\":", populatedSnapshotJson, StringComparison.Ordinal);
+
+        var tempScanDir = Path.Combine(Path.GetTempPath(), $"spt_snap_artifact_scan_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempScanDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempScanDir, "uncompressed-v2-snapshot.json"), populatedSnapshotJson, new UTF8Encoding(false));
+            var scanResult = SptDataDiff.Core.Impact.ModDirectoryScanner.ScanDirectories([tempScanDir]);
+            Assert.Equal(0, scanResult.ScannedFileCount);
+            Assert.Equal(1, scanResult.SkippedGeneratedFileCount);
+            Assert.Empty(scanResult.ReferencesById);
+        }
+        finally
+        {
+            Directory.Delete(tempScanDir, recursive: true);
+        }
+
+        // Directory without optional customization.json loads empty Customization and matches reloaded .v2.json.gz AND legacy .v2.json.gz without "customization"
+        using var noCustBuilder = new TestSptDataBuilder();
+        var noCustDir = noCustBuilder.BuildDefaultDataset();
+        File.Delete(Path.Combine(noCustDir, "database", "templates", "customization.json"));
+        File.WriteAllText(
+            Path.Combine(noCustDir, "configs", "pmc.json"),
+            """{ "customOutfits": {} }""",
+            new UTF8Encoding(false));
+
+        var noCustSnap = SptDataLoader.LoadFromDirectory(noCustDir);
+        Assert.Empty(noCustSnap.Customization);
+
+        using var msNoCustDir = new MemoryStream();
+        SnapshotCodec.Save(noCustSnap, msNoCustDir);
+        var noCustJson = DecompressUtf8(msNoCustDir.ToArray());
+
+        // Simulate a legacy 0.4.0 .v2.json.gz snapshot where the root "customization" property is completely omitted
+        using var docNoCust = System.Text.Json.JsonDocument.Parse(noCustJson);
+        using var legacyBuffer = new MemoryStream();
+        using (var legacyGz = new GZipStream(legacyBuffer, CompressionMode.Compress, leaveOpen: true))
+        using (var writer = new System.Text.Json.Utf8JsonWriter(legacyGz))
+        {
+            writer.WriteStartObject();
+            foreach (var prop in docNoCust.RootElement.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, "customization", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                prop.WriteTo(writer);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        legacyBuffer.Position = 0;
+        var loadedLegacy = SnapshotCodec.Load(legacyBuffer);
+        Assert.NotNull(loadedLegacy.Customization);
+        Assert.Empty(loadedLegacy.Customization);
+
+        using var msResavedLegacy = new MemoryStream();
+        SnapshotCodec.Save(loadedLegacy, msResavedLegacy);
+        Assert.Equal(noCustJson, DecompressUtf8(msResavedLegacy.ToArray()));
+
+        // Explicit "customization": null also coalesces to empty, while corrupt customization entries fail loudly with InvalidDataException
+        var explicitNullJson = noCustJson.Replace("\"customization\":{}", "\"customization\":null", StringComparison.Ordinal);
+        using (var nullCustStream = CompressUtf8(explicitNullJson))
+        {
+            var loadedNullCust = SnapshotCodec.Load(nullCustStream);
+            Assert.Empty(loadedNullCust.Customization);
+        }
+
+        var nullEntryJson = noCustJson.Replace(
+            "\"customization\":{}",
+            $"\"customization\":{{\"{TestSptDataBuilder.StandaloneCustShirtId}\":null}}",
+            StringComparison.Ordinal);
+        using (var badEntryStream = CompressUtf8(nullEntryJson))
+        {
+            Assert.Throws<InvalidDataException>(() => SnapshotCodec.Load(badEntryStream));
+        }
+
+        var nonObjectPropsJson = noCustJson.Replace(
+            "\"customization\":{}",
+            $"\"customization\":{{\"{TestSptDataBuilder.StandaloneCustShirtId}\":{{\"id\":\"{TestSptDataBuilder.StandaloneCustShirtId}\",\"name\":\"bad\",\"type\":\"Item\",\"props\":[]}}}}",
+            StringComparison.Ordinal);
+        using (var badPropsStream = CompressUtf8(nonObjectPropsJson))
+        {
+            Assert.Throws<InvalidDataException>(() => SnapshotCodec.Load(badPropsStream));
+        }
+    }
+
+    private static MemoryStream CompressUtf8(string json)
+    {
+        var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionMode.Compress, leaveOpen: true))
+        {
+            gz.Write(Encoding.UTF8.GetBytes(json));
+        }
+
+        ms.Position = 0;
+        return ms;
+    }
+
     private static void CopyDirectory(string sourceDir, string destinationDir)
     {
         Directory.CreateDirectory(destinationDir);
