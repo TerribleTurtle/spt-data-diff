@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json",
+  "title": "spt-data-diff Watch Profile (v2)",
+  "description": "Watch profile (schemaVersion 2) for spt-data-diff Single Player Tarkov (SPT_Data) mod impact scanning and watched entity/config rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema URI or relative path for editor validation."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 2,
+      "description": "Watch profile schema version (must be 2 for this schema; runtime loader accepts 1 or 2)."
+    },
+    "scanDirs": {
+      "type": "array",
+      "description": "Mod source directories to scan for 24-hex MongoId references (relative paths resolve from this watch file's directory).",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "excludeDirs": {
+      "description": "Directory name or relative path wildcard patterns to skip during scanning. Omit or set to null to use defaults (.*, bin, obj, dist, build, out, artifacts, node_modules, schemas, tools, tests, *Tests*); providing an array replaces the default list.",
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "watchedParents": {
+      "type": "array",
+      "description": "Template _name values or 24-hex MongoIds whose item subtrees are monitored for new descendants, subtree exits or intra-subtree reparentings, and watchedProps changes.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "watchedIds": {
+      "type": "array",
+      "description": "Explicit 24-hex MongoIds to verify and monitor for removals or mutations alongside scanned references.",
+      "items": {
+        "$ref": "#/$defs/mongoId"
+      }
+    },
+    "ignoredIds": {
+      "type": "array",
+      "description": "Custom or intentionally excluded 24-hex MongoIds suppressed from impact verification and alerts.",
+      "items": {
+        "$ref": "#/$defs/mongoId"
+      }
+    },
+    "watchedProps": {
+      "type": "array",
+      "description": "Item spine or _props field names/paths monitored for changes across scoped items (or all modified items when no entity scope is configured).",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "watchedConfigs": {
+      "type": "array",
+      "description": "SPT config file or sub-path selectors (for example 'item.json:blacklist', 'location.json', 'globals.json:RagFair.minUserLevel', or 'bots/core.json:SAVAGE_KILL_DIST') monitored for removals or changes.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "$defs": {
+    "mongoId": {
+      "type": "string",
+      "description": "24-character hexadecimal MongoId string without surrounding whitespace.",
+      "pattern": "^[0-9a-fA-F]{24}$"
+    }
+  }
+}

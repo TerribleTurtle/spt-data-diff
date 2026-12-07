@@ -568,4 +568,504 @@ public sealed class LocationsQuestsTradersDiffTests
         var mapWithThresh = Assert.Single(withThresh.Locations!.ModifiedMaps);
         Assert.Single(Assert.Single(mapWithThresh.StaticLoot!.ModifiedContainers).ModifiedItems, m => m.ItemId == rareId);
     }
+
+    [Fact]
+    public void QuestsDiffEngine_Diffs_Spt50_StoryFlags_ChapterId_AutoStart_And_Slices_CompletableItem_Under_Parent()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var snapA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawSnapB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        var newChapterId = FakeId(0x9501);
+        var addedAutoStartQuestId = FakeId(0x9502);
+        var addedUnrelatedQuestId = FakeId(0x9503);
+
+        var storyBefore = rawSnapB.Quests[TestSptDataBuilder.StorySubQuestId];
+        var updatedAutoStart = storyBefore.Conditions.AutoStart
+            .Select(c => c.ConditionType == "CompletableItem" ? c with { Value = 2.0 } : c)
+            .ToArray();
+
+        var modifiedStory = storyBefore with
+        {
+            IsStoryQuest = false,
+            NotDisplayedQuest = true,
+            InBufferZoneOnly = false,
+            StoryChapterId = newChapterId,
+            Conditions = storyBefore.Conditions with { AutoStart = updatedAutoStart },
+        };
+
+        using var emptyDoc = JsonDocument.Parse("{}");
+        var emptyObj = emptyDoc.RootElement.Clone();
+
+        var addedAutoStartOnlyQuest = new QuestEntry(
+            Id: addedAutoStartQuestId,
+            RawQuestName: "AutoStart Cassette Followup",
+            NameLocaleKey: $"{addedAutoStartQuestId} name",
+            TraderId: TestSptDataBuilder.TraderStorytellerId,
+            Location: "any",
+            Type: "Exploration",
+            Side: "Pmc",
+            Restartable: false,
+            InstantComplete: false,
+            SecretQuest: false,
+            IsStoryQuest: true,
+            NotDisplayedQuest: false,
+            InBufferZoneOnly: false,
+            StoryChapterId: newChapterId,
+            GameModes: ["regular"],
+            Conditions: new QuestConditions(
+                AvailableForStart: [],
+                AvailableForFinish: [],
+                Fail: [],
+                AutoStart:
+                [
+                    new QuestCondition(
+                        Id: FakeId(0x9510).Value,
+                        ConditionType: "CompletableItem",
+                        Targets: [TestSptDataBuilder.EncryptedCassetteItemId.Value],
+                        Value: 1.0,
+                        CompareMethod: null,
+                        OnlyFoundInRaid: null,
+                        CounterConditions: [],
+                        VisibilityConditions: [],
+                        ExtraProps: emptyObj),
+                ]),
+            Rewards: new QuestRewards([], [], []));
+
+        var addedUnrelatedQuest = addedAutoStartOnlyQuest with
+        {
+            Id = addedUnrelatedQuestId,
+            RawQuestName = "Unrelated Side Quest",
+            IsStoryQuest = false,
+            StoryChapterId = null,
+            Conditions = new QuestConditions([], [], [], []),
+        };
+
+        var localesB = new SortedDictionary<string, string>(
+            new Dictionary<string, string>(rawSnapB.Locales, StringComparer.Ordinal)
+            {
+                [$"{newChapterId} name"] = "Falling Skies",
+            },
+            StringComparer.Ordinal);
+
+        var questsB = new Dictionary<MongoId, QuestEntry>(rawSnapB.Quests)
+        {
+            [TestSptDataBuilder.StorySubQuestId] = modifiedStory,
+            [addedAutoStartQuestId] = addedAutoStartOnlyQuest,
+            [addedUnrelatedQuestId] = addedUnrelatedQuest,
+        };
+
+        var snapB = rawSnapB with
+        {
+            Locales = localesB,
+            Quests = questsB,
+        };
+
+        // 1. Unsliced diff: captures IsStoryQuest, NotDisplayedQuest, InBufferZoneOnly, StoryChapterId (name + MongoId),
+        //    AutoStart condition modification, and Added story summary metadata!
+        var unsliced = SptDiffEngine.Diff(snapA, snapB);
+        Assert.NotNull(unsliced.Quests);
+
+        var addedStorySummary = Assert.Single(unsliced.Quests!.Added, q => q.Id == addedAutoStartQuestId);
+        Assert.True(addedStorySummary.IsStoryQuest);
+        Assert.Equal(newChapterId, addedStorySummary.StoryChapterId);
+        Assert.Equal("Falling Skies", addedStorySummary.StoryChapterDisplayName);
+
+        var addedNonStorySummary = Assert.Single(unsliced.Quests.Added, q => q.Id == addedUnrelatedQuestId);
+        Assert.False(addedNonStorySummary.IsStoryQuest);
+        Assert.Null(addedNonStorySummary.StoryChapterId);
+        Assert.Null(addedNonStorySummary.StoryChapterDisplayName);
+
+        var storyMod = Assert.Single(unsliced.Quests.Modified, m => m.Id == TestSptDataBuilder.StorySubQuestId);
+        Assert.Contains(storyMod.ScalarChanges, s => s.Field == "IsStoryQuest" && s.Before == "true" && s.After == "false");
+        Assert.Contains(storyMod.ScalarChanges, s => s.Field == "NotDisplayedQuest" && s.Before == "false" && s.After == "true");
+        Assert.Contains(storyMod.ScalarChanges, s => s.Field == "InBufferZoneOnly" && s.Before == "true" && s.After == "false");
+        Assert.Contains(
+            storyMod.ScalarChanges,
+            s => s.Field == "StoryChapterId"
+                 && s.Before == $"Tour ({TestSptDataBuilder.StoryChapterTourId})"
+                 && s.After == $"Falling Skies ({newChapterId})");
+        Assert.Single(storyMod.AutoStart.Modified);
+
+        // 2. Sliced under --parent CompletableNoteNode:
+        //    - Retains addedAutoStartOnlyQuest via QuestReferencesFilter on Conditions.AutoStart!
+        //    - Excludes addedUnrelatedQuest!
+        //    - Retains storyMod via Conditions.AutoStart modification while omitting scalar changes!
+        var sliced = SptDiffEngine.Diff(snapA, snapB, new DiffOptions
+        {
+            Sections = new HashSet<DiffSectionKind> { DiffSectionKind.Quests },
+            ParentFilters = ["CompletableNoteNode"],
+        });
+
+        Assert.NotNull(sliced.Quests);
+        var slicedAdded = Assert.Single(sliced.Quests!.Added);
+        Assert.Equal(addedAutoStartQuestId, slicedAdded.Id);
+
+        var slicedMod = Assert.Single(sliced.Quests.Modified);
+        Assert.Equal(TestSptDataBuilder.StorySubQuestId, slicedMod.Id);
+        Assert.Empty(slicedMod.ScalarChanges);
+        Assert.Single(slicedMod.AutoStart.Modified);
+    }
+
+    [Fact]
+    public void LocationsDiffEngine_Diffs_Spt50_BaseFlags_And_Slices_AccessRequirements_And_Extracts_Under_Parent()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var rawA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        var shoreA = rawA.Locations["shoreline"];
+        var shoreA50 = shoreA with
+        {
+            Base = shoreA.Base with
+            {
+                LockedByQuest = false,
+                HiddenWhenLockedByQuest = false,
+                HighLevelLocationId = null,
+                IsSecret = false,
+                Locked = false,
+                SafeLocation = false,
+                DisabledForScav = false,
+                Insurance = true,
+                EnableCoop = true,
+                EscapeTimeLimit = 45,
+                EscapeTimeLimitPvE = 45,
+                EscapeTimeLimitCoop = 45,
+                BotMax = 26,
+                BotMaxPvE = 24,
+                RequiredPlayerLevelMin = 1,
+                RequiredPlayerLevelMax = 100,
+                GlobalContainerChanceModifier = 1.0,
+                ForceOfflineRaidInPvE = false,
+                ForceOnlineRaidInPvE = false,
+                SavageForceOfflineRaidInPvE = false,
+                SavageForceOnlineRaidInPvE = false,
+                AccessRequirements = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)
+                {
+                    ["menu_PVE"] = new SortedDictionary<MongoId, int>
+                    {
+                        [TestSptDataBuilder.Dorm206KeyId] = 1,
+                        [TestSptDataBuilder.RoubleItemId] = 50000,
+                    },
+                },
+            },
+            Extracts = new LocationExtractsSummary(
+                Exits:
+                [
+                    new LocationExitEntry("Road_to_Customs", null, null, "Village", 100, null, 0, null, 0, null, 0, null, 7, null, "Individual", "None", "", null, 0, null, null, false),
+                    new LocationExitEntry("Shoreline_V-Ex", null, null, "Village", 100, 100, 0, null, 0, null, 4, 4, 60, 45, "SharedTimer", "TransferItem", "EXFIL_Item", TestSptDataBuilder.RoubleItemId, 5000, 5000, null, false),
+                    new LocationExitEntry("Dorm_Gate_Key_Exit", null, null, "Village", 100, null, 0, null, 0, null, 0, null, 10, null, "Individual", "Reference", "EXFIL_Item", TestSptDataBuilder.Dorm206KeyId, 1, null, null, false),
+                ],
+                SecretExits:
+                [
+                    new SecretExitEntry("secret_key_tunnel", TestSptDataBuilder.Dorm206KeyId, true, false, 10, 8, false),
+                    new SecretExitEntry("secret_cassette_boat", TestSptDataBuilder.EncryptedCassetteItemId, true, true, 15, null, false),
+                ],
+                AllExtracts:
+                [
+                    new LocationExitEntry("All_Key_Gate", "Pmc", "all_key_gate", "Village", 80, 100, 0, null, 0, null, 0, null, 12, 10, "Individual", "Reference", "", TestSptDataBuilder.Dorm206KeyId, 1, 1, null, false),
+                    new LocationExitEntry("All_Free_Fence", "Scav", "all_free_fence", "Scav", 100, null, 0, null, 0, null, 0, null, 7, null, "Individual", "None", "", null, 0, null, null, false),
+                ]),
+        };
+
+        var shoreB50 = shoreA50 with
+        {
+            Base = shoreA50.Base with
+            {
+                LockedByQuest = true,
+                HiddenWhenLockedByQuest = true,
+                HighLevelLocationId = "sandbox",
+                IsSecret = true,
+                Locked = true,
+                SafeLocation = true,
+                DisabledForScav = true,
+                Insurance = false,
+                EnableCoop = false,
+                EscapeTimeLimit = 35,
+                EscapeTimeLimitPvE = 30,
+                EscapeTimeLimitCoop = 25,
+                BotMax = 20,
+                BotMaxPvE = 18,
+                RequiredPlayerLevelMin = 15,
+                RequiredPlayerLevelMax = 79,
+                GlobalContainerChanceModifier = 1.35,
+                ForceOfflineRaidInPvE = true,
+                ForceOnlineRaidInPvE = true,
+                SavageForceOfflineRaidInPvE = true,
+                SavageForceOnlineRaidInPvE = true,
+                AccessRequirements = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)
+                {
+                    ["menu_PVE"] = new SortedDictionary<MongoId, int>
+                    {
+                        [TestSptDataBuilder.Dorm206KeyId] = 2, // modified 1 -> 2
+                    }, // RoubleItemId removed
+                    ["transit_PVE"] = new SortedDictionary<MongoId, int>
+                    {
+                        [TestSptDataBuilder.Dorm206KeyId] = 1, // added in new mode
+                    },
+                },
+            },
+            BossSpawns =
+            [
+                new BossSpawnEntry(
+                    "bossSanitar",
+                    45,
+                    "normal",
+                    "followerSanitar",
+                    "normal",
+                    "2",
+                    "ZoneSanatorium",
+                    -1,
+                    0,
+                    false,
+                    true,
+                    false,
+                    false,
+                    false,
+                    "",
+                    "",
+                    ["pve", "regular"],
+                    []),
+            ],
+            Extracts = new LocationExtractsSummary(
+                Exits:
+                [
+                    new LocationExitEntry("Road_to_Customs", null, null, "Village", 50, null, 0, null, 0, null, 0, null, 12, null, "Individual", "None", "", null, 0, null, null, false),
+                    new LocationExitEntry("Shoreline_V-Ex", null, null, "Village", 100, 100, 0, null, 0, null, 4, 4, 60, 45, "SharedTimer", "TransferItem", "EXFIL_Item", TestSptDataBuilder.RoubleItemId, 15000, 12000, null, false),
+                    new LocationExitEntry("Dorm_Gate_Key_Exit", null, null, "Village", 100, null, 0, null, 0, null, 0, null, 20, null, "Individual", "Reference", "EXFIL_Item", TestSptDataBuilder.Dorm206KeyId, 1, null, null, false),
+                ],
+                SecretExits:
+                [
+                    new SecretExitEntry("secret_key_tunnel", TestSptDataBuilder.Dorm206KeyId, true, true, 18, 12, true),
+                    new SecretExitEntry("secret_cassette_boat", TestSptDataBuilder.EncryptedCassetteItemId, false, true, 15, null, false),
+                ],
+                AllExtracts:
+                [
+                    new LocationExitEntry("All_Key_Gate", "Pmc", "all_key_gate", "Village", 100, 100, 0, null, 0, null, 0, null, 12, 10, "Individual", "Reference", "", TestSptDataBuilder.Dorm206KeyId, 2, 2, null, false),
+                    new LocationExitEntry("All_Free_Fence", "Scav", "all_free_fence", "Scav", 60, null, 0, null, 0, null, 0, null, 7, null, "Individual", "None", "", null, 0, null, null, false),
+                ]),
+        };
+
+        var stubTemplate = rawB.Locations["terminal"];
+        var labyrinthKeyMap = stubTemplate with
+        {
+            MapKey = "labyrinth",
+            Base = stubTemplate.Base with
+            {
+                BaseId = FakeId(0x9801).Value,
+                Id = "Labyrinth",
+                RawName = "Labyrinth",
+                AccessRequirements = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)
+                {
+                    ["transit_PVE"] = new SortedDictionary<MongoId, int> { [TestSptDataBuilder.Dorm206KeyId] = 1 },
+                },
+            },
+        };
+        var secretCassetteMap = stubTemplate with
+        {
+            MapKey = "secret_bunker",
+            Base = stubTemplate.Base with
+            {
+                BaseId = FakeId(0x9802).Value,
+                Id = "SecretBunker",
+                RawName = "Secret Bunker",
+            },
+            Extracts = new LocationExtractsSummary(
+                Exits: [],
+                SecretExits: [new SecretExitEntry("bunker_hatch", TestSptDataBuilder.EncryptedCassetteItemId, true, false, 10, null, false)],
+                AllExtracts: []),
+        };
+
+        var snapA = rawA with
+        {
+            Locations = new Dictionary<string, LocationData>(rawA.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = shoreA50,
+            },
+        };
+        var snapB = rawB with
+        {
+            Locations = new Dictionary<string, LocationData>(rawB.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = shoreB50,
+                ["labyrinth"] = labyrinthKeyMap,
+                ["secret_bunker"] = secretCassetteMap,
+            },
+        };
+
+        // 1. Unsliced diff: captures all 21 5.0 LocationBase scalars, AccessRequirements, BossSpawns, and Extracts
+        var unsliced = SptDiffEngine.Diff(snapA, snapB).Locations!;
+        Assert.Equal(2, unsliced.AddedMaps.Count);
+        var uShore = Assert.Single(unsliced.ModifiedMaps);
+        Assert.NotNull(uShore.Base);
+        Assert.Equal(21, uShore.Base!.ScalarChanges.Count);
+        Assert.Contains(uShore.Base.ScalarChanges, s => s.Field == "LockedByQuest" && s.Before == "false" && s.After == "true");
+        Assert.Contains(uShore.Base.ScalarChanges, s => s.Field == "HiddenWhenLockedByQuest" && s.Before == "false" && s.After == "true");
+        Assert.Contains(uShore.Base.ScalarChanges, s => s.Field == "HighLevelLocationId" && s.Before is null && s.After == "sandbox");
+        Assert.Contains(uShore.Base.ScalarChanges, s => s.Field == "EscapeTimeLimitPvE" && s.Before == "45" && s.After == "30");
+        Assert.Contains(uShore.Base.ScalarChanges, s => s.Field == "BotMaxPvE" && s.Before == "24" && s.After == "18");
+        Assert.Contains(uShore.Base.ScalarChanges, s => s.Field == "GlobalContainerChanceModifier" && s.Before == "1" && s.After == "1.35");
+        Assert.Contains(uShore.Base.ScalarChanges, s => s.Field == "SavageForceOfflineRaidInPvE" && s.Before == "false" && s.After == "true");
+
+        Assert.Equal(2, uShore.Base.AccessRequirements.Count);
+        var menuMode = Assert.Single(uShore.Base.AccessRequirements, m => m.Mode == "menu_PVE");
+        var modKeyReq = Assert.Single(menuMode.Modified);
+        Assert.Equal("Dorm room 206 key", modKeyReq.DisplayName);
+        Assert.Equal(1, modKeyReq.BeforeCount);
+        Assert.Equal(2, modKeyReq.AfterCount);
+        Assert.Single(menuMode.Removed, r => r.ItemId == TestSptDataBuilder.RoubleItemId);
+
+        Assert.NotNull(uShore.BossSpawns);
+        Assert.Single(uShore.BossSpawns!.Added);
+
+        Assert.NotNull(uShore.Extracts);
+        Assert.Equal(3, uShore.Extracts!.Exits.Modified.Count);
+        Assert.Equal(2, uShore.Extracts.SecretExits.Modified.Count);
+        Assert.Equal(2, uShore.Extracts.AllExtracts.Modified.Count);
+
+        // 2. Sliced under --parent Key:
+        //    - AddedMaps retains ONLY labyrinth (via AccessRequirements) and excludes secret_bunker!
+        //    - Shoreline suppresses Base.ScalarChanges and BossSpawns, and slices AccessRequirements & Extracts to Dorm206KeyId!
+        var keySliced = SptDiffEngine.Diff(snapA, snapB, new DiffOptions
+        {
+            Sections = new HashSet<DiffSectionKind> { DiffSectionKind.Locations },
+            ParentFilters = ["Key"],
+        }).Locations!;
+
+        var addedKeyMap = Assert.Single(keySliced.AddedMaps);
+        Assert.Equal("labyrinth", addedKeyMap.MapKey);
+
+        var kShore = Assert.Single(keySliced.ModifiedMaps);
+        Assert.Empty(kShore.Base!.ScalarChanges);
+        Assert.Null(kShore.BossSpawns);
+
+        var kMenu = Assert.Single(kShore.Base.AccessRequirements, m => m.Mode == "menu_PVE");
+        Assert.Empty(kMenu.Removed); // RoubleItemId sliced out!
+        Assert.Single(kMenu.Modified, m => m.ItemId == TestSptDataBuilder.Dorm206KeyId);
+        Assert.Single(kShore.Base.AccessRequirements, m => m.Mode == "transit_PVE" && m.Added.Count == 1);
+
+        var kExitMod = Assert.Single(kShore.Extracts!.Exits.Modified);
+        Assert.Equal("Dorm_Gate_Key_Exit", kExitMod.After.Name);
+        Assert.Equal("Dorm room 206 key", kExitMod.AfterRequiredItemDisplayName);
+
+        var kSecretMod = Assert.Single(kShore.Extracts.SecretExits.Modified);
+        Assert.Equal("secret_key_tunnel", kSecretMod.After.Name);
+        Assert.Equal("Dorm room 206 key", kSecretMod.AfterItemDisplayName);
+
+        var kAllMod = Assert.Single(kShore.Extracts.AllExtracts.Modified);
+        Assert.Equal("All_Key_Gate", kAllMod.After.Name);
+
+        // 3. Sliced under --parent CompletableNoteNode -> retains secret_bunker in AddedMaps and secret_cassette_boat in SecretExits!
+        var noteSliced = SptDiffEngine.Diff(snapA, snapB, new DiffOptions
+        {
+            Sections = new HashSet<DiffSectionKind> { DiffSectionKind.Locations },
+            ParentFilters = ["CompletableNoteNode"],
+        }).Locations!;
+
+        Assert.Equal("secret_bunker", Assert.Single(noteSliced.AddedMaps).MapKey);
+        var nShore = Assert.Single(noteSliced.ModifiedMaps);
+        Assert.Null(nShore.Base);
+        Assert.Null(nShore.BossSpawns);
+        Assert.Empty(nShore.Extracts!.Exits.Modified);
+        Assert.Empty(nShore.Extracts.AllExtracts.Modified);
+        Assert.Equal("secret_cassette_boat", Assert.Single(nShore.Extracts.SecretExits.Modified).After.Name);
+    }
+
+    [Fact]
+    public void LocationsDiffEngine_BossSpawns_Enforces_Multiset_Cancellation_And_Strict_OneToOne_Reversal_Symmetry()
+    {
+        using var builderA = new TestSptDataBuilder();
+        using var builderB = new TestSptDataBuilder();
+
+        var rawA = SptDataLoader.LoadFromDirectory(builderA.BuildDefaultDataset());
+        var rawB = SptDataLoader.LoadFromDirectory(builderB.BuildDefaultDataset());
+
+        static BossSpawnEntry MakeSpawn(string name, string zone, string triggerId, double chance, string escortAmount = "0") =>
+            new(
+                BossName: name,
+                BossChance: chance,
+                BossDifficult: "normal",
+                BossEscortType: "followerBully",
+                BossEscortDifficult: "normal",
+                BossEscortAmount: escortAmount,
+                BossZone: zone,
+                Time: -1,
+                Delay: 0,
+                ForceSpawn: false,
+                IgnoreMaxBots: false,
+                RandomTimeSpawn: false,
+                DependKarma: false,
+                DependKarmaPvE: false,
+                TriggerId: triggerId,
+                TriggerName: "",
+                SpawnModes: ["pve", "regular"],
+                Supports: []);
+
+        var shoreA = rawA.Locations["shoreline"];
+        var shoreB = rawB.Locations["shoreline"];
+
+        // Group 1: Exact multiset cancellation + unambiguous 1-to-1 pair on ("bossSanitar", "ZoneResort", "")
+        //   A has [chance=30, chance=30], B has [chance=30, chance=55] -> 1 exact 30 cancels, remaining 30 <-> 55 pairs 1-to-1!
+        // Group 2: Ambiguous 2-to-1 collapse on ("pmcBot", "ZonePier", "trig_1")
+        //   A has [chance=20, chance=40], B has [chance=80] -> MUST NOT pair (2Removed + 1Added in A->B, 1Removed + 2Added in B->A)!
+        // Group 3: Pure addition ("bossPartisan", "ZoneWoods", "") in B only!
+        var snapA = rawA with
+        {
+            Locations = new Dictionary<string, LocationData>(rawA.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = shoreA with
+                {
+                    BossSpawns =
+                    [
+                        MakeSpawn("bossSanitar", "ZoneResort", "", 30),
+                        MakeSpawn("bossSanitar", "ZoneResort", "", 30),
+                        MakeSpawn("pmcBot", "ZonePier", "trig_1", 20),
+                        MakeSpawn("pmcBot", "ZonePier", "trig_1", 40),
+                    ],
+                },
+            },
+        };
+
+        var snapB = rawB with
+        {
+            Locations = new Dictionary<string, LocationData>(rawB.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = shoreB with
+                {
+                    BossSpawns =
+                    [
+                        MakeSpawn("bossSanitar", "ZoneResort", "", 30),
+                        MakeSpawn("bossSanitar", "ZoneResort", "", 55),
+                        MakeSpawn("pmcBot", "ZonePier", "trig_1", 80),
+                        MakeSpawn("bossPartisan", "ZoneWoods", "", 25),
+                    ],
+                },
+            },
+        };
+
+        var ab = Assert.Single(SptDiffEngine.Diff(snapA, snapB).Locations!.ModifiedMaps).BossSpawns!;
+        var ba = Assert.Single(SptDiffEngine.Diff(snapB, snapA).Locations!.ModifiedMaps).BossSpawns!;
+
+        // Verify 1-to-1 pairing on Sanitar and non-pairing on 2-to-1 pmcBot
+        var abMod = Assert.Single(ab.Modified);
+        Assert.Equal("bossSanitar", abMod.Before.BossName);
+        Assert.Equal(30.0, abMod.Before.BossChance);
+        Assert.Equal(55.0, abMod.After.BossChance);
+        Assert.Equal(2, ab.Removed.Count);
+        Assert.Equal(2, ab.Added.Count); // pmcBot(80) + bossPartisan(25)
+
+        // Exact reversal symmetry: Diff(A,B) vs Diff(B,A)
+        Assert.Equal(ab.Added, ba.Removed);
+        Assert.Equal(ab.Removed, ba.Added);
+        Assert.Equal(ab.Modified.Count, ba.Modified.Count);
+        for (var i = 0; i < ab.Modified.Count; i++)
+        {
+            Assert.Equal(ab.Modified[i].Before, ba.Modified[i].After);
+            Assert.Equal(ab.Modified[i].After, ba.Modified[i].Before);
+        }
+    }
 }

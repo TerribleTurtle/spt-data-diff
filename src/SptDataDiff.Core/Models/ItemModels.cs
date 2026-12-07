@@ -25,6 +25,14 @@ public sealed record ItemTemplate(
     IReadOnlyList<GridSummary> Grids,
     JsonElement Props);
 
+public sealed record CustomizationTemplate(
+    MongoId Id,
+    string Name,
+    MongoId? ParentId,
+    string Type,
+    MongoId? ProtoId,
+    JsonElement Props);
+
 public sealed record HandbookCategory(
     MongoId Id,
     MongoId? ParentId);

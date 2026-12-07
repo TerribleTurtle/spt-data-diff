@@ -17,6 +17,63 @@ internal static class ItemEconomyReader
         return (items, new EconomySection(categories, hbItems, prices));
     }
 
+    public static SortedDictionary<MongoId, CustomizationTemplate> ReadCustomization(string databaseDir)
+    {
+        var customizationPath = Path.Combine(databaseDir, "templates", "customization.json");
+        var customization = new SortedDictionary<MongoId, CustomizationTemplate>();
+        if (!File.Exists(customizationPath))
+        {
+            return customization;
+        }
+
+        using var doc = LoaderJsonHelpers.ParseFile(customizationPath);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException($"Expected JSON object root in '{customizationPath}'.");
+        }
+
+        foreach (var prop in doc.RootElement.EnumerateObject())
+        {
+            var entry = prop.Value;
+            if (entry.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var idStr = LoaderJsonHelpers.ReadOptionalString(entry, "_id") ?? prop.Name;
+            if (!MongoId.TryParse(idStr, out var id))
+            {
+                continue;
+            }
+
+            var name = LoaderJsonHelpers.ReadOptionalString(entry, "_name") ?? string.Empty;
+            var parentRaw = LoaderJsonHelpers.ReadOptionalString(entry, "_parent");
+            MongoId? parentId = !string.IsNullOrWhiteSpace(parentRaw) && MongoId.TryParse(parentRaw, out var pid)
+                ? pid
+                : null;
+
+            var type = LoaderJsonHelpers.ReadOptionalString(entry, "_type") ?? string.Empty;
+            var protoRaw = LoaderJsonHelpers.ReadOptionalString(entry, "_proto");
+            MongoId? protoId = !string.IsNullOrWhiteSpace(protoRaw) && MongoId.TryParse(protoRaw, out var prid)
+                ? prid
+                : null;
+
+            var canonicalProps = entry.TryGetProperty("_props", out var propsEl) && propsEl.ValueKind == JsonValueKind.Object
+                ? LoaderJsonHelpers.CanonicalizeJsonElement(propsEl)
+                : EmptyObjectElement;
+
+            customization[id] = new CustomizationTemplate(
+                Id: id,
+                Name: name,
+                ParentId: parentId,
+                Type: type,
+                ProtoId: protoId,
+                Props: canonicalProps);
+        }
+
+        return customization;
+    }
+
     private static SortedDictionary<MongoId, ItemTemplate> ReadItems(string itemsPath)
     {
         using var doc = LoaderJsonHelpers.ParseFile(itemsPath);

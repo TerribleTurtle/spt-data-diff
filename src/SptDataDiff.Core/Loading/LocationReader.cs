@@ -28,7 +28,7 @@ internal static class LocationReader
             }
 
             var mapKey = Path.GetFileName(mapDir);
-            var locBase = ReadBase(basePath, mapKey);
+            var (locBase, bossSpawns, extracts) = ReadBaseAndMetadata(basePath, mapDir, mapKey);
             var staticLoot = ReadStaticLoot(Path.Combine(mapDir, "staticLoot.json"));
             var staticAmmo = ReadStaticAmmo(Path.Combine(mapDir, "staticAmmo.json"));
             var looseLoot = ReadLooseLoot(Path.Combine(mapDir, "looseLoot.json"));
@@ -40,35 +40,533 @@ internal static class LocationReader
                 StaticLoot: staticLoot,
                 StaticAmmo: staticAmmo,
                 LooseLoot: looseLoot,
-                StaticContainers: staticContainers);
+                StaticContainers: staticContainers,
+                BossSpawns: bossSpawns,
+                Extracts: extracts);
         }
 
         return result;
     }
 
-    private static LocationBase ReadBase(string basePath, string mapKey)
+    private static (
+        LocationBase Base,
+        List<BossSpawnEntry> BossSpawns,
+        LocationExtractsSummary Extracts) ReadBaseAndMetadata(
+        string basePath,
+        string mapDir,
+        string mapKey)
     {
         using var doc = LoaderJsonHelpers.ParseFile(basePath);
         var root = doc.RootElement;
 
-        var baseId = LoaderJsonHelpers.ReadOptionalString(root, "_Id") ?? string.Empty;
-        var id = LoaderJsonHelpers.ReadOptionalString(root, "Id") ?? mapKey;
-        var rawName = LoaderJsonHelpers.ReadOptionalString(root, "Name") ?? string.Empty;
+        var baseId = LoaderJsonHelpers.ReadOptionalString(root, "_Id")
+            ?? LoaderJsonHelpers.ReadOptionalString(root, "_id")
+            ?? string.Empty;
+        var id = LoaderJsonHelpers.ReadOptionalString(root, "Id", caseInsensitive: true) ?? mapKey;
+        var rawName = LoaderJsonHelpers.ReadOptionalString(root, "Name", caseInsensitive: true) ?? string.Empty;
         var enabled = LoaderJsonHelpers.ReadOptionalBool(root, "Enabled", caseInsensitive: true) ?? false;
-        var globalMod = LoaderJsonHelpers.ReadOptionalDoubleAllowString(root, "GlobalLootChanceModifier", caseInsensitive: true);
-        var globalModPvE = LoaderJsonHelpers.ReadOptionalDoubleAllowString(root, "GlobalLootChanceModifierPvE", caseInsensitive: true);
+        var lockedByQuest = LoaderJsonHelpers.ReadOptionalBool(root, "LockedByQuest", caseInsensitive: true) ?? false;
+        var hiddenWhenLockedByQuest = LoaderJsonHelpers.ReadOptionalBool(root, "HiddenWhenLockedByQuest", caseInsensitive: true) ?? false;
+        var highLevelLocationId = NormalizeBlankToNull(
+            LoaderJsonHelpers.ReadOptionalString(root, "HighLevelLocationId", caseInsensitive: true));
+        var isSecret = LoaderJsonHelpers.ReadOptionalBool(root, "IsSecret", caseInsensitive: true) ?? false;
+        var locked = LoaderJsonHelpers.ReadOptionalBool(root, "Locked", caseInsensitive: true) ?? false;
+        var safeLocation = LoaderJsonHelpers.ReadOptionalBool(root, "SafeLocation", caseInsensitive: true) ?? false;
+        var disabledForScav = LoaderJsonHelpers.ReadOptionalBool(root, "DisabledForScav", caseInsensitive: true) ?? false;
+        var insurance = LoaderJsonHelpers.ReadOptionalBool(root, "Insurance", caseInsensitive: true) ?? false;
+        var enableCoop = LoaderJsonHelpers.ReadOptionalBool(root, "EnableCoop", caseInsensitive: true) ?? false;
+
+        var escapeTimeLimit = ReadOptionalIntAllowBlankString(root, "EscapeTimeLimit");
+        var escapeTimeLimitPvE = ReadOptionalIntAllowBlankString(root, "EscapeTimeLimitPvE");
+        var escapeTimeLimitCoop = ReadOptionalIntAllowBlankString(root, "EscapeTimeLimitCoop");
+        var botMax = ReadOptionalIntAllowBlankString(root, "BotMax");
+        var botMaxPvE = ReadOptionalIntAllowBlankString(root, "BotMaxPvE");
+        var reqLevelMin = ReadOptionalIntAllowBlankString(root, "RequiredPlayerLevelMin");
+        var reqLevelMax = ReadOptionalIntAllowBlankString(root, "RequiredPlayerLevelMax");
+
+        var globalMod = RoundNullableCanonical(
+            LoaderJsonHelpers.ReadOptionalDoubleAllowString(root, "GlobalLootChanceModifier", caseInsensitive: true));
+        var globalModPvE = RoundNullableCanonical(
+            LoaderJsonHelpers.ReadOptionalDoubleAllowString(root, "GlobalLootChanceModifierPvE", caseInsensitive: true));
+        var globalContainerMod = RoundNullableCanonical(
+            LoaderJsonHelpers.ReadOptionalDoubleAllowString(root, "GlobalContainerChanceModifier", caseInsensitive: true));
+
+        var forceOfflinePvE = LoaderJsonHelpers.ReadOptionalBool(root, "ForceOfflineRaidInPvE", caseInsensitive: true) ?? false;
+        var forceOnlinePvE = LoaderJsonHelpers.ReadOptionalBool(root, "ForceOnlineRaidInPvE", caseInsensitive: true) ?? false;
+        var savageForceOfflinePvE = LoaderJsonHelpers.ReadOptionalBool(root, "SavageForceOfflineRaidInPvE", caseInsensitive: true) ?? false;
+        var savageForceOnlinePvE = LoaderJsonHelpers.ReadOptionalBool(root, "SavageForceOnlineRaidInPvE", caseInsensitive: true) ?? false;
+
         var accessKeys = LoaderJsonHelpers.ReadSortedMongoIdSet(root, "AccessKeys", caseInsensitive: true);
         var accessKeysPvE = LoaderJsonHelpers.ReadSortedMongoIdSet(root, "AccessKeysPvE", caseInsensitive: true);
+        var accessRequirements = ReadAccessRequirements(root);
 
-        return new LocationBase(
+        var locBase = new LocationBase(
             BaseId: baseId,
             Id: id,
             RawName: rawName,
             Enabled: enabled,
+            LockedByQuest: lockedByQuest,
+            HiddenWhenLockedByQuest: hiddenWhenLockedByQuest,
+            HighLevelLocationId: highLevelLocationId,
+            IsSecret: isSecret,
+            Locked: locked,
+            SafeLocation: safeLocation,
+            DisabledForScav: disabledForScav,
+            Insurance: insurance,
+            EnableCoop: enableCoop,
+            EscapeTimeLimit: escapeTimeLimit,
+            EscapeTimeLimitPvE: escapeTimeLimitPvE,
+            EscapeTimeLimitCoop: escapeTimeLimitCoop,
+            BotMax: botMax,
+            BotMaxPvE: botMaxPvE,
+            RequiredPlayerLevelMin: reqLevelMin,
+            RequiredPlayerLevelMax: reqLevelMax,
             GlobalLootChanceModifier: globalMod,
             GlobalLootChanceModifierPvE: globalModPvE,
+            GlobalContainerChanceModifier: globalContainerMod,
+            ForceOfflineRaidInPvE: forceOfflinePvE,
+            ForceOnlineRaidInPvE: forceOnlinePvE,
+            SavageForceOfflineRaidInPvE: savageForceOfflinePvE,
+            SavageForceOnlineRaidInPvE: savageForceOnlinePvE,
             AccessKeys: accessKeys,
-            AccessKeysPvE: accessKeysPvE);
+            AccessKeysPvE: accessKeysPvE,
+            AccessRequirements: accessRequirements);
+
+        var bossSpawns = ReadBossSpawns(root);
+        var extracts = ReadExtracts(root, mapDir);
+
+        return (locBase, bossSpawns, extracts);
+    }
+
+    internal static string? NormalizeBlankToNull(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    internal static double? RoundNullableCanonical(double? value) =>
+        value is { } v ? LoaderJsonHelpers.RoundCanonical(v) : null;
+
+    private static int? ReadOptionalIntAllowBlankString(JsonElement obj, string name)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(obj, name, out var el)
+            || el.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (el.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(el.GetString()))
+        {
+            return null;
+        }
+
+        return LoaderJsonHelpers.ParseWholeIntElement(el, name);
+    }
+
+    private static SortedDictionary<string, IReadOnlyDictionary<MongoId, int>> ReadAccessRequirements(JsonElement root)
+    {
+        var result = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal);
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(root, "access", out var accessObj)
+            || accessObj.ValueKind != JsonValueKind.Object)
+        {
+            return result;
+        }
+
+        foreach (var modeProp in accessObj.EnumerateObject())
+        {
+            if (string.IsNullOrWhiteSpace(modeProp.Name) || modeProp.Value.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var modeItems = new SortedDictionary<MongoId, int>();
+            foreach (var itemProp in modeProp.Value.EnumerateObject())
+            {
+                if (!MongoId.TryParse(itemProp.Name.AsSpan().Trim(), out var itemId))
+                {
+                    continue;
+                }
+
+                int count;
+                if (itemProp.Value.ValueKind == JsonValueKind.Object)
+                {
+                    count = ReadOptionalIntAllowBlankString(itemProp.Value, "count") ?? 1;
+                }
+                else if (itemProp.Value.ValueKind is JsonValueKind.Number or JsonValueKind.String)
+                {
+                    if (itemProp.Value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(itemProp.Value.GetString()))
+                    {
+                        continue;
+                    }
+
+                    count = LoaderJsonHelpers.ParseWholeIntElement(itemProp.Value, itemProp.Name);
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (count > 0)
+                {
+                    modeItems[itemId] = count;
+                }
+            }
+
+            if (modeItems.Count > 0)
+            {
+                result[modeProp.Name.Trim()] = modeItems;
+            }
+        }
+
+        return result;
+    }
+
+    private static List<BossSpawnEntry> ReadBossSpawns(JsonElement root)
+    {
+        var spawns = new List<BossSpawnEntry>();
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(root, "BossLocationSpawn", out var arr)
+            || arr.ValueKind != JsonValueKind.Array)
+        {
+            return spawns;
+        }
+
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var bossName = LoaderJsonHelpers.ReadOptionalString(el, "BossName", caseInsensitive: true) ?? string.Empty;
+            var bossChance = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "BossChance", 0.0, caseInsensitive: true));
+            var bossDifficult = LoaderJsonHelpers.ReadOptionalString(el, "BossDifficult", caseInsensitive: true) ?? string.Empty;
+            var bossEscortType = LoaderJsonHelpers.ReadOptionalString(el, "BossEscortType", caseInsensitive: true) ?? string.Empty;
+            var bossEscortDifficult = ReadStringOrJoinedArray(el, "BossEscortDifficult");
+            var bossEscortAmount = LoaderJsonHelpers.ReadOptionalString(el, "BossEscortAmount", caseInsensitive: true) ?? string.Empty;
+            var bossZone = LoaderJsonHelpers.ReadOptionalString(el, "BossZone", caseInsensitive: true) ?? string.Empty;
+            var time = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "Time", -1.0, caseInsensitive: true));
+            var delay = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "Delay", 0.0, caseInsensitive: true));
+            var forceSpawn = LoaderJsonHelpers.ReadOptionalBool(el, "ForceSpawn", caseInsensitive: true) ?? false;
+            var ignoreMaxBots = LoaderJsonHelpers.ReadOptionalBool(el, "IgnoreMaxBots", caseInsensitive: true) ?? false;
+            var randomTimeSpawn = LoaderJsonHelpers.ReadOptionalBool(el, "RandomTimeSpawn", caseInsensitive: true) ?? false;
+            var dependKarma = LoaderJsonHelpers.ReadOptionalBool(el, "DependKarma", caseInsensitive: true) ?? false;
+            var dependKarmaPvE = LoaderJsonHelpers.ReadOptionalBool(el, "DependKarmaPvE", caseInsensitive: true) ?? false;
+            var triggerId = LoaderJsonHelpers.ReadOptionalString(el, "TriggerId", caseInsensitive: true) ?? string.Empty;
+            var triggerName = LoaderJsonHelpers.ReadOptionalString(el, "TriggerName", caseInsensitive: true) ?? string.Empty;
+            var spawnModes = ReadBossSpawnModes(el);
+            var supports = ReadBossSupports(el);
+
+            spawns.Add(new BossSpawnEntry(
+                BossName: bossName,
+                BossChance: bossChance,
+                BossDifficult: bossDifficult,
+                BossEscortType: bossEscortType,
+                BossEscortDifficult: bossEscortDifficult,
+                BossEscortAmount: bossEscortAmount,
+                BossZone: bossZone,
+                Time: time,
+                Delay: delay,
+                ForceSpawn: forceSpawn,
+                IgnoreMaxBots: ignoreMaxBots,
+                RandomTimeSpawn: randomTimeSpawn,
+                DependKarma: dependKarma,
+                DependKarmaPvE: dependKarmaPvE,
+                TriggerId: triggerId,
+                TriggerName: triggerName,
+                SpawnModes: spawnModes,
+                Supports: supports));
+        }
+
+        spawns.Sort(BossSpawnEntryComparer.Instance);
+        return spawns;
+    }
+
+    private static string[] ReadBossSpawnModes(JsonElement el)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(el, "spawnMode", out var modesEl))
+        {
+            LoaderJsonHelpers.TryGetPropertyCaseInsensitive(el, "spawnModes", out modesEl);
+        }
+
+        if (modesEl.ValueKind == JsonValueKind.Array)
+        {
+            var set = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var item in modesEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var s = item.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(s))
+                    {
+                        set.Add(s);
+                    }
+                }
+            }
+
+            return set.Count == 0 ? [] : [.. set];
+        }
+
+        if (modesEl.ValueKind == JsonValueKind.String)
+        {
+            var single = modesEl.GetString()?.Trim();
+            return !string.IsNullOrEmpty(single) ? [single] : [];
+        }
+
+        return [];
+    }
+
+    private static List<BossSupportEntry> ReadBossSupports(JsonElement el)
+    {
+        var supports = new List<BossSupportEntry>();
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(el, "Supports", out var supArr)
+            || supArr.ValueKind != JsonValueKind.Array)
+        {
+            return supports;
+        }
+
+        foreach (var supEl in supArr.EnumerateArray())
+        {
+            if (supEl.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var escortType = LoaderJsonHelpers.ReadOptionalString(supEl, "BossEscortType", caseInsensitive: true) ?? string.Empty;
+            var escortAmount = LoaderJsonHelpers.ReadOptionalString(supEl, "BossEscortAmount", caseInsensitive: true) ?? string.Empty;
+            var difficultList = ReadSortedStringListAllowSingle(supEl, "BossEscortDifficult");
+
+            supports.Add(new BossSupportEntry(escortType, difficultList, escortAmount));
+        }
+
+        supports.Sort(BossSupportEntryComparer.Instance);
+        return supports;
+    }
+
+    private static string[] ReadSortedStringListAllowSingle(JsonElement obj, string propName)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(obj, propName, out var el)
+            || el.ValueKind == JsonValueKind.Null)
+        {
+            return [];
+        }
+
+        if (el.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<string>();
+            foreach (var item in el.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var s = item.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(s))
+                    {
+                        list.Add(s);
+                    }
+                }
+            }
+
+            list.Sort(StringComparer.Ordinal);
+            return list.Count == 0 ? [] : [.. list];
+        }
+
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            var single = el.GetString()?.Trim();
+            return !string.IsNullOrEmpty(single) ? [single] : [];
+        }
+
+        return [];
+    }
+
+    private static string ReadStringOrJoinedArray(JsonElement obj, string propName)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(obj, propName, out var el)
+            || el.ValueKind == JsonValueKind.Null)
+        {
+            return string.Empty;
+        }
+
+        if (el.ValueKind == JsonValueKind.Array)
+        {
+            var parts = new List<string>();
+            foreach (var item in el.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                {
+                    parts.Add(s);
+                }
+            }
+
+            return string.Join(",", parts);
+        }
+
+        return LoaderJsonHelpers.ReadOptionalString(obj, propName, caseInsensitive: true) ?? string.Empty;
+    }
+
+    private static LocationExtractsSummary ReadExtracts(JsonElement baseRoot, string mapDir)
+    {
+        var exits = LoaderJsonHelpers.TryGetPropertyCaseInsensitive(baseRoot, "exits", out var exitsArr)
+            && exitsArr.ValueKind == JsonValueKind.Array
+            ? ReadExitArray(exitsArr)
+            : [];
+
+        var secretExits = LoaderJsonHelpers.TryGetPropertyCaseInsensitive(baseRoot, "secretExits", out var secretArr)
+            && secretArr.ValueKind == JsonValueKind.Array
+            ? ReadSecretExitArray(secretArr)
+            : [];
+
+        var allExtracts = ReadAllExtractsFile(mapDir);
+
+        return new LocationExtractsSummary(exits, secretExits, allExtracts);
+    }
+
+    private static List<LocationExitEntry> ReadAllExtractsFile(string mapDir)
+    {
+        var directPath = Path.Combine(mapDir, "allExtracts.json");
+        string? resolvedPath = File.Exists(directPath)
+            ? directPath
+            : Directory.EnumerateFiles(mapDir)
+                .FirstOrDefault(static f => string.Equals(Path.GetFileName(f), "allExtracts.json", StringComparison.OrdinalIgnoreCase));
+
+        if (resolvedPath is null)
+        {
+            return [];
+        }
+
+        using var doc = LoaderJsonHelpers.ParseFile(resolvedPath);
+        var root = doc.RootElement;
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            return ReadExitArray(root);
+        }
+
+        if (root.ValueKind == JsonValueKind.Object
+            && LoaderJsonHelpers.TryGetPropertyCaseInsensitive(root, "exits", out var exitsArr)
+            && exitsArr.ValueKind == JsonValueKind.Array)
+        {
+            return ReadExitArray(exitsArr);
+        }
+
+        return [];
+    }
+
+    private static List<LocationExitEntry> ReadExitArray(JsonElement arr)
+    {
+        var exits = new List<LocationExitEntry>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var sptName = NormalizeBlankToNull(
+                LoaderJsonHelpers.ReadOptionalString(el, "SPTName", caseInsensitive: true)
+                ?? LoaderJsonHelpers.ReadOptionalString(el, "_name", caseInsensitive: true));
+            var name = LoaderJsonHelpers.ReadOptionalString(el, "Name", caseInsensitive: true)
+                ?? sptName
+                ?? string.Empty;
+            var side = NormalizeBlankToNull(LoaderJsonHelpers.ReadOptionalString(el, "Side", caseInsensitive: true));
+            var entryPoints = ReadStringOrJoinedArray(el, "EntryPoints");
+            var chance = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "Chance", 0.0, caseInsensitive: true));
+            var chancePvE = RoundNullableCanonical(
+                LoaderJsonHelpers.ReadOptionalDoubleAllowString(el, "ChancePvE", caseInsensitive: true));
+            var minTime = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "MinTime", 0.0, caseInsensitive: true));
+            var minTimePvE = RoundNullableCanonical(
+                LoaderJsonHelpers.ReadOptionalDoubleAllowString(el, "MinTimePvE", caseInsensitive: true));
+            var maxTime = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "MaxTime", 0.0, caseInsensitive: true));
+            var maxTimePvE = RoundNullableCanonical(
+                LoaderJsonHelpers.ReadOptionalDoubleAllowString(el, "MaxTimePvE", caseInsensitive: true));
+            var playersCount = ReadOptionalIntAllowBlankString(el, "PlayersCount") ?? 0;
+            var playersCountPvE = ReadOptionalIntAllowBlankString(el, "PlayersCountPvE");
+            var exfilTime = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "ExfiltrationTime", 0.0, caseInsensitive: true));
+            var exfilTimePvE = RoundNullableCanonical(
+                LoaderJsonHelpers.ReadOptionalDoubleAllowString(el, "ExfiltrationTimePvE", caseInsensitive: true));
+            var exfilType = LoaderJsonHelpers.ReadOptionalString(el, "ExfiltrationType", caseInsensitive: true) ?? string.Empty;
+            var passageReq = LoaderJsonHelpers.ReadOptionalString(el, "PassageRequirement", caseInsensitive: true) ?? string.Empty;
+            var reqTip = LoaderJsonHelpers.ReadOptionalString(el, "RequirementTip", caseInsensitive: true) ?? string.Empty;
+
+            var rawReqId = LoaderJsonHelpers.ReadOptionalString(el, "Id", caseInsensitive: true)
+                ?? LoaderJsonHelpers.ReadOptionalString(el, "RequiredItemId", caseInsensitive: true);
+            MongoId? reqItemId = !string.IsNullOrWhiteSpace(rawReqId) && MongoId.TryParse(rawReqId.AsSpan().Trim(), out var parsedId)
+                ? parsedId
+                : null;
+
+            var count = ReadOptionalIntAllowBlankString(el, "Count") ?? 0;
+            var countPvE = ReadOptionalIntAllowBlankString(el, "CountPvE");
+            var requiredSlot = NormalizeBlankToNull(LoaderJsonHelpers.ReadOptionalString(el, "RequiredSlot", caseInsensitive: true));
+            var eventAvailable = LoaderJsonHelpers.ReadOptionalBool(el, "EventAvailable", caseInsensitive: true) ?? false;
+
+            exits.Add(new LocationExitEntry(
+                Name: name,
+                Side: side,
+                SptName: sptName,
+                EntryPoints: entryPoints,
+                Chance: chance,
+                ChancePvE: chancePvE,
+                MinTime: minTime,
+                MinTimePvE: minTimePvE,
+                MaxTime: maxTime,
+                MaxTimePvE: maxTimePvE,
+                PlayersCount: playersCount,
+                PlayersCountPvE: playersCountPvE,
+                ExfiltrationTime: exfilTime,
+                ExfiltrationTimePvE: exfilTimePvE,
+                ExfiltrationType: exfilType,
+                PassageRequirement: passageReq,
+                RequirementTip: reqTip,
+                RequiredItemId: reqItemId,
+                Count: count,
+                CountPvE: countPvE,
+                RequiredSlot: requiredSlot,
+                EventAvailable: eventAvailable));
+        }
+
+        exits.Sort(LocationExitEntryComparer.Instance);
+        return exits;
+    }
+
+    private static List<SecretExitEntry> ReadSecretExitArray(JsonElement arr)
+    {
+        var secretExits = new List<SecretExitEntry>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var name = LoaderJsonHelpers.ReadOptionalString(el, "Name", caseInsensitive: true) ?? string.Empty;
+            var rawItemId = LoaderJsonHelpers.ReadOptionalString(el, "Id", caseInsensitive: true)
+                ?? LoaderJsonHelpers.ReadOptionalString(el, "ItemId", caseInsensitive: true);
+            MongoId? itemId = !string.IsNullOrWhiteSpace(rawItemId) && MongoId.TryParse(rawItemId.AsSpan().Trim(), out var parsedId)
+                ? parsedId
+                : null;
+
+            var eligiblePmc = LoaderJsonHelpers.ReadOptionalBool(el, "EligibleForPMC", caseInsensitive: true) ?? false;
+            var eligibleScav = LoaderJsonHelpers.ReadOptionalBool(el, "EligibleForScav", caseInsensitive: true) ?? false;
+            var exfilTime = LoaderJsonHelpers.RoundCanonical(
+                LoaderJsonHelpers.ReadDoubleAllowString(el, "ExfiltrationTime", 0.0, caseInsensitive: true));
+            var exfilTimePvE = RoundNullableCanonical(
+                LoaderJsonHelpers.ReadOptionalDoubleAllowString(el, "ExfiltrationTimePvE", caseInsensitive: true));
+            var eventAvailable = LoaderJsonHelpers.ReadOptionalBool(el, "EventAvailable", caseInsensitive: true) ?? false;
+
+            secretExits.Add(new SecretExitEntry(
+                Name: name,
+                ItemId: itemId,
+                EligibleForPmc: eligiblePmc,
+                EligibleForScav: eligibleScav,
+                ExfiltrationTime: exfilTime,
+                ExfiltrationTimePvE: exfilTimePvE,
+                EventAvailable: eventAvailable));
+        }
+
+        secretExits.Sort(SecretExitEntryComparer.Instance);
+        return secretExits;
     }
 
     private static SortedDictionary<MongoId, StaticContainerPool> ReadStaticLoot(string staticLootPath)
@@ -343,7 +841,7 @@ internal static class LocationReader
 
             if (string.IsNullOrEmpty(parentId))
             {
-                var composedKey = LoaderJsonHelpers.ReadOptionalString(itemEl, "composedKey");
+                var composedKey = ReadComposedKey(itemEl);
                 var joinKey = !string.IsNullOrEmpty(composedKey) ? composedKey : itemId;
                 if (!string.IsNullOrEmpty(joinKey))
                 {
@@ -373,13 +871,7 @@ internal static class LocationReader
                 continue;
             }
 
-            string? distKey = null;
-            if (LoaderJsonHelpers.TryGetPropertyCaseInsensitive(distEl, "composedKey", out var ckObj)
-                && ckObj.ValueKind == JsonValueKind.Object)
-            {
-                distKey = LoaderJsonHelpers.ReadOptionalString(ckObj, "key", caseInsensitive: true);
-            }
-
+            var distKey = ReadComposedKey(distEl);
             if (string.IsNullOrEmpty(distKey))
             {
                 continue;
@@ -472,6 +964,22 @@ internal static class LocationReader
                 }
             }
         }
+    }
+
+    private static string? ReadComposedKey(JsonElement obj)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(obj, "composedKey", out var ckEl)
+            || ckEl.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (ckEl.ValueKind == JsonValueKind.Object)
+        {
+            return LoaderJsonHelpers.ReadOptionalString(ckEl, "key", caseInsensitive: true);
+        }
+
+        return LoaderJsonHelpers.ReadOptionalString(obj, "composedKey", caseInsensitive: true);
     }
 
     private static void ProcessForcedSpawnpoint(
@@ -972,5 +1480,396 @@ internal sealed class StaticWeaponEntryComparer : IComparer<StaticWeaponEntry>
 
         c = string.CompareOrdinal(x.FireMode, y.FireMode);
         return c != 0 ? c : CanonicalLootTreeComparer.Instance.Compare(x.Children, y.Children);
+    }
+}
+
+internal sealed class BossSupportEntryComparer : IComparer<BossSupportEntry>
+{
+    public static readonly BossSupportEntryComparer Instance = new();
+
+    public int Compare(BossSupportEntry? x, BossSupportEntry? y)
+    {
+        if (ReferenceEquals(x, y))
+        {
+            return 0;
+        }
+
+        if (x is null)
+        {
+            return -1;
+        }
+
+        if (y is null)
+        {
+            return 1;
+        }
+
+        var c = string.CompareOrdinal(x.BossEscortType, y.BossEscortType);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.BossEscortAmount, y.BossEscortAmount);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        return CompareStringLists(x.BossEscortDifficult, y.BossEscortDifficult);
+    }
+
+    internal static int CompareStringLists(IReadOnlyList<string> left, IReadOnlyList<string> right)
+    {
+        var min = Math.Min(left.Count, right.Count);
+        for (var i = 0; i < min; i++)
+        {
+            var c = string.CompareOrdinal(left[i], right[i]);
+            if (c != 0)
+            {
+                return c;
+            }
+        }
+
+        return left.Count.CompareTo(right.Count);
+    }
+}
+
+internal sealed class BossSpawnEntryComparer : IComparer<BossSpawnEntry>
+{
+    public static readonly BossSpawnEntryComparer Instance = new();
+
+    public int Compare(BossSpawnEntry? x, BossSpawnEntry? y)
+    {
+        if (ReferenceEquals(x, y))
+        {
+            return 0;
+        }
+
+        if (x is null)
+        {
+            return -1;
+        }
+
+        if (y is null)
+        {
+            return 1;
+        }
+
+        var c = string.CompareOrdinal(x.BossName, y.BossName);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.BossZone, y.BossZone);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.TriggerId, y.TriggerId);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.TriggerName, y.TriggerName);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.BossChance.CompareTo(y.BossChance);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.Time.CompareTo(y.Time);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.Delay.CompareTo(y.Delay);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.BossDifficult, y.BossDifficult);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.BossEscortType, y.BossEscortType);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.BossEscortDifficult, y.BossEscortDifficult);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.BossEscortAmount, y.BossEscortAmount);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.ForceSpawn.CompareTo(y.ForceSpawn);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.IgnoreMaxBots.CompareTo(y.IgnoreMaxBots);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.RandomTimeSpawn.CompareTo(y.RandomTimeSpawn);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.DependKarma.CompareTo(y.DependKarma);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.DependKarmaPvE.CompareTo(y.DependKarmaPvE);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = BossSupportEntryComparer.CompareStringLists(x.SpawnModes, y.SpawnModes);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        var minSup = Math.Min(x.Supports.Count, y.Supports.Count);
+        for (var i = 0; i < minSup; i++)
+        {
+            c = BossSupportEntryComparer.Instance.Compare(x.Supports[i], y.Supports[i]);
+            if (c != 0)
+            {
+                return c;
+            }
+        }
+
+        return x.Supports.Count.CompareTo(y.Supports.Count);
+    }
+}
+
+internal sealed class LocationExitEntryComparer : IComparer<LocationExitEntry>
+{
+    public static readonly LocationExitEntryComparer Instance = new();
+
+    public int Compare(LocationExitEntry? x, LocationExitEntry? y)
+    {
+        if (ReferenceEquals(x, y))
+        {
+            return 0;
+        }
+
+        if (x is null)
+        {
+            return -1;
+        }
+
+        if (y is null)
+        {
+            return 1;
+        }
+
+        var c = string.CompareOrdinal(x.Name, y.Name);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.Side, y.Side);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.SptName, y.SptName);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.EntryPoints, y.EntryPoints);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.PassageRequirement, y.PassageRequirement);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.ExfiltrationType, y.ExfiltrationType);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.RequiredItemId, y.RequiredItemId);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.Count.CompareTo(y.Count);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.CountPvE, y.CountPvE);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.Chance.CompareTo(y.Chance);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.ChancePvE, y.ChancePvE);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.ExfiltrationTime.CompareTo(y.ExfiltrationTime);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.ExfiltrationTimePvE, y.ExfiltrationTimePvE);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.MinTime.CompareTo(y.MinTime);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.MinTimePvE, y.MinTimePvE);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.MaxTime.CompareTo(y.MaxTime);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.MaxTimePvE, y.MaxTimePvE);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.PlayersCount.CompareTo(y.PlayersCount);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.PlayersCountPvE, y.PlayersCountPvE);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.RequirementTip, y.RequirementTip);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = string.CompareOrdinal(x.RequiredSlot, y.RequiredSlot);
+        return c != 0 ? c : x.EventAvailable.CompareTo(y.EventAvailable);
+    }
+}
+
+internal sealed class SecretExitEntryComparer : IComparer<SecretExitEntry>
+{
+    public static readonly SecretExitEntryComparer Instance = new();
+
+    public int Compare(SecretExitEntry? x, SecretExitEntry? y)
+    {
+        if (ReferenceEquals(x, y))
+        {
+            return 0;
+        }
+
+        if (x is null)
+        {
+            return -1;
+        }
+
+        if (y is null)
+        {
+            return 1;
+        }
+
+        var c = string.CompareOrdinal(x.Name, y.Name);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.ItemId, y.ItemId);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.EligibleForPmc.CompareTo(y.EligibleForPmc);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.EligibleForScav.CompareTo(y.EligibleForScav);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = x.ExfiltrationTime.CompareTo(y.ExfiltrationTime);
+        if (c != 0)
+        {
+            return c;
+        }
+
+        c = Nullable.Compare(x.ExfiltrationTimePvE, y.ExfiltrationTimePvE);
+        return c != 0 ? c : x.EventAvailable.CompareTo(y.EventAvailable);
     }
 }

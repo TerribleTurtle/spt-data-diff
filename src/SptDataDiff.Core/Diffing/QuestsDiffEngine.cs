@@ -69,7 +69,12 @@ public static class QuestsDiffEngine
             TraderId: quest.TraderId,
             TraderDisplayName: names.GetTraderName(quest.TraderId),
             LocationDisplayName: names.ResolveQuestLocation(quest.Location),
-            Type: quest.Type);
+            Type: quest.Type,
+            IsStoryQuest: quest.IsStoryQuest,
+            StoryChapterId: quest.StoryChapterId,
+            StoryChapterDisplayName: quest.StoryChapterId is { } chapterId
+                ? ResolveQuestOrChapterName(chapterId, names)
+                : null);
 
     private static QuestModification DiffSingleQuest(
         QuestEntry before,
@@ -128,6 +133,29 @@ public static class QuestsDiffEngine
                 scalarChanges.Add(new ScalarFieldChange("SecretQuest", FormatBool(before.SecretQuest), FormatBool(after.SecretQuest)));
             }
 
+            if (before.IsStoryQuest != after.IsStoryQuest)
+            {
+                scalarChanges.Add(new ScalarFieldChange("IsStoryQuest", FormatBool(before.IsStoryQuest), FormatBool(after.IsStoryQuest)));
+            }
+
+            if (before.NotDisplayedQuest != after.NotDisplayedQuest)
+            {
+                scalarChanges.Add(new ScalarFieldChange("NotDisplayedQuest", FormatBool(before.NotDisplayedQuest), FormatBool(after.NotDisplayedQuest)));
+            }
+
+            if (before.InBufferZoneOnly != after.InBufferZoneOnly)
+            {
+                scalarChanges.Add(new ScalarFieldChange("InBufferZoneOnly", FormatBool(before.InBufferZoneOnly), FormatBool(after.InBufferZoneOnly)));
+            }
+
+            if (before.StoryChapterId != after.StoryChapterId)
+            {
+                scalarChanges.Add(new ScalarFieldChange(
+                    "StoryChapterId",
+                    FormatChapterRef(before.StoryChapterId, names),
+                    FormatChapterRef(after.StoryChapterId, names)));
+            }
+
             if (!before.GameModes.SequenceEqual(after.GameModes, StringComparer.Ordinal))
             {
                 scalarChanges.Add(new ScalarFieldChange(
@@ -140,6 +168,7 @@ public static class QuestsDiffEngine
         var startDiff = DiffConditionStage(before.Conditions.AvailableForStart, after.Conditions.AvailableForStart, filter);
         var finishDiff = DiffConditionStage(before.Conditions.AvailableForFinish, after.Conditions.AvailableForFinish, filter);
         var failCondDiff = DiffConditionStage(before.Conditions.Fail, after.Conditions.Fail, filter);
+        var autoStartDiff = DiffConditionStage(before.Conditions.AutoStart, after.Conditions.AutoStart, filter);
 
         var startedRewDiff = DiffRewardStage(before.Rewards.Started, after.Rewards.Started, filter);
         var successRewDiff = DiffRewardStage(before.Rewards.Success, after.Rewards.Success, filter);
@@ -154,6 +183,7 @@ public static class QuestsDiffEngine
             AvailableForStart: startDiff,
             AvailableForFinish: finishDiff,
             FailConditions: failCondDiff,
+            AutoStart: autoStartDiff,
             StartedRewards: startedRewDiff,
             SuccessRewards: successRewDiff,
             FailRewards: failRewDiff);
@@ -538,6 +568,7 @@ public static class QuestsDiffEngine
         FilterConditions(quest.Conditions.AvailableForStart, filter).Count > 0
         || FilterConditions(quest.Conditions.AvailableForFinish, filter).Count > 0
         || FilterConditions(quest.Conditions.Fail, filter).Count > 0
+        || FilterConditions(quest.Conditions.AutoStart, filter).Count > 0
         || FilterRewards(quest.Rewards.Started, filter).Count > 0
         || FilterRewards(quest.Rewards.Success, filter).Count > 0
         || FilterRewards(quest.Rewards.Fail, filter).Count > 0;
@@ -642,6 +673,26 @@ public static class QuestsDiffEngine
 
         return false;
     }
+
+    private static string ResolveQuestOrChapterName(MongoId id, DiffNameResolver names)
+    {
+        var viaQuests = names.GetQuestName(id);
+        if (!string.Equals(viaQuests, id.Value, StringComparison.Ordinal))
+        {
+            return viaQuests;
+        }
+
+        var viaAfter = names.After.GetQuestName(id);
+        if (!string.Equals(viaAfter, id.Value, StringComparison.Ordinal))
+        {
+            return viaAfter;
+        }
+
+        return names.Before.GetQuestName(id);
+    }
+
+    private static string? FormatChapterRef(MongoId? id, DiffNameResolver names) =>
+        id is { } v ? $"{ResolveQuestOrChapterName(v, names)} ({v.Value})" : null;
 
     private static string FormatBool(bool value) =>
         value ? "true" : "false";

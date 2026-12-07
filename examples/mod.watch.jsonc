@@ -1,17 +1,17 @@
 {
-  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v1.schema.json",
-  "schemaVersion": 1,
-  // Mod source directories scanned for 24-hex MongoId references (resolved from this file's folder).
-  // Omitting "excludeDirs" keeps the defaults: .*, bin, obj, dist, node_modules, schemas, tools, tests, *Tests*.
+  "$schema": "https://raw.githubusercontent.com/TerribleTurtle/spt-data-diff/main/schemas/watch-profile.v2.schema.json",
+  "schemaVersion": 2,
+  // Mod source or config folders scanned for 24-hex MongoIds (relative paths resolve from this file's folder).
+  // Omitting "excludeDirs" keeps the defaults: .*, bin, obj, dist, build, out, artifacts, node_modules, schemas, tools, tests, *Tests*.
   "scanDirs": ["."],
-  // Template _name values or 24-hex MongoIds whose item subtrees are watched (e.g. ["Key", "ArmorPlate"]).
+  // Item category names (template _name) or 24-hex parent IDs whose item trees are watched (e.g. ["Key", "ArmorPlate"]).
   "watchedParents": [],
   // Extra 24-hex MongoIds to verify and monitor alongside scanned references.
   "watchedIds": [],
-  // Custom mod-defined 24-hex MongoIds suppressed from BrokenId and change alerts.
+  // Custom mod-defined 24-hex MongoIds suppressed from BrokenId, Reparented, and change alerts.
   "ignoredIds": [],
-  // Item spine or _props fields monitored across scoped items (e.g. ["Weight", "MaximumNumberOfUsage"]).
+  // Item top-level or _props fields monitored on watched items (e.g. ["Weight", "MaximumNumberOfUsage"]).
   "watchedProps": [],
-  // SPT config files or selectors monitored for changes (e.g. ["item.json:blacklist", "location.json"]).
+  // SPT config files or JSON paths monitored for changes (e.g. ["item.json:blacklist", "globals.json:RagFair.minUserLevel", "bots/core.json"]).
   "watchedConfigs": []
 }

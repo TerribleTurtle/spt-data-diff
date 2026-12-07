@@ -9,12 +9,25 @@ public enum OutputFormat
     Json,
 }
 
+internal enum DiffExitGate
+{
+    None,
+    AnyChangeOrAlert,
+    AlertsOnly,
+}
+
 internal sealed class CliUsageException : Exception
 {
-    public CliUsageException(string message)
+    public CliUsageException(string message, string? topic = null, bool isMissingCommand = false)
         : base(message)
     {
+        Topic = topic;
+        IsMissingCommand = isMissingCommand;
     }
+
+    public string? Topic { get; }
+
+    public bool IsMissingCommand { get; }
 }
 
 internal abstract record ParsedCommand;
@@ -37,7 +50,16 @@ internal sealed record DiffCommand(
     string AfterPath,
     OutputFormat Format,
     string? OutputPath,
-    bool ExitCodeOnDiff,
+    DiffExitGate ExitGate,
+    DiffOptions Options) : ParsedCommand;
+
+internal sealed record CheckCommand(
+    string BeforePath,
+    string AfterPath,
+    string? ModDirectory,
+    OutputFormat Format,
+    string? OutputPath,
+    bool ExitOnAlerts,
     DiffOptions Options) : ParsedCommand;
 
 internal static class CliOptionsParser
@@ -48,33 +70,62 @@ internal static class CliOptionsParser
 
         if (args.Count == 0)
         {
-            throw new CliUsageException("Missing command.");
+            throw new CliUsageException("Missing command.", topic: "overview", isMissingCommand: true);
         }
 
         var first = args[0];
         if (first is "-h" or "--help" or "help")
         {
-            var topic = args.Count > 1 ? args[1] : null;
+            if (args.Count > 2)
+            {
+                throw new CliUsageException(
+                    $"Unexpected extra argument '{args[2]}' for '{first}'.",
+                    topic: "overview");
+            }
+
+            var topic = args.Count > 1 ? NormalizeHelpTopic(args[1]) : null;
             return new HelpCommand(topic);
         }
 
         if (first is "-v" or "--version" or "version")
         {
+            if (args.Count > 1)
+            {
+                throw new CliUsageException(
+                    $"Unexpected extra argument '{args[1]}' for '{first}'.",
+                    topic: "overview");
+            }
+
             return new VersionCommand();
         }
 
         return first switch
         {
+            "check" => ParseCheck(args),
             "init" => ParseInit(args),
             "snapshot" => ParseSnapshot(args),
             "diff" => ParseDiff(args),
             _ => throw new CliUsageException(
-                $"Unknown command: '{first}'. Run 'spt-data-diff --help' for usage."),
+                $"Unknown command: '{first}'. Run 'spt-data-diff --help' for usage.",
+                topic: "overview"),
         };
     }
 
+    private static string NormalizeHelpTopic(string rawTopic) =>
+        rawTopic.Trim().ToLowerInvariant() switch
+        {
+            "check" => "check",
+            "diff" => "diff",
+            "snapshot" => "snapshot",
+            "init" => "init",
+            _ => throw new CliUsageException(
+                $"Unknown help topic '{rawTopic}'. Valid topics: check, diff, snapshot, init.",
+                topic: "overview"),
+        };
+
     private static ParsedCommand ParseInit(IReadOnlyList<string> args)
     {
+        const string topic = "init";
         var positionals = new List<string>(1);
         string? outputPath = null;
         var force = false;
@@ -91,7 +142,7 @@ internal static class CliOptionsParser
 
             if (!endOfOptions && token is "-h" or "--help")
             {
-                return new HelpCommand("init");
+                return new HelpCommand(topic);
             }
 
             if (!endOfOptions && token.StartsWith('-'))
@@ -104,19 +155,19 @@ internal static class CliOptionsParser
                     {
                         if (outputPath is not null)
                         {
-                            throw new CliUsageException("Duplicate '--out' option.");
+                            throw new CliUsageException("Duplicate '--out' option.", topic);
                         }
 
-                        outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
+                        outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
                         break;
                     }
 
                     case "--force":
-                        force = ParseFlagBool(optName, inlineVal);
+                        force = ParseFlagBool(optName, inlineVal, topic);
                         break;
 
                     default:
-                        throw new CliUsageException($"Unknown option '{optName}' for 'init'.");
+                        throw new CliUsageException($"Unknown option '{optName}' for 'init'.", topic);
                 }
 
                 continue;
@@ -127,7 +178,7 @@ internal static class CliOptionsParser
 
         if (positionals.Count > 1)
         {
-            throw new CliUsageException($"Unexpected extra argument '{positionals[1]}' for 'init'.");
+            throw new CliUsageException($"Unexpected extra argument '{positionals[1]}' for 'init'.", topic);
         }
 
         string? modDirectory = null;
@@ -135,7 +186,7 @@ internal static class CliOptionsParser
         {
             if (string.IsNullOrWhiteSpace(positionals[0]))
             {
-                throw new CliUsageException("Argument '[mod-dir]' for 'init' must not be empty or whitespace.");
+                throw new CliUsageException("Argument '[mod-dir]' for 'init' must not be empty or whitespace.", topic);
             }
 
             modDirectory = positionals[0];
@@ -146,6 +197,7 @@ internal static class CliOptionsParser
 
     private static ParsedCommand ParseSnapshot(IReadOnlyList<string> args)
     {
+        const string topic = "snapshot";
         var positionals = new List<string>(2);
         string? flagOutPath = null;
         var endOfOptions = false;
@@ -161,7 +213,7 @@ internal static class CliOptionsParser
 
             if (!endOfOptions && token is "-h" or "--help")
             {
-                return new HelpCommand("snapshot");
+                return new HelpCommand(topic);
             }
 
             if (!endOfOptions && token.StartsWith('-'))
@@ -174,15 +226,15 @@ internal static class CliOptionsParser
                     {
                         if (flagOutPath is not null)
                         {
-                            throw new CliUsageException("Duplicate '--out' option.");
+                            throw new CliUsageException("Duplicate '--out' option.", topic);
                         }
 
-                        flagOutPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
+                        flagOutPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
                         break;
                     }
 
                     default:
-                        throw new CliUsageException($"Unknown option '{optName}' for 'snapshot'.");
+                        throw new CliUsageException($"Unknown option '{optName}' for 'snapshot'.", topic);
                 }
 
                 continue;
@@ -193,7 +245,7 @@ internal static class CliOptionsParser
 
         if (positionals.Count == 0 || string.IsNullOrWhiteSpace(positionals[0]))
         {
-            throw new CliUsageException("Missing required '<spt-data-dir>' argument for 'snapshot'.");
+            throw new CliUsageException("Missing required '<spt-data-dir>' argument for 'snapshot'.", topic);
         }
 
         string outputSnapshotPath;
@@ -201,7 +253,7 @@ internal static class CliOptionsParser
         {
             if (positionals.Count > 1)
             {
-                throw new CliUsageException("Cannot specify both positional '<out.json.gz>' and '--out'.");
+                throw new CliUsageException("Cannot specify both positional '<out.json.gz>' and '--out'.", topic);
             }
 
             outputSnapshotPath = flagOutPath;
@@ -210,12 +262,12 @@ internal static class CliOptionsParser
         {
             if (positionals.Count < 2 || string.IsNullOrWhiteSpace(positionals[1]))
             {
-                throw new CliUsageException("Missing required '<out.json.gz>' output path for 'snapshot'.");
+                throw new CliUsageException("Missing required '<out.json.gz>' output path for 'snapshot'.", topic);
             }
 
             if (positionals.Count > 2)
             {
-                throw new CliUsageException($"Unexpected extra argument '{positionals[2]}' for 'snapshot'.");
+                throw new CliUsageException($"Unexpected extra argument '{positionals[2]}' for 'snapshot'.", topic);
             }
 
             outputSnapshotPath = positionals[1];
@@ -224,21 +276,25 @@ internal static class CliOptionsParser
         return new SnapshotCommand(positionals[0], outputSnapshotPath);
     }
 
-    private static ParsedCommand ParseDiff(IReadOnlyList<string> args)
+    private static ParsedCommand ParseCheck(IReadOnlyList<string> args)
     {
-        var positionals = new List<string>(2);
+        const string topic = "check";
+        var positionals = new List<string>(3);
         var format = OutputFormat.Markdown;
         var formatSpecified = false;
         string? outputPath = null;
         var sections = new HashSet<DiffSectionKind>();
+        var sawImpactSection = false;
+        bool? explicitImpactOnly = null;
         var parentFilters = new List<string>();
-        var scanDirs = new List<string>();
         double minPricePct = 0.0;
         double minPriceRub = 0.0;
         double minLootPct = 0.0;
         var includeTests = false;
+        var fullMarkdown = false;
         string? watchProfilePath = null;
-        var exitCodeOnDiff = false;
+        bool? exitCodeFlag = null;
+        bool? exitOnAlertsFlag = null;
         var endOfOptions = false;
 
         for (var i = 1; i < args.Count; i++)
@@ -252,7 +308,7 @@ internal static class CliOptionsParser
 
             if (!endOfOptions && token is "-h" or "--help")
             {
-                return new HelpCommand("diff");
+                return new HelpCommand(topic);
             }
 
             if (!endOfOptions && token.StartsWith('-'))
@@ -265,11 +321,11 @@ internal static class CliOptionsParser
                     {
                         if (formatSpecified)
                         {
-                            throw new CliUsageException("Duplicate '--format' option.");
+                            throw new CliUsageException("Duplicate '--format' option.", topic);
                         }
 
-                        var rawFmt = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
-                        format = ParseFormat(rawFmt);
+                        var rawFmt = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        format = ParseFormat(rawFmt, topic);
                         formatSpecified = true;
                         break;
                     }
@@ -279,69 +335,60 @@ internal static class CliOptionsParser
                     {
                         if (outputPath is not null)
                         {
-                            throw new CliUsageException("Duplicate '--out' option.");
+                            throw new CliUsageException("Duplicate '--out' option.", topic);
                         }
 
-                        outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
+                        outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
                         break;
                     }
 
                     case "-s":
                     case "--section":
                     {
-                        var rawSec = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
-                        var parts = rawSec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                        if (parts.Length == 0)
-                        {
-                            throw new CliUsageException("Option '--section' requires at least one section name.");
-                        }
-
-                        foreach (var part in parts)
-                        {
-                            sections.Add(ParseSectionKind(part));
-                        }
-
+                        var rawSec = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        ParseSectionTokens(rawSec, sections, ref sawImpactSection, topic);
                         break;
                     }
+
+                    case "--impact-only":
+                        explicitImpactOnly = ParseFlagBool(optName, inlineVal, topic);
+                        break;
 
                     case "-p":
                     case "--parent":
                     {
-                        var rawParent = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
+                        var rawParent = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
                         parentFilters.Add(rawParent.Trim());
                         break;
                     }
 
                     case "--min-price-pct":
                     {
-                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
-                        minPricePct = ParseNonNegativeDouble(raw, optName);
+                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        minPricePct = ParseNonNegativeDouble(raw, optName, topic);
                         break;
                     }
 
                     case "--min-price-rub":
                     {
-                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
-                        minPriceRub = ParseNonNegativeDouble(raw, optName);
+                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        minPriceRub = ParseNonNegativeDouble(raw, optName, topic);
                         break;
                     }
 
                     case "--min-loot-pct":
                     {
-                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
-                        minLootPct = ParseNonNegativeDouble(raw, optName);
-                        break;
-                    }
-
-                    case "--scan-dir":
-                    {
-                        var rawDir = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
-                        scanDirs.Add(rawDir);
+                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        minLootPct = ParseNonNegativeDouble(raw, optName, topic);
                         break;
                     }
 
                     case "--include-tests":
-                        includeTests = ParseFlagBool(optName, inlineVal);
+                        includeTests = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    case "--full":
+                        fullMarkdown = ParseFlagBool(optName, inlineVal, topic);
                         break;
 
                     case "-w":
@@ -349,19 +396,28 @@ internal static class CliOptionsParser
                     {
                         if (watchProfilePath is not null)
                         {
-                            throw new CliUsageException("Duplicate '--watch' option.");
+                            throw new CliUsageException("Duplicate '--watch' option.", topic);
                         }
 
-                        watchProfilePath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal);
+                        watchProfilePath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
                         break;
                     }
 
                     case "--exit-code":
-                        exitCodeOnDiff = ParseFlagBool(optName, inlineVal);
+                        exitCodeFlag = ParseFlagBool(optName, inlineVal, topic);
                         break;
 
+                    case "--exit-on-alerts":
+                        exitOnAlertsFlag = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    case "--scan-dir":
+                        throw new CliUsageException(
+                            "Pass '[mod-dir]' positionally to 'check' (e.g. 'spt-data-diff check <before> <after> <mod-dir>'), or use 'spt-data-diff diff --scan-dir <dir>'.",
+                            topic);
+
                     default:
-                        throw new CliUsageException($"Unknown option '{optName}' for 'diff'.");
+                        throw new CliUsageException($"Unknown option '{optName}' for 'check'.", topic);
                 }
 
                 continue;
@@ -374,23 +430,279 @@ internal static class CliOptionsParser
             || string.IsNullOrWhiteSpace(positionals[0])
             || string.IsNullOrWhiteSpace(positionals[1]))
         {
-            throw new CliUsageException("Command 'diff' requires both '<before>' and '<after>' paths.");
+            throw new CliUsageException("Command 'check' requires both '<before>' and '<after>' paths.", topic);
+        }
+
+        if (positionals.Count > 3)
+        {
+            throw new CliUsageException($"Unexpected extra argument '{positionals[3]}' for 'check'.", topic);
+        }
+
+        string? modDirectory = null;
+        if (positionals.Count == 3)
+        {
+            if (string.IsNullOrWhiteSpace(positionals[2]))
+            {
+                throw new CliUsageException("Argument '[mod-dir]' for 'check' must not be empty or whitespace.", topic);
+            }
+
+            modDirectory = positionals[2];
+        }
+
+        if (modDirectory is not null && watchProfilePath is not null)
+        {
+            throw new CliUsageException(
+                "Cannot specify both positional '[mod-dir]' and '--watch' for 'check' (omit '--watch' to auto-discover '<mod-dir>/mod.watch.jsonc', or omit '[mod-dir]' to use '--watch').",
+                topic);
+        }
+
+        ValidateImpactOnlyAndSectionCombo(explicitImpactOnly, sawImpactSection, sections, topic);
+        var impactOnly = explicitImpactOnly ?? (sections.Count == 0);
+
+        if (exitCodeFlag.HasValue && exitOnAlertsFlag.HasValue && exitCodeFlag.Value != exitOnAlertsFlag.Value)
+        {
+            throw new CliUsageException("Conflicting values for '--exit-code' and '--exit-on-alerts' on 'check'.", topic);
+        }
+
+        var exitOnAlerts = (exitCodeFlag ?? false) || (exitOnAlertsFlag ?? false);
+
+        var options = new DiffOptions
+        {
+            ImpactOnly = impactOnly,
+            Sections = !impactOnly && sections.Count > 0 ? sections : null,
+            ParentFilters = parentFilters,
+            MinPricePct = minPricePct,
+            MinPriceRub = minPriceRub,
+            MinLootPct = minLootPct,
+            IncludeTests = includeTests,
+            FullMarkdown = fullMarkdown,
+            WatchProfilePath = watchProfilePath,
+        };
+
+        return new CheckCommand(
+            BeforePath: positionals[0],
+            AfterPath: positionals[1],
+            ModDirectory: modDirectory,
+            Format: format,
+            OutputPath: outputPath,
+            ExitOnAlerts: exitOnAlerts,
+            Options: options);
+    }
+
+    private static ParsedCommand ParseDiff(IReadOnlyList<string> args)
+    {
+        const string topic = "diff";
+        var positionals = new List<string>(2);
+        var format = OutputFormat.Markdown;
+        var formatSpecified = false;
+        string? outputPath = null;
+        var sections = new HashSet<DiffSectionKind>();
+        var sawImpactSection = false;
+        bool? explicitImpactOnly = null;
+        var parentFilters = new List<string>();
+        var scanDirs = new List<string>();
+        double minPricePct = 0.0;
+        double minPriceRub = 0.0;
+        double minLootPct = 0.0;
+        var includeTests = false;
+        var fullMarkdown = false;
+        string? watchProfilePath = null;
+        bool? exitCodeFlag = null;
+        bool? exitOnAlertsFlag = null;
+        var endOfOptions = false;
+
+        for (var i = 1; i < args.Count; i++)
+        {
+            var token = args[i];
+            if (!endOfOptions && token == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+
+            if (!endOfOptions && token is "-h" or "--help")
+            {
+                return new HelpCommand(topic);
+            }
+
+            if (!endOfOptions && token.StartsWith('-'))
+            {
+                var (optName, inlineVal) = SplitOptionToken(token);
+                switch (optName)
+                {
+                    case "-f":
+                    case "--format":
+                    {
+                        if (formatSpecified)
+                        {
+                            throw new CliUsageException("Duplicate '--format' option.", topic);
+                        }
+
+                        var rawFmt = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        format = ParseFormat(rawFmt, topic);
+                        formatSpecified = true;
+                        break;
+                    }
+
+                    case "-o":
+                    case "--out":
+                    {
+                        if (outputPath is not null)
+                        {
+                            throw new CliUsageException("Duplicate '--out' option.", topic);
+                        }
+
+                        outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        break;
+                    }
+
+                    case "-s":
+                    case "--section":
+                    {
+                        var rawSec = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        ParseSectionTokens(rawSec, sections, ref sawImpactSection, topic);
+                        break;
+                    }
+
+                    case "--impact-only":
+                        explicitImpactOnly = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    case "-p":
+                    case "--parent":
+                    {
+                        var rawParent = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        parentFilters.Add(rawParent.Trim());
+                        break;
+                    }
+
+                    case "--min-price-pct":
+                    {
+                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        minPricePct = ParseNonNegativeDouble(raw, optName, topic);
+                        break;
+                    }
+
+                    case "--min-price-rub":
+                    {
+                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        minPriceRub = ParseNonNegativeDouble(raw, optName, topic);
+                        break;
+                    }
+
+                    case "--min-loot-pct":
+                    {
+                        var raw = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        minLootPct = ParseNonNegativeDouble(raw, optName, topic);
+                        break;
+                    }
+
+                    case "--scan-dir":
+                    {
+                        var rawDir = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        scanDirs.Add(rawDir);
+                        break;
+                    }
+
+                    case "--include-tests":
+                        includeTests = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    case "--full":
+                        fullMarkdown = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    case "-w":
+                    case "--watch":
+                    {
+                        if (watchProfilePath is not null)
+                        {
+                            throw new CliUsageException("Duplicate '--watch' option.", topic);
+                        }
+
+                        watchProfilePath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        break;
+                    }
+
+                    case "--exit-code":
+                        exitCodeFlag = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    case "--exit-on-alerts":
+                        exitOnAlertsFlag = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    default:
+                        throw new CliUsageException($"Unknown option '{optName}' for 'diff'.", topic);
+                }
+
+                continue;
+            }
+
+            positionals.Add(token);
+        }
+
+        if (positionals.Count < 2
+            || string.IsNullOrWhiteSpace(positionals[0])
+            || string.IsNullOrWhiteSpace(positionals[1]))
+        {
+            throw new CliUsageException("Command 'diff' requires both '<before>' and '<after>' paths.", topic);
         }
 
         if (positionals.Count > 2)
         {
-            throw new CliUsageException($"Unexpected extra argument '{positionals[2]}' for 'diff'.");
+            throw new CliUsageException($"Unexpected extra argument '{positionals[2]}' for 'diff'.", topic);
         }
+
+        ValidateImpactOnlyAndSectionCombo(explicitImpactOnly, sawImpactSection, sections, topic);
+        var impactOnly = (explicitImpactOnly == true) || (sawImpactSection && sections.Count == 0);
+
+        var hasImpactTarget = watchProfilePath is not null || scanDirs.Count > 0;
+        if (explicitImpactOnly == true && !hasImpactTarget)
+        {
+            throw new CliUsageException(
+                "Option '--impact-only' requires '--watch' or '--scan-dir' (or use 'spt-data-diff check <before> <after> [mod-dir]').",
+                topic);
+        }
+
+        if (sawImpactSection && !hasImpactTarget)
+        {
+            throw new CliUsageException(
+                "Section 'impact' requires '--watch' or '--scan-dir' (or use 'spt-data-diff check <before> <after> [mod-dir]').",
+                topic);
+        }
+
+        if (exitOnAlertsFlag == true && !hasImpactTarget)
+        {
+            throw new CliUsageException(
+                "Option '--exit-on-alerts' requires '--watch' or '--scan-dir' (or use 'spt-data-diff check <before> <after> [mod-dir] --exit-code').",
+                topic);
+        }
+
+        if (exitCodeFlag == true && exitOnAlertsFlag == true)
+        {
+            throw new CliUsageException(
+                "Cannot combine '--exit-code' and '--exit-on-alerts' on 'diff'; choose '--exit-code' (any diff or alert) or '--exit-on-alerts' (mod alerts only).",
+                topic);
+        }
+
+        var exitGate = exitOnAlertsFlag == true
+            ? DiffExitGate.AlertsOnly
+            : exitCodeFlag == true
+                ? DiffExitGate.AnyChangeOrAlert
+                : DiffExitGate.None;
 
         var options = new DiffOptions
         {
-            Sections = sections.Count > 0 ? sections : null,
+            ImpactOnly = impactOnly,
+            Sections = !impactOnly && sections.Count > 0 ? sections : null,
             ParentFilters = parentFilters,
             MinPricePct = minPricePct,
             MinPriceRub = minPriceRub,
             MinLootPct = minLootPct,
             ScanDirs = scanDirs,
             IncludeTests = includeTests,
+            FullMarkdown = fullMarkdown,
             WatchProfilePath = watchProfilePath,
         };
 
@@ -399,8 +711,54 @@ internal static class CliOptionsParser
             AfterPath: positionals[1],
             Format: format,
             OutputPath: outputPath,
-            ExitCodeOnDiff: exitCodeOnDiff,
+            ExitGate: exitGate,
             Options: options);
+    }
+
+    private static void ParseSectionTokens(
+        string rawSec,
+        HashSet<DiffSectionKind> sections,
+        ref bool sawImpactSection,
+        string topic)
+    {
+        var parts = rawSec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+        {
+            throw new CliUsageException("Option '--section' requires at least one section name.", topic);
+        }
+
+        foreach (var part in parts)
+        {
+            if (string.Equals(part, "impact", StringComparison.OrdinalIgnoreCase))
+            {
+                sawImpactSection = true;
+            }
+            else
+            {
+                sections.Add(ParseSectionKind(part, topic));
+            }
+        }
+    }
+
+    private static void ValidateImpactOnlyAndSectionCombo(
+        bool? explicitImpactOnly,
+        bool sawImpactSection,
+        HashSet<DiffSectionKind> sections,
+        string topic)
+    {
+        if (explicitImpactOnly == true && sections.Count > 0)
+        {
+            throw new CliUsageException(
+                "Cannot combine '--impact-only' with data sections in '--section' (use '-s impact,<section>' instead).",
+                topic);
+        }
+
+        if (explicitImpactOnly == false && sawImpactSection && sections.Count == 0)
+        {
+            throw new CliUsageException(
+                "Cannot combine '--impact-only=false' with '-s impact' alone.",
+                topic);
+        }
     }
 
     private static (string Name, string? InlineValue) SplitOptionToken(string token)
@@ -415,7 +773,8 @@ internal static class CliOptionsParser
         IReadOnlyList<string> args,
         ref int index,
         string optionName,
-        string? inlineValue)
+        string? inlineValue,
+        string topic)
     {
         string? val;
         if (inlineValue is not null)
@@ -426,7 +785,7 @@ internal static class CliOptionsParser
         {
             if (index + 1 >= args.Count)
             {
-                throw new CliUsageException($"Missing value for option '{optionName}'.");
+                throw new CliUsageException($"Missing value for option '{optionName}'.", topic);
             }
 
             index++;
@@ -435,13 +794,13 @@ internal static class CliOptionsParser
 
         if (string.IsNullOrWhiteSpace(val))
         {
-            throw new CliUsageException($"Option '{optionName}' requires a non-empty value.");
+            throw new CliUsageException($"Option '{optionName}' requires a non-empty value.", topic);
         }
 
         return val;
     }
 
-    private static bool ParseFlagBool(string optionName, string? inlineValue)
+    private static bool ParseFlagBool(string optionName, string? inlineValue, string topic)
     {
         if (inlineValue is null)
         {
@@ -453,19 +812,20 @@ internal static class CliOptionsParser
             return parsed;
         }
 
-        throw new CliUsageException($"Invalid boolean value '{inlineValue}' for flag '{optionName}'.");
+        throw new CliUsageException($"Invalid boolean value '{inlineValue}' for flag '{optionName}'.", topic);
     }
 
-    private static OutputFormat ParseFormat(string raw) =>
+    private static OutputFormat ParseFormat(string raw, string topic) =>
         raw.Trim().ToLowerInvariant() switch
         {
             "markdown" or "md" => OutputFormat.Markdown,
             "json" => OutputFormat.Json,
             _ => throw new CliUsageException(
-                $"Unsupported format '{raw}'. Expected 'markdown' (or 'md') or 'json'."),
+                $"Unsupported format '{raw}'. Expected 'markdown' (or 'md') or 'json'.",
+                topic),
         };
 
-    private static DiffSectionKind ParseSectionKind(string raw) =>
+    private static DiffSectionKind ParseSectionKind(string raw, string topic) =>
         raw.Trim().ToLowerInvariant() switch
         {
             "items" => DiffSectionKind.Items,
@@ -474,18 +834,23 @@ internal static class CliOptionsParser
             "locations" => DiffSectionKind.Locations,
             "quests" => DiffSectionKind.Quests,
             "traders" => DiffSectionKind.Traders,
+            "hideout" => DiffSectionKind.Hideout,
+            "globals" => DiffSectionKind.Globals,
+            "bots" => DiffSectionKind.Bots,
             _ => throw new CliUsageException(
-                $"Unknown section '{raw}'. Valid sections: items, economy, configs, locations, quests, traders."),
+                $"Unknown section '{raw}'. Valid sections: impact, items, economy, configs, locations, quests, traders, hideout, globals, bots.",
+                topic),
         };
 
-    private static double ParseNonNegativeDouble(string raw, string optionName)
+    private static double ParseNonNegativeDouble(string raw, string optionName, string topic)
     {
         if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
             || !double.IsFinite(value)
             || value < 0.0)
         {
             throw new CliUsageException(
-                $"Invalid value '{raw}' for '{optionName}'. Expected a non-negative finite number.");
+                $"Invalid value '{raw}' for '{optionName}'. Expected a non-negative finite number.",
+                topic);
         }
 
         return value;

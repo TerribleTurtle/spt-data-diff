@@ -71,11 +71,13 @@ public static class LocationsDiffEngine
         DiffNameResolver names,
         DiffOptions options)
     {
-        var baseDiff = DiffBase(before.Base, after.Base, filter);
+        var baseDiff = DiffBase(before.Base, after.Base, filter, names);
         var staticLootDiff = DiffStaticLoot(before.StaticLoot, after.StaticLoot, filter, names, options.MinLootPct);
         var staticAmmoDiff = DiffStaticAmmo(before.StaticAmmo, after.StaticAmmo, filter, names, options.MinLootPct);
         var looseLootDiff = DiffLooseLoot(before.LooseLoot, after.LooseLoot, filter, names, options.MinLootPct);
         var staticContainersDiff = DiffStaticContainers(before.StaticContainers, after.StaticContainers, filter, names, options.MinLootPct);
+        var bossSpawnsDiff = !filter.IsActive ? DiffBossSpawns(before.BossSpawns, after.BossSpawns) : null;
+        var extractsDiff = DiffExtracts(before.Extracts, after.Extracts, filter, names);
 
         return new LocationModification(
             MapKey: after.MapKey,
@@ -84,45 +86,845 @@ public static class LocationsDiffEngine
             StaticLoot: staticLootDiff.HasChanges ? staticLootDiff : null,
             StaticAmmo: staticAmmoDiff.HasChanges ? staticAmmoDiff : null,
             LooseLoot: looseLootDiff.HasChanges ? looseLootDiff : null,
-            StaticContainers: staticContainersDiff.HasChanges ? staticContainersDiff : null);
+            StaticContainers: staticContainersDiff.HasChanges ? staticContainersDiff : null,
+            BossSpawns: bossSpawnsDiff is { HasChanges: true } ? bossSpawnsDiff : null,
+            Extracts: extractsDiff.HasChanges ? extractsDiff : null);
     }
 
     private static LocationBaseDiff DiffBase(
         LocationBase before,
         LocationBase after,
-        TemplateSubtreeFilter filter)
+        TemplateSubtreeFilter filter,
+        DiffNameResolver names)
     {
         var scalars = new List<ScalarFieldChange>();
 
         if (!filter.IsActive)
         {
-            if (before.Enabled != after.Enabled)
+            AddBoolChange(scalars, "Enabled", before.Enabled, after.Enabled);
+            AddBoolChange(scalars, "LockedByQuest", before.LockedByQuest, after.LockedByQuest);
+            AddBoolChange(scalars, "HiddenWhenLockedByQuest", before.HiddenWhenLockedByQuest, after.HiddenWhenLockedByQuest);
+
+            if (!string.Equals(before.HighLevelLocationId, after.HighLevelLocationId, StringComparison.Ordinal))
             {
-                scalars.Add(new ScalarFieldChange("Enabled", FormatBool(before.Enabled), FormatBool(after.Enabled)));
+                scalars.Add(new ScalarFieldChange("HighLevelLocationId", before.HighLevelLocationId, after.HighLevelLocationId));
             }
 
-            if (!NumericDiffMath.NullableFloatsEqual(before.GlobalLootChanceModifier, after.GlobalLootChanceModifier))
-            {
-                scalars.Add(new ScalarFieldChange(
-                    "GlobalLootChanceModifier",
-                    FormatNullableDouble(before.GlobalLootChanceModifier),
-                    FormatNullableDouble(after.GlobalLootChanceModifier)));
-            }
+            AddBoolChange(scalars, "IsSecret", before.IsSecret, after.IsSecret);
+            AddBoolChange(scalars, "Locked", before.Locked, after.Locked);
+            AddBoolChange(scalars, "SafeLocation", before.SafeLocation, after.SafeLocation);
+            AddBoolChange(scalars, "DisabledForScav", before.DisabledForScav, after.DisabledForScav);
+            AddBoolChange(scalars, "Insurance", before.Insurance, after.Insurance);
+            AddBoolChange(scalars, "EnableCoop", before.EnableCoop, after.EnableCoop);
 
-            if (!NumericDiffMath.NullableFloatsEqual(before.GlobalLootChanceModifierPvE, after.GlobalLootChanceModifierPvE))
-            {
-                scalars.Add(new ScalarFieldChange(
-                    "GlobalLootChanceModifierPvE",
-                    FormatNullableDouble(before.GlobalLootChanceModifierPvE),
-                    FormatNullableDouble(after.GlobalLootChanceModifierPvE)));
-            }
+            AddNullableIntChange(scalars, "EscapeTimeLimit", before.EscapeTimeLimit, after.EscapeTimeLimit);
+            AddNullableIntChange(scalars, "EscapeTimeLimitPvE", before.EscapeTimeLimitPvE, after.EscapeTimeLimitPvE);
+            AddNullableIntChange(scalars, "EscapeTimeLimitCoop", before.EscapeTimeLimitCoop, after.EscapeTimeLimitCoop);
+            AddNullableIntChange(scalars, "BotMax", before.BotMax, after.BotMax);
+            AddNullableIntChange(scalars, "BotMaxPvE", before.BotMaxPvE, after.BotMaxPvE);
+            AddNullableIntChange(scalars, "RequiredPlayerLevelMin", before.RequiredPlayerLevelMin, after.RequiredPlayerLevelMin);
+            AddNullableIntChange(scalars, "RequiredPlayerLevelMax", before.RequiredPlayerLevelMax, after.RequiredPlayerLevelMax);
+
+            AddNullableDoubleChange(scalars, "GlobalLootChanceModifier", before.GlobalLootChanceModifier, after.GlobalLootChanceModifier);
+            AddNullableDoubleChange(scalars, "GlobalLootChanceModifierPvE", before.GlobalLootChanceModifierPvE, after.GlobalLootChanceModifierPvE);
+            AddNullableDoubleChange(scalars, "GlobalContainerChanceModifier", before.GlobalContainerChanceModifier, after.GlobalContainerChanceModifier);
+
+            AddBoolChange(scalars, "ForceOfflineRaidInPvE", before.ForceOfflineRaidInPvE, after.ForceOfflineRaidInPvE);
+            AddBoolChange(scalars, "ForceOnlineRaidInPvE", before.ForceOnlineRaidInPvE, after.ForceOnlineRaidInPvE);
+            AddBoolChange(scalars, "SavageForceOfflineRaidInPvE", before.SavageForceOfflineRaidInPvE, after.SavageForceOfflineRaidInPvE);
+            AddBoolChange(scalars, "SavageForceOnlineRaidInPvE", before.SavageForceOnlineRaidInPvE, after.SavageForceOnlineRaidInPvE);
         }
 
         var accessKeys = DiffMongoIdSets(before.AccessKeys, after.AccessKeys, filter);
         var accessKeysPvE = DiffMongoIdSets(before.AccessKeysPvE, after.AccessKeysPvE, filter);
+        var accessRequirements = DiffAccessRequirements(before.AccessRequirements, after.AccessRequirements, filter, names);
 
-        return new LocationBaseDiff(scalars, accessKeys, accessKeysPvE);
+        return new LocationBaseDiff(scalars, accessKeys, accessKeysPvE, accessRequirements);
     }
+
+    private static void AddBoolChange(List<ScalarFieldChange> scalars, string field, bool before, bool after)
+    {
+        if (before != after)
+        {
+            scalars.Add(new ScalarFieldChange(field, FormatBool(before), FormatBool(after)));
+        }
+    }
+
+    private static void AddNullableIntChange(List<ScalarFieldChange> scalars, string field, int? before, int? after)
+    {
+        if (before != after)
+        {
+            scalars.Add(new ScalarFieldChange(field, FormatNullableInt(before), FormatNullableInt(after)));
+        }
+    }
+
+    private static void AddNullableDoubleChange(List<ScalarFieldChange> scalars, string field, double? before, double? after)
+    {
+        if (!NumericDiffMath.NullableFloatsEqual(before, after))
+        {
+            scalars.Add(new ScalarFieldChange(field, FormatNullableDouble(before), FormatNullableDouble(after)));
+        }
+    }
+
+    private static List<AccessRequirementModeDiff> DiffAccessRequirements(
+        IReadOnlyDictionary<string, IReadOnlyDictionary<MongoId, int>> beforeModes,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<MongoId, int>> afterModes,
+        TemplateSubtreeFilter filter,
+        DiffNameResolver names)
+    {
+        var modes = new SortedSet<string>(beforeModes.Keys, StringComparer.Ordinal);
+        foreach (var mode in afterModes.Keys)
+        {
+            modes.Add(mode);
+        }
+
+        var result = new List<AccessRequirementModeDiff>();
+        foreach (var mode in modes)
+        {
+            var bItems = beforeModes.TryGetValue(mode, out var bDict) ? bDict : null;
+            var aItems = afterModes.TryGetValue(mode, out var aDict) ? aDict : null;
+
+            var itemIds = new SortedSet<MongoId>();
+            if (bItems is not null)
+            {
+                foreach (var (id, cnt) in bItems)
+                {
+                    if (cnt > 0 && filter.Contains(id))
+                    {
+                        itemIds.Add(id);
+                    }
+                }
+            }
+
+            if (aItems is not null)
+            {
+                foreach (var (id, cnt) in aItems)
+                {
+                    if (cnt > 0 && filter.Contains(id))
+                    {
+                        itemIds.Add(id);
+                    }
+                }
+            }
+
+            var added = new List<AccessRequirementItemEntry>();
+            var removed = new List<AccessRequirementItemEntry>();
+            var modified = new List<AccessRequirementItemModification>();
+
+            foreach (var itemId in itemIds)
+            {
+                var bCount = bItems is not null && bItems.TryGetValue(itemId, out var bc) && bc > 0 ? bc : 0;
+                var aCount = aItems is not null && aItems.TryGetValue(itemId, out var ac) && ac > 0 ? ac : 0;
+
+                if (bCount == 0 && aCount > 0)
+                {
+                    added.Add(new AccessRequirementItemEntry(itemId, names.GetItemName(itemId), aCount));
+                }
+                else if (bCount > 0 && aCount == 0)
+                {
+                    removed.Add(new AccessRequirementItemEntry(itemId, names.GetItemName(itemId), bCount));
+                }
+                else if (bCount != aCount)
+                {
+                    modified.Add(new AccessRequirementItemModification(itemId, names.GetItemName(itemId), bCount, aCount));
+                }
+            }
+
+            var modeDiff = new AccessRequirementModeDiff(mode, added, removed, modified);
+            if (modeDiff.HasChanges)
+            {
+                result.Add(modeDiff);
+            }
+        }
+
+        return result;
+    }
+
+    private static BossSpawnsDiff DiffBossSpawns(
+        IReadOnlyList<BossSpawnEntry> beforeList,
+        IReadOnlyList<BossSpawnEntry> afterList)
+    {
+        var distinct = new List<BossSpawnEntry>();
+        var bCounts = CountBossSpawnMultiset(beforeList, distinct);
+        var aCounts = CountBossSpawnMultiset(afterList, distinct);
+
+        distinct.Sort(BossSpawnEntryComparer.Instance);
+
+        var unmatchedBefore = new List<BossSpawnEntry>();
+        var unmatchedAfter = new List<BossSpawnEntry>();
+
+        foreach (var spawn in distinct)
+        {
+            var bCnt = GetBossSpawnCount(bCounts, spawn);
+            var aCnt = GetBossSpawnCount(aCounts, spawn);
+            if (bCnt > aCnt)
+            {
+                for (var i = 0; i < bCnt - aCnt; i++)
+                {
+                    unmatchedBefore.Add(spawn);
+                }
+            }
+            else if (aCnt > bCnt)
+            {
+                for (var i = 0; i < aCnt - bCnt; i++)
+                {
+                    unmatchedAfter.Add(spawn);
+                }
+            }
+        }
+
+        var beforeByKey = new Dictionary<(string BossName, string BossZone, string TriggerId), List<int>>();
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            var s = unmatchedBefore[bi];
+            var key = (s.BossName, s.BossZone, s.TriggerId);
+            if (!beforeByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                beforeByKey[key] = list;
+            }
+
+            list.Add(bi);
+        }
+
+        var afterByKey = new Dictionary<(string BossName, string BossZone, string TriggerId), List<int>>();
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            var s = unmatchedAfter[ai];
+            var key = (s.BossName, s.BossZone, s.TriggerId);
+            if (!afterByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                afterByKey[key] = list;
+            }
+
+            list.Add(ai);
+        }
+
+        var pairedBefore = new bool[unmatchedBefore.Count];
+        var pairedAfter = new bool[unmatchedAfter.Count];
+        var modified = new List<BossSpawnModification>();
+
+        var orderedKeys = beforeByKey.Keys
+            .OrderBy(static k => k.BossName, StringComparer.Ordinal)
+            .ThenBy(static k => k.BossZone, StringComparer.Ordinal)
+            .ThenBy(static k => k.TriggerId, StringComparer.Ordinal)
+            .ToArray();
+
+        foreach (var key in orderedKeys)
+        {
+            var bIndices = beforeByKey[key];
+            if (bIndices.Count == 1
+                && afterByKey.TryGetValue(key, out var aIndices)
+                && aIndices.Count == 1)
+            {
+                pairedBefore[bIndices[0]] = true;
+                pairedAfter[aIndices[0]] = true;
+                modified.Add(new BossSpawnModification(unmatchedBefore[bIndices[0]], unmatchedAfter[aIndices[0]]));
+            }
+        }
+
+        var removed = new List<BossSpawnEntry>();
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            if (!pairedBefore[bi])
+            {
+                removed.Add(unmatchedBefore[bi]);
+            }
+        }
+
+        var added = new List<BossSpawnEntry>();
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            if (!pairedAfter[ai])
+            {
+                added.Add(unmatchedAfter[ai]);
+            }
+        }
+
+        added.Sort(BossSpawnEntryComparer.Instance);
+        removed.Sort(BossSpawnEntryComparer.Instance);
+        return new BossSpawnsDiff(added, removed, modified);
+    }
+
+    private static List<(BossSpawnEntry Spawn, int Count)> CountBossSpawnMultiset(
+        IReadOnlyList<BossSpawnEntry> spawns,
+        List<BossSpawnEntry> distinctAccumulator)
+    {
+        var counts = new List<(BossSpawnEntry Spawn, int Count)>();
+        foreach (var raw in spawns)
+        {
+            var canonical = CanonicalizeBossSpawn(raw);
+            var idx = counts.FindIndex(x => BossSpawnsSemanticallyEqual(x.Spawn, canonical));
+            if (idx >= 0)
+            {
+                counts[idx] = (counts[idx].Spawn, counts[idx].Count + 1);
+            }
+            else
+            {
+                counts.Add((canonical, 1));
+                if (!distinctAccumulator.Any(d => BossSpawnsSemanticallyEqual(d, canonical)))
+                {
+                    distinctAccumulator.Add(canonical);
+                }
+            }
+        }
+
+        return counts;
+    }
+
+    private static int GetBossSpawnCount(List<(BossSpawnEntry Spawn, int Count)> counts, BossSpawnEntry target)
+    {
+        foreach (var (spawn, count) in counts)
+        {
+            if (BossSpawnsSemanticallyEqual(spawn, target))
+            {
+                return count;
+            }
+        }
+
+        return 0;
+    }
+
+    private static BossSpawnEntry CanonicalizeBossSpawn(BossSpawnEntry spawn)
+    {
+        var sortedModes = spawn.SpawnModes
+            .Where(static m => !string.IsNullOrWhiteSpace(m))
+            .Select(static m => m.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        var sortedSupports = spawn.Supports
+            .Select(static s => new BossSupportEntry(
+                s.BossEscortType,
+                s.BossEscortDifficult
+                    .Where(static d => !string.IsNullOrWhiteSpace(d))
+                    .Select(static d => d.Trim())
+                    .Order(StringComparer.Ordinal)
+                    .ToArray(),
+                s.BossEscortAmount))
+            .OrderBy(static s => s, BossSupportEntryComparer.Instance)
+            .ToArray();
+
+        return spawn with
+        {
+            BossChance = LoaderJsonHelpers.RoundCanonical(spawn.BossChance),
+            Time = LoaderJsonHelpers.RoundCanonical(spawn.Time),
+            Delay = LoaderJsonHelpers.RoundCanonical(spawn.Delay),
+            SpawnModes = sortedModes,
+            Supports = sortedSupports,
+        };
+    }
+
+    private static bool BossSpawnsSemanticallyEqual(BossSpawnEntry a, BossSpawnEntry b)
+    {
+        if (!string.Equals(a.BossName, b.BossName, StringComparison.Ordinal)
+            || !NumericDiffMath.FloatsEqual(a.BossChance, b.BossChance)
+            || !string.Equals(a.BossDifficult, b.BossDifficult, StringComparison.Ordinal)
+            || !string.Equals(a.BossEscortType, b.BossEscortType, StringComparison.Ordinal)
+            || !string.Equals(a.BossEscortDifficult, b.BossEscortDifficult, StringComparison.Ordinal)
+            || !string.Equals(a.BossEscortAmount, b.BossEscortAmount, StringComparison.Ordinal)
+            || !string.Equals(a.BossZone, b.BossZone, StringComparison.Ordinal)
+            || !NumericDiffMath.FloatsEqual(a.Time, b.Time)
+            || !NumericDiffMath.FloatsEqual(a.Delay, b.Delay)
+            || a.ForceSpawn != b.ForceSpawn
+            || a.IgnoreMaxBots != b.IgnoreMaxBots
+            || a.RandomTimeSpawn != b.RandomTimeSpawn
+            || a.DependKarma != b.DependKarma
+            || a.DependKarmaPvE != b.DependKarmaPvE
+            || !string.Equals(a.TriggerId, b.TriggerId, StringComparison.Ordinal)
+            || !string.Equals(a.TriggerName, b.TriggerName, StringComparison.Ordinal)
+            || !a.SpawnModes.SequenceEqual(b.SpawnModes, StringComparer.Ordinal)
+            || a.Supports.Count != b.Supports.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Supports.Count; i++)
+        {
+            var sa = a.Supports[i];
+            var sb = b.Supports[i];
+            if (!string.Equals(sa.BossEscortType, sb.BossEscortType, StringComparison.Ordinal)
+                || !string.Equals(sa.BossEscortAmount, sb.BossEscortAmount, StringComparison.Ordinal)
+                || !sa.BossEscortDifficult.SequenceEqual(sb.BossEscortDifficult, StringComparer.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static LocationExtractsDiff DiffExtracts(
+        LocationExtractsSummary before,
+        LocationExtractsSummary after,
+        TemplateSubtreeFilter filter,
+        DiffNameResolver names) =>
+        new(
+            Exits: DiffExitList(before.Exits, after.Exits, filter, names),
+            SecretExits: DiffSecretExitList(before.SecretExits, after.SecretExits, filter, names),
+            AllExtracts: DiffExitList(before.AllExtracts, after.AllExtracts, filter, names));
+
+    private static LocationExitListDiff DiffExitList(
+        IReadOnlyList<LocationExitEntry> beforeList,
+        IReadOnlyList<LocationExitEntry> afterList,
+        TemplateSubtreeFilter filter,
+        DiffNameResolver names)
+    {
+        var bFiltered = FilterExits(beforeList, filter);
+        var aFiltered = FilterExits(afterList, filter);
+
+        var distinct = new List<LocationExitEntry>();
+        var bCounts = CountExitMultiset(bFiltered, distinct);
+        var aCounts = CountExitMultiset(aFiltered, distinct);
+        distinct.Sort(LocationExitEntryComparer.Instance);
+
+        var unmatchedBefore = new List<LocationExitEntry>();
+        var unmatchedAfter = new List<LocationExitEntry>();
+
+        foreach (var exit in distinct)
+        {
+            var bCnt = GetExitCount(bCounts, exit);
+            var aCnt = GetExitCount(aCounts, exit);
+            if (bCnt > aCnt)
+            {
+                for (var i = 0; i < bCnt - aCnt; i++)
+                {
+                    unmatchedBefore.Add(exit);
+                }
+            }
+            else if (aCnt > bCnt)
+            {
+                for (var i = 0; i < aCnt - bCnt; i++)
+                {
+                    unmatchedAfter.Add(exit);
+                }
+            }
+        }
+
+        var pairedBefore = new bool[unmatchedBefore.Count];
+        var pairedAfter = new bool[unmatchedAfter.Count];
+        var modified = new List<LocationExitModification>();
+
+        PairUnmatchedExits(
+            unmatchedBefore,
+            unmatchedAfter,
+            pairedBefore,
+            pairedAfter,
+            modified,
+            names,
+            static e => $"{e.Name}|{e.Side ?? string.Empty}|{e.SptName ?? string.Empty}|{e.EntryPoints}");
+        PairUnmatchedExits(
+            unmatchedBefore,
+            unmatchedAfter,
+            pairedBefore,
+            pairedAfter,
+            modified,
+            names,
+            static e => $"{e.Name}|{e.Side ?? string.Empty}");
+
+        modified.Sort(static (x, y) =>
+        {
+            var c = string.CompareOrdinal(x.Before.Name, y.Before.Name);
+            if (c != 0)
+            {
+                return c;
+            }
+
+            c = string.CompareOrdinal(x.Before.Side, y.Before.Side);
+            if (c != 0)
+            {
+                return c;
+            }
+
+            var xSpt = string.Equals(x.Before.SptName, x.After.SptName, StringComparison.Ordinal) ? x.Before.SptName : null;
+            var ySpt = string.Equals(y.Before.SptName, y.After.SptName, StringComparison.Ordinal) ? y.Before.SptName : null;
+            c = string.CompareOrdinal(xSpt, ySpt);
+            if (c != 0)
+            {
+                return c;
+            }
+
+            var xEp = string.Equals(x.Before.EntryPoints, x.After.EntryPoints, StringComparison.Ordinal) ? x.Before.EntryPoints : null;
+            var yEp = string.Equals(y.Before.EntryPoints, y.After.EntryPoints, StringComparison.Ordinal) ? y.Before.EntryPoints : null;
+            return string.CompareOrdinal(xEp, yEp);
+        });
+
+        var removed = new List<LocationExitDiffEntry>();
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            if (!pairedBefore[bi])
+            {
+                var e = unmatchedBefore[bi];
+                removed.Add(new LocationExitDiffEntry(e, ResolveOptionalItemName(e.RequiredItemId, names)));
+            }
+        }
+
+        var added = new List<LocationExitDiffEntry>();
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            if (!pairedAfter[ai])
+            {
+                var e = unmatchedAfter[ai];
+                added.Add(new LocationExitDiffEntry(e, ResolveOptionalItemName(e.RequiredItemId, names)));
+            }
+        }
+
+        return new LocationExitListDiff(added, removed, modified);
+    }
+
+    private static void PairUnmatchedExits(
+        List<LocationExitEntry> unmatchedBefore,
+        List<LocationExitEntry> unmatchedAfter,
+        bool[] pairedBefore,
+        bool[] pairedAfter,
+        List<LocationExitModification> modified,
+        DiffNameResolver names,
+        Func<LocationExitEntry, string> keySelector)
+    {
+        var beforeByKey = new SortedDictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            if (pairedBefore[bi])
+            {
+                continue;
+            }
+
+            var key = keySelector(unmatchedBefore[bi]);
+            if (!beforeByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                beforeByKey[key] = list;
+            }
+
+            list.Add(bi);
+        }
+
+        var afterByKey = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            if (pairedAfter[ai])
+            {
+                continue;
+            }
+
+            var key = keySelector(unmatchedAfter[ai]);
+            if (!afterByKey.TryGetValue(key, out var list))
+            {
+                list = [];
+                afterByKey[key] = list;
+            }
+
+            list.Add(ai);
+        }
+
+        foreach (var (key, bIndices) in beforeByKey)
+        {
+            if (bIndices.Count == 1
+                && afterByKey.TryGetValue(key, out var aIndices)
+                && aIndices.Count == 1)
+            {
+                var bi = bIndices[0];
+                var ai = aIndices[0];
+                pairedBefore[bi] = true;
+                pairedAfter[ai] = true;
+                var bExit = unmatchedBefore[bi];
+                var aExit = unmatchedAfter[ai];
+                modified.Add(new LocationExitModification(
+                    bExit,
+                    aExit,
+                    ResolveOptionalItemName(bExit.RequiredItemId, names),
+                    ResolveOptionalItemName(aExit.RequiredItemId, names)));
+            }
+        }
+    }
+
+    private static List<LocationExitEntry> FilterExits(
+        IReadOnlyList<LocationExitEntry> exits,
+        TemplateSubtreeFilter filter)
+    {
+        if (!filter.IsActive)
+        {
+            return [.. exits];
+        }
+
+        var result = new List<LocationExitEntry>();
+        foreach (var e in exits)
+        {
+            if (e.RequiredItemId is { } id && filter.Contains(id))
+            {
+                result.Add(e);
+            }
+        }
+
+        return result;
+    }
+
+    private static List<(LocationExitEntry Exit, int Count)> CountExitMultiset(
+        List<LocationExitEntry> exits,
+        List<LocationExitEntry> distinctAccumulator)
+    {
+        var counts = new List<(LocationExitEntry Exit, int Count)>();
+        foreach (var raw in exits)
+        {
+            var canonical = CanonicalizeExit(raw);
+            var idx = counts.FindIndex(x => ExitsSemanticallyEqual(x.Exit, canonical));
+            if (idx >= 0)
+            {
+                counts[idx] = (counts[idx].Exit, counts[idx].Count + 1);
+            }
+            else
+            {
+                counts.Add((canonical, 1));
+                if (!distinctAccumulator.Any(d => ExitsSemanticallyEqual(d, canonical)))
+                {
+                    distinctAccumulator.Add(canonical);
+                }
+            }
+        }
+
+        return counts;
+    }
+
+    private static int GetExitCount(List<(LocationExitEntry Exit, int Count)> counts, LocationExitEntry target)
+    {
+        foreach (var (exit, count) in counts)
+        {
+            if (ExitsSemanticallyEqual(exit, target))
+            {
+                return count;
+            }
+        }
+
+        return 0;
+    }
+
+    private static LocationExitEntry CanonicalizeExit(LocationExitEntry e) =>
+        e with
+        {
+            Side = LocationReader.NormalizeBlankToNull(e.Side),
+            SptName = LocationReader.NormalizeBlankToNull(e.SptName),
+            Chance = LoaderJsonHelpers.RoundCanonical(e.Chance),
+            ChancePvE = LocationReader.RoundNullableCanonical(e.ChancePvE),
+            MinTime = LoaderJsonHelpers.RoundCanonical(e.MinTime),
+            MinTimePvE = LocationReader.RoundNullableCanonical(e.MinTimePvE),
+            MaxTime = LoaderJsonHelpers.RoundCanonical(e.MaxTime),
+            MaxTimePvE = LocationReader.RoundNullableCanonical(e.MaxTimePvE),
+            ExfiltrationTime = LoaderJsonHelpers.RoundCanonical(e.ExfiltrationTime),
+            ExfiltrationTimePvE = LocationReader.RoundNullableCanonical(e.ExfiltrationTimePvE),
+            RequiredSlot = LocationReader.NormalizeBlankToNull(e.RequiredSlot),
+        };
+
+    private static bool ExitsSemanticallyEqual(LocationExitEntry a, LocationExitEntry b) =>
+        string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+        && string.Equals(a.Side, b.Side, StringComparison.Ordinal)
+        && string.Equals(a.SptName, b.SptName, StringComparison.Ordinal)
+        && string.Equals(a.EntryPoints, b.EntryPoints, StringComparison.Ordinal)
+        && NumericDiffMath.FloatsEqual(a.Chance, b.Chance)
+        && NumericDiffMath.NullableFloatsEqual(a.ChancePvE, b.ChancePvE)
+        && NumericDiffMath.FloatsEqual(a.MinTime, b.MinTime)
+        && NumericDiffMath.NullableFloatsEqual(a.MinTimePvE, b.MinTimePvE)
+        && NumericDiffMath.FloatsEqual(a.MaxTime, b.MaxTime)
+        && NumericDiffMath.NullableFloatsEqual(a.MaxTimePvE, b.MaxTimePvE)
+        && a.PlayersCount == b.PlayersCount
+        && a.PlayersCountPvE == b.PlayersCountPvE
+        && NumericDiffMath.FloatsEqual(a.ExfiltrationTime, b.ExfiltrationTime)
+        && NumericDiffMath.NullableFloatsEqual(a.ExfiltrationTimePvE, b.ExfiltrationTimePvE)
+        && string.Equals(a.ExfiltrationType, b.ExfiltrationType, StringComparison.Ordinal)
+        && string.Equals(a.PassageRequirement, b.PassageRequirement, StringComparison.Ordinal)
+        && string.Equals(a.RequirementTip, b.RequirementTip, StringComparison.Ordinal)
+        && a.RequiredItemId == b.RequiredItemId
+        && a.Count == b.Count
+        && a.CountPvE == b.CountPvE
+        && string.Equals(a.RequiredSlot, b.RequiredSlot, StringComparison.Ordinal)
+        && a.EventAvailable == b.EventAvailable;
+
+    private static SecretExitListDiff DiffSecretExitList(
+        IReadOnlyList<SecretExitEntry> beforeList,
+        IReadOnlyList<SecretExitEntry> afterList,
+        TemplateSubtreeFilter filter,
+        DiffNameResolver names)
+    {
+        var bFiltered = FilterSecretExits(beforeList, filter);
+        var aFiltered = FilterSecretExits(afterList, filter);
+
+        var distinct = new List<SecretExitEntry>();
+        var bCounts = CountSecretExitMultiset(bFiltered, distinct);
+        var aCounts = CountSecretExitMultiset(aFiltered, distinct);
+        distinct.Sort(SecretExitEntryComparer.Instance);
+
+        var unmatchedBefore = new List<SecretExitEntry>();
+        var unmatchedAfter = new List<SecretExitEntry>();
+
+        foreach (var exit in distinct)
+        {
+            var bCnt = GetSecretExitCount(bCounts, exit);
+            var aCnt = GetSecretExitCount(aCounts, exit);
+            if (bCnt > aCnt)
+            {
+                for (var i = 0; i < bCnt - aCnt; i++)
+                {
+                    unmatchedBefore.Add(exit);
+                }
+            }
+            else if (aCnt > bCnt)
+            {
+                for (var i = 0; i < aCnt - bCnt; i++)
+                {
+                    unmatchedAfter.Add(exit);
+                }
+            }
+        }
+
+        var beforeByName = new SortedDictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            var name = unmatchedBefore[bi].Name;
+            if (!beforeByName.TryGetValue(name, out var list))
+            {
+                list = [];
+                beforeByName[name] = list;
+            }
+
+            list.Add(bi);
+        }
+
+        var afterByName = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            var name = unmatchedAfter[ai].Name;
+            if (!afterByName.TryGetValue(name, out var list))
+            {
+                list = [];
+                afterByName[name] = list;
+            }
+
+            list.Add(ai);
+        }
+
+        var pairedBefore = new bool[unmatchedBefore.Count];
+        var pairedAfter = new bool[unmatchedAfter.Count];
+        var modified = new List<SecretExitModification>();
+
+        foreach (var (name, bIndices) in beforeByName)
+        {
+            if (bIndices.Count == 1
+                && afterByName.TryGetValue(name, out var aIndices)
+                && aIndices.Count == 1)
+            {
+                var bi = bIndices[0];
+                var ai = aIndices[0];
+                pairedBefore[bi] = true;
+                pairedAfter[ai] = true;
+                var bSec = unmatchedBefore[bi];
+                var aSec = unmatchedAfter[ai];
+                modified.Add(new SecretExitModification(
+                    bSec,
+                    aSec,
+                    ResolveOptionalItemName(bSec.ItemId, names),
+                    ResolveOptionalItemName(aSec.ItemId, names)));
+            }
+        }
+
+        var removed = new List<SecretExitDiffEntry>();
+        for (var bi = 0; bi < unmatchedBefore.Count; bi++)
+        {
+            if (!pairedBefore[bi])
+            {
+                var s = unmatchedBefore[bi];
+                removed.Add(new SecretExitDiffEntry(s, ResolveOptionalItemName(s.ItemId, names)));
+            }
+        }
+
+        var added = new List<SecretExitDiffEntry>();
+        for (var ai = 0; ai < unmatchedAfter.Count; ai++)
+        {
+            if (!pairedAfter[ai])
+            {
+                var s = unmatchedAfter[ai];
+                added.Add(new SecretExitDiffEntry(s, ResolveOptionalItemName(s.ItemId, names)));
+            }
+        }
+
+        return new SecretExitListDiff(added, removed, modified);
+    }
+
+    private static List<SecretExitEntry> FilterSecretExits(
+        IReadOnlyList<SecretExitEntry> exits,
+        TemplateSubtreeFilter filter)
+    {
+        if (!filter.IsActive)
+        {
+            return [.. exits];
+        }
+
+        var result = new List<SecretExitEntry>();
+        foreach (var s in exits)
+        {
+            if (s.ItemId is { } id && filter.Contains(id))
+            {
+                result.Add(s);
+            }
+        }
+
+        return result;
+    }
+
+    private static List<(SecretExitEntry Exit, int Count)> CountSecretExitMultiset(
+        List<SecretExitEntry> exits,
+        List<SecretExitEntry> distinctAccumulator)
+    {
+        var counts = new List<(SecretExitEntry Exit, int Count)>();
+        foreach (var raw in exits)
+        {
+            var canonical = raw with
+            {
+                ExfiltrationTime = LoaderJsonHelpers.RoundCanonical(raw.ExfiltrationTime),
+                ExfiltrationTimePvE = LocationReader.RoundNullableCanonical(raw.ExfiltrationTimePvE),
+            };
+            var idx = counts.FindIndex(x => SecretExitsSemanticallyEqual(x.Exit, canonical));
+            if (idx >= 0)
+            {
+                counts[idx] = (counts[idx].Exit, counts[idx].Count + 1);
+            }
+            else
+            {
+                counts.Add((canonical, 1));
+                if (!distinctAccumulator.Any(d => SecretExitsSemanticallyEqual(d, canonical)))
+                {
+                    distinctAccumulator.Add(canonical);
+                }
+            }
+        }
+
+        return counts;
+    }
+
+    private static int GetSecretExitCount(List<(SecretExitEntry Exit, int Count)> counts, SecretExitEntry target)
+    {
+        foreach (var (exit, count) in counts)
+        {
+            if (SecretExitsSemanticallyEqual(exit, target))
+            {
+                return count;
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool SecretExitsSemanticallyEqual(SecretExitEntry a, SecretExitEntry b) =>
+        string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+        && a.ItemId == b.ItemId
+        && a.EligibleForPmc == b.EligibleForPmc
+        && a.EligibleForScav == b.EligibleForScav
+        && NumericDiffMath.FloatsEqual(a.ExfiltrationTime, b.ExfiltrationTime)
+        && NumericDiffMath.NullableFloatsEqual(a.ExfiltrationTimePvE, b.ExfiltrationTimePvE)
+        && a.EventAvailable == b.EventAvailable;
+
+    private static string? ResolveOptionalItemName(MongoId? itemId, DiffNameResolver names) =>
+        itemId is { } id ? names.GetItemName(id) : null;
 
     internal static MongoIdSetDiff DiffMongoIdSets(
         IReadOnlyList<MongoId> beforeList,
@@ -740,6 +1542,21 @@ public static class LocationsDiffEngine
             return true;
         }
 
+        foreach (var modeItems in loc.Base.AccessRequirements.Values)
+        {
+            if (modeItems.Keys.Any(filter.Contains))
+            {
+                return true;
+            }
+        }
+
+        if (loc.Extracts.Exits.Any(e => e.RequiredItemId is { } id && filter.Contains(id))
+            || loc.Extracts.SecretExits.Any(s => s.ItemId is { } id && filter.Contains(id))
+            || loc.Extracts.AllExtracts.Any(e => e.RequiredItemId is { } id && filter.Contains(id)))
+        {
+            return true;
+        }
+
         foreach (var (cid, pool) in loc.StaticLoot)
         {
             if (filter.Contains(cid) || pool.ItemsByTpl.Keys.Any(filter.Contains))
@@ -944,6 +1761,9 @@ public static class LocationsDiffEngine
     }
 
     private static string FormatBool(bool value) => value ? "true" : "false";
+
+    private static string? FormatNullableInt(int? value) =>
+        value?.ToString(CultureInfo.InvariantCulture);
 
     private static string? FormatNullableDouble(double? value) =>
         value?.ToString("G", CultureInfo.InvariantCulture);

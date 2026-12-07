@@ -52,7 +52,8 @@ public sealed class ScaffoldSmokeTests
         var output = stdout.ToString();
         Assert.Contains("snapshot", output, StringComparison.Ordinal);
         Assert.Contains("diff", output, StringComparison.Ordinal);
-        Assert.Contains("schemaVersion: 1", output, StringComparison.Ordinal);
+        Assert.Contains("hideout,globals,bots", output, StringComparison.Ordinal);
+        Assert.Contains("schemaVersion: 2", output, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -63,10 +64,11 @@ public sealed class ScaffoldSmokeTests
 
         var exitCode = Program.Run(["--version"], stdout, stderr);
 
-        Assert.Equal(1, SchemaConstants.CurrentSchemaVersion);
+        Assert.Equal(2, SchemaConstants.CurrentSchemaVersion);
+        Assert.Equal(1, SchemaConstants.MinSupportedWatchProfileSchemaVersion);
         Assert.Equal(0, exitCode);
         Assert.Empty(stderr.ToString());
-        Assert.Contains("schemaVersion: 1", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains("schemaVersion: 2", stdout.ToString(), StringComparison.Ordinal);
     }
 
     [Theory]

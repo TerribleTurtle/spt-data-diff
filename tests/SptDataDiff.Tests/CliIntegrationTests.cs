@@ -28,7 +28,7 @@ public sealed class CliIntegrationTests
             var (snapExit1, snapOut1, snapErr1) = RunCli("snapshot", beforeDir, beforeSnap);
             Assert.Equal(0, snapExit1);
             Assert.Empty(snapErr1);
-            Assert.Contains("schemaVersion: 1", snapOut1, StringComparison.Ordinal);
+            Assert.Contains("schemaVersion: 2", snapOut1, StringComparison.Ordinal);
             Assert.True(File.Exists(beforeSnap));
 
             // 2. snapshot afterDir --out afterSnap (exit 0)
@@ -49,7 +49,7 @@ public sealed class CliIntegrationTests
             Assert.Empty(s2dErr);
             Assert.Equal(d2dOut, s2dOut);
 
-            // 5. snap <-> snap with --format json --out report.json --exit-code -> 0
+            // 5. snap <-> snap with --format json --out report.json --exit-code -> 0 + concise stdout summary
             var (s2sExit, s2sOut, s2sErr) = RunCli(
                 "diff",
                 beforeSnap,
@@ -61,11 +61,32 @@ public sealed class CliIntegrationTests
                 "--exit-code");
             Assert.Equal(0, s2sExit);
             Assert.Empty(s2sErr);
-            Assert.Empty(s2sOut);
+            Assert.Contains("Wrote JSON report (schemaVersion: 2)", s2sOut, StringComparison.Ordinal);
+            Assert.Contains(jsonOutPath, s2sOut, StringComparison.Ordinal);
+            Assert.Contains("Status: No changes detected.", s2sOut, StringComparison.Ordinal);
+            Assert.Contains("Game Sections: 0/9 section(s) changed.", s2sOut, StringComparison.Ordinal);
             Assert.True(File.Exists(jsonOutPath));
 
             using var jsonDoc = JsonDocument.Parse(File.ReadAllText(jsonOutPath, Encoding.UTF8));
-            Assert.Equal(1, jsonDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(2, jsonDoc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(jsonDoc.RootElement.TryGetProperty("hideout", out _));
+            Assert.True(jsonDoc.RootElement.TryGetProperty("globals", out _));
+            Assert.True(jsonDoc.RootElement.TryGetProperty("bots", out _));
+
+            // 5b. --section hideout,globals,bots filters strictly to the 3 new sections
+            var (tier2Exit, tier2Md, tier2Err) = RunCli(
+                "diff",
+                beforeSnap,
+                afterSnap,
+                "--section",
+                "hideout,globals,bots",
+                "--exit-code");
+            Assert.Equal(0, tier2Exit);
+            Assert.Empty(tier2Err);
+            Assert.DoesNotContain("| Items |", tier2Md, StringComparison.Ordinal);
+            Assert.Contains("| Hideout | No changes |", tier2Md, StringComparison.Ordinal);
+            Assert.Contains("| Globals | No changes |", tier2Md, StringComparison.Ordinal);
+            Assert.Contains("| Bots | No changes |", tier2Md, StringComparison.Ordinal);
 
             // 6. Safety: writing inside an input SPT_Data directory or overwriting an input snapshot exits 2
             var (insideSptExit, _, insideSptErr) = RunCli("snapshot", beforeDir, Path.Combine(beforeDir, "nested.json.gz"));
@@ -216,6 +237,27 @@ public sealed class CliIntegrationTests
     [InlineData("init", "--out", "   ")]
     [InlineData("init", "--out", "a.jsonc", "-o", "b.jsonc")]
     [InlineData("init", "--force=notabool")]
+    [InlineData("diff", "a", "b", "--impact-only")]
+    [InlineData("diff", "a", "b", "-s", "impact")]
+    [InlineData("diff", "a", "b", "-s", "impact,items")]
+    [InlineData("diff", "a", "b", "--exit-on-alerts")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--impact-only", "-s", "items")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--impact-only", "-s", "impact,items")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--impact-only=false", "-s", "impact")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--exit-code", "--exit-on-alerts")]
+    [InlineData("check")]
+    [InlineData("check", "only-before")]
+    [InlineData("check", "a", "b", "   ")]
+    [InlineData("check", "a", "b", "c", "extra")]
+    [InlineData("check", "a", "b", "mod_dir", "--watch", "mod.watch.jsonc")]
+    [InlineData("check", "a", "b", "--scan-dir", ".")]
+    [InlineData("check", "a", "b", "--impact-only", "-s", "items")]
+    [InlineData("check", "a", "b", "--impact-only=false", "-s", "impact")]
+    [InlineData("check", "a", "b", "--exit-code=true", "--exit-on-alerts=false")]
+    [InlineData("check", "a", "b", "nonexistent_mod_dir_xyz")]
+    [InlineData("help", "bogus")]
+    [InlineData("--help", "check", "extra")]
+    [InlineData("--version", "extra")]
     public void Invalid_Cli_Arguments_Or_Missing_Paths_Exit_Two_With_Stderr_Message(params string[] args)
     {
         var (exitCode, stdout, stderr) = RunCli(args);
@@ -226,23 +268,36 @@ public sealed class CliIntegrationTests
     }
 
     [Fact]
-    public void Diff_With_Partial_SchemaVersion1_Snapshot_Exits_Two_With_Stderr_Message()
+    public void Diff_With_Legacy_SchemaVersion1_Or_Partial_SchemaVersion2_Snapshot_Exits_Two_With_Actionable_Stderr()
     {
         using var builder = new TestSptDataBuilder();
         var liveDir = builder.BuildDefaultDataset();
-        var partialSnapPath = Path.Combine(builder.RootDirectory, "partial.json.gz");
+        var legacyV1SnapPath = Path.Combine(builder.RootDirectory, "legacy_v1.json.gz");
 
-        using (var fs = File.Create(partialSnapPath))
+        using (var fs = File.Create(legacyV1SnapPath))
         using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest))
         {
             gz.Write(Encoding.UTF8.GetBytes("{\"schemaVersion\":1}"));
         }
 
-        var (exitCode, stdout, stderr) = RunCli("diff", partialSnapPath, liveDir);
+        var (exitCode, stdout, stderr) = RunCli("diff", legacyV1SnapPath, liveDir);
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
         Assert.Contains("Error:", stderr, StringComparison.Ordinal);
+        Assert.Contains("spt-data-diff snapshot <spt-data-dir> <out.json.gz>", stderr, StringComparison.Ordinal);
+
+        var partialV2SnapPath = Path.Combine(builder.RootDirectory, "partial_v2.json.gz");
+        using (var fs = File.Create(partialV2SnapPath))
+        using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest))
+        {
+            gz.Write(Encoding.UTF8.GetBytes("{\"schemaVersion\":2}"));
+        }
+
+        var (exitCode2, stdout2, stderr2) = RunCli("diff", partialV2SnapPath, liveDir);
+        Assert.Equal(2, exitCode2);
+        Assert.Empty(stdout2);
+        Assert.Contains("Error:", stderr2, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -251,6 +306,11 @@ public sealed class CliIntegrationTests
     [InlineData("init", "--help")]
     [InlineData("init", "-h")]
     [InlineData("help", "init")]
+    [InlineData("check", "--help")]
+    [InlineData("check", "-h")]
+    [InlineData("help", "check")]
+    [InlineData("help", "diff")]
+    [InlineData("help", "snapshot")]
     public void Subcommand_Help_Exits_Zero(params string[] args)
     {
         var (exitCode, stdout, stderr) = RunCli(args);
@@ -387,13 +447,13 @@ public sealed class CliIntegrationTests
             var (initExit, initOut, initErr) = RunCli("init", modDir);
             Assert.Equal(0, initExit);
             Assert.Empty(initErr);
-            Assert.Contains("schemaVersion: 1", initOut, StringComparison.Ordinal);
+            Assert.Contains("schemaVersion: 2", initOut, StringComparison.Ordinal);
 
             var expectedWatchPath = Path.Combine(modDir, "mod.watch.jsonc");
             Assert.True(File.Exists(expectedWatchPath));
 
             var loaded = WatchProfileLoader.Load(expectedWatchPath);
-            Assert.Equal(1, loaded.SchemaVersion);
+            Assert.Equal(2, loaded.SchemaVersion);
             Assert.Null(loaded.ExcludeDirs);
             Assert.Single(loaded.ScanDirs);
             Assert.Empty(loaded.WatchedParents);
@@ -515,19 +575,32 @@ public sealed class CliIntegrationTests
             Assert.Contains("directory", slashStderr, StringComparison.OrdinalIgnoreCase);
             Assert.False(Directory.Exists(Path.Combine(tempRoot, "trailing_slash_out")));
 
-            // 5. Cross-drive error on Windows exits 2 without touching target drive
+            // 5. Cross-root / cross-drive init on Windows emits rooted '/'-normalized scanDirs without writing to a nonexistent drive
             if (OperatingSystem.IsWindows())
             {
-                var currentRoot = Path.GetPathRoot(modDir);
-                var otherDriveRoot = string.Equals(currentRoot, "Z:\\", StringComparison.OrdinalIgnoreCase)
-                    ? "Y:\\"
-                    : "Z:\\";
-                var crossDriveOut = Path.Combine(otherDriveRoot, "spt_cross_drive_test", "mod.watch.jsonc");
+                var realCrossRootWatchPath = Path.Combine(tempRoot, "cross_root_profiles", "mod.watch.jsonc");
+                var devicePrefixedOutPath = realCrossRootWatchPath.StartsWith(@"\\", StringComparison.Ordinal)
+                    ? realCrossRootWatchPath
+                    : @"\\?\" + realCrossRootWatchPath;
 
-                var (crossExit, crossStdout, crossStderr) = RunCliInDir(tempRoot, "init", modDir, "--out", crossDriveOut);
-                Assert.Equal(2, crossExit);
-                Assert.Empty(crossStdout);
-                Assert.Contains("different roots", crossStderr, StringComparison.Ordinal);
+                var (crossExit, crossStdout, crossStderr) = RunCliInDir(tempRoot, "init", modDir, "--out", devicePrefixedOutPath);
+                Assert.Equal(0, crossExit);
+                Assert.Empty(crossStderr);
+                Assert.Contains("schemaVersion: 2", crossStdout, StringComparison.Ordinal);
+                Assert.True(File.Exists(realCrossRootWatchPath));
+
+                var expectedRootedScanDir = Path.GetFullPath(modDir).Replace('\\', '/');
+                var crossWatchText = File.ReadAllText(realCrossRootWatchPath, Encoding.UTF8);
+                Assert.Contains($"\"scanDirs\": [\"{expectedRootedScanDir}\"]", crossWatchText, StringComparison.Ordinal);
+
+                var loadedCrossWatch = WatchProfileLoader.Load(realCrossRootWatchPath);
+                Assert.Equal([Path.GetFullPath(modDir)], loadedCrossWatch.ScanDirs);
+
+                var (crossCheckExit, crossCheckOut, crossCheckErr) = RunCli(
+                    "check", liveDir, liveDir, "--watch", realCrossRootWatchPath, "--exit-code");
+                Assert.Equal(0, crossCheckExit);
+                Assert.Empty(crossCheckErr);
+                Assert.Contains("Verified References", crossCheckOut, StringComparison.Ordinal);
             }
 
             // 6. Top-level --help lists 'init'
@@ -544,6 +617,544 @@ public sealed class CliIntegrationTests
             {
                 Directory.Delete(tempRoot, recursive: true);
             }
+        }
+    }
+
+    [Fact]
+    public void Diff_Full_Flag_Expands_Bulk_Rollups_And_LooseLoot_Top25_While_Json_Stays_Lossless_And_Identical()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        var (helpExit, helpOut, helpErr) = RunCli("diff", "--help");
+        Assert.Equal(0, helpExit);
+        Assert.Empty(helpErr);
+        Assert.Contains("--full", helpOut, StringComparison.Ordinal);
+
+        // Add 101 synthetic items to before & after items.json so 100 get RagfairLevelToTrade=0 and 1 outlier gets 4,
+        // plus 28 loose loot spawnpoints on bigmap in afterDir so default Markdown truncates to top 25 movers.
+        var beforeItemsPath = Path.Combine(beforeDir, "database", "templates", "items.json");
+        var afterItemsPath = Path.Combine(afterDir, "database", "templates", "items.json");
+        var beforeItemsObj = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(beforeItemsPath, Encoding.UTF8))!;
+        var afterItemsObj = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(afterItemsPath, Encoding.UTF8))!;
+
+        for (var i = 0; i < 101; i++)
+        {
+            var id = $"10000000000000000000{(0x3000 + i):x4}";
+            var ragfairLevel = i == 100 ? 4 : 0;
+            using var bDoc = JsonDocument.Parse($$"""
+            {
+              "_id": "{{id}}",
+              "_name": "cli_bulk_{{i:D3}}",
+              "_parent": "{{TestSptDataBuilder.MechKeyNodeId}}",
+              "_type": "Item",
+              "_props": { "Weight": 0.1 }
+            }
+            """);
+            using var aDoc = JsonDocument.Parse($$"""
+            {
+              "_id": "{{id}}",
+              "_name": "cli_bulk_{{i:D3}}",
+              "_parent": "{{TestSptDataBuilder.MechKeyNodeId}}",
+              "_type": "Item",
+              "_props": { "Weight": 0.1, "RagfairLevelToTrade": {{ragfairLevel}} }
+            }
+            """);
+            beforeItemsObj[id] = bDoc.RootElement.Clone();
+            afterItemsObj[id] = aDoc.RootElement.Clone();
+        }
+
+        File.WriteAllText(beforeItemsPath, JsonSerializer.Serialize(beforeItemsObj), new UTF8Encoding(false));
+        File.WriteAllText(afterItemsPath, JsonSerializer.Serialize(afterItemsObj), new UTF8Encoding(false));
+
+        var afterLoosePath = Path.Combine(afterDir, "database", "locations", "shoreline", "looseLoot.json");
+        using var looseBaseDoc = JsonDocument.Parse(File.ReadAllText(afterLoosePath, Encoding.UTF8));
+        var spawnpoints = new List<JsonElement>();
+        foreach (var sp in looseBaseDoc.RootElement.GetProperty("spawnpoints").EnumerateArray())
+        {
+            spawnpoints.Add(sp.Clone());
+        }
+
+        for (var i = 0; i < 28; i++)
+        {
+            var id = $"10000000000000000000{(0x3000 + i):x4}";
+            var prob = (0.01 + (i * 0.02)).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            using var spDoc = JsonDocument.Parse($$"""
+            {
+              "probability": {{prob}},
+              "template": {
+                "Id": "sp_extra_{{i:D2}}",
+                "IsAlwaysSpawn": false,
+                "Items": [{ "_id": "e0000000000000000000{{i:x4}}", "_tpl": "{{id}}" }]
+              },
+              "itemDistribution": [{ "composedKey": { "key": "e0000000000000000000{{i:x4}}" }, "relativeProbability": 1 }]
+            }
+            """);
+            spawnpoints.Add(spDoc.RootElement.Clone());
+        }
+
+        var updatedLoose = new Dictionary<string, object?>
+        {
+            ["spawnpoints"] = spawnpoints,
+            ["spawnpointsForced"] = looseBaseDoc.RootElement.GetProperty("spawnpointsForced").Clone(),
+        };
+        File.WriteAllText(afterLoosePath, JsonSerializer.Serialize(updatedLoose), new UTF8Encoding(false));
+
+        var (defExit, defMd, defErr) = RunCli("diff", beforeDir, afterDir);
+        Assert.Equal(0, defExit);
+        Assert.Empty(defErr);
+        Assert.Contains("### Bulk Schema Property Rollups", defMd, StringComparison.Ordinal);
+        Assert.Contains("100 item(s) with only bulk rolled-up property changes omitted", defMd, StringComparison.Ordinal);
+        Assert.Contains("100000000000000000003064", defMd, StringComparison.Ordinal); // outlier index 100 (0x3064)
+        Assert.DoesNotContain("- **cli_bulk_000**", defMd, StringComparison.Ordinal);
+        Assert.Contains("3 more LooseLoot [Added] spawnpoint item(s) omitted", defMd, StringComparison.Ordinal);
+        // Lowest mover i=0 (0x3000, prob 0.01) omitted from top 25; highest mover i=27 (0x301b, prob 0.55) included
+        Assert.DoesNotContain("`100000000000000000003000`): points=", defMd, StringComparison.Ordinal);
+        Assert.Contains("`10000000000000000000301b`): points=", defMd, StringComparison.Ordinal);
+
+        var (fullExit, fullMd, fullErr) = RunCli("diff", beforeDir, afterDir, "--full");
+        Assert.Equal(0, fullExit);
+        Assert.Empty(fullErr);
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.Contains("`100000000000000000003000` [Item]", fullMd, StringComparison.Ordinal);
+        Assert.Contains("`100000000000000000003000`): points=", fullMd, StringComparison.Ordinal);
+
+        var (jsonExit1, jsonDefault, jsonErr1) = RunCli("diff", beforeDir, afterDir, "--format", "json");
+        var (jsonExit2, jsonFull, jsonErr2) = RunCli("diff", beforeDir, afterDir, "--format", "json", "--full");
+        Assert.Equal(0, jsonExit1);
+        Assert.Equal(0, jsonExit2);
+        Assert.Empty(jsonErr1);
+        Assert.Empty(jsonErr2);
+        Assert.Equal(jsonDefault, jsonFull);
+
+        using var reportDoc = JsonDocument.Parse(jsonDefault);
+        Assert.Equal(101, reportDoc.RootElement.GetProperty("items").GetProperty("modified").GetArrayLength());
+        Assert.Equal(1, reportDoc.RootElement.GetProperty("items").GetProperty("bulkPropertyRollups").GetArrayLength());
+    }
+
+    [Fact]
+    public void Cli_Guards_Resolved_DataRoot_Against_DirectDatabase_Overlap_While_Allowing_UserMods_Output()
+    {
+        using var builder = new TestSptDataBuilder();
+        var canonicalDir = builder.BuildDefaultDataset();
+
+        var installRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_install_{Guid.NewGuid():N}");
+        try
+        {
+            var sptDataDir = Path.Combine(installRoot, "SPT_Data");
+            CopyDirRecursive(canonicalDir, sptDataDir);
+            var modDir = Path.Combine(installRoot, "user", "mods", "MyMod");
+            Directory.CreateDirectory(modDir);
+
+            // 1. Passing <SPT_Data>/database directly must STILL block writing into sibling <SPT_Data>/configs
+            var directDatabaseArg = Path.Combine(sptDataDir, "database");
+            var evilConfigOut = Path.Combine(sptDataDir, "configs", "overwritten.json");
+            var (badExit, _, badErr) = RunCli("diff", canonicalDir, directDatabaseArg, "--format", "json", "--out", evilConfigOut);
+            Assert.Equal(2, badExit);
+            Assert.Contains("must not write inside input SPT_Data directory", badErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(evilConfigOut));
+
+            // 2. Passing <installRoot> must allow writing a report inside <installRoot>/user/mods/MyMod (outside SPT_Data)
+            var safeModReportOut = Path.Combine(modDir, "porting-report.md");
+            var (okExit, okOut, okErr) = RunCli("diff", canonicalDir, installRoot, "--out", safeModReportOut);
+            Assert.Equal(0, okExit);
+            Assert.Empty(okErr);
+            Assert.Contains("Wrote Markdown report", okOut, StringComparison.Ordinal);
+            Assert.True(File.Exists(safeModReportOut));
+        }
+        finally
+        {
+            if (Directory.Exists(installRoot))
+            {
+                Directory.Delete(installRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Check_AutoDiscovers_WatchProfile_Defaults_To_ImpactOnly_Gates_AlertsOnly_Prevents_SelfPoisoning_And_Emits_Stderr_ScanWarning()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        // Mutate Dorm206KeyId flea price (+5000 RUB) so global Economy section has changes
+        var pricesPath = Path.Combine(afterDir, "database", "templates", "prices.json");
+        var pricesJson = JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(pricesPath, Encoding.UTF8))!;
+        pricesJson[TestSptDataBuilder.Dorm206KeyId.Value] += 5000;
+        File.WriteAllText(pricesPath, JsonSerializer.Serialize(pricesJson), new UTF8Encoding(false));
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_check_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "my_mod");
+        var dllOnlyDir = Path.Combine(tempRoot, "compiled_dll_mod");
+        var emptyScanDir = Path.Combine(tempRoot, "empty_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+        Directory.CreateDirectory(dllOnlyDir);
+        Directory.CreateDirectory(emptyScanDir);
+
+        try
+        {
+            const string customModId = "10000000000000000000cafe";
+            var modCsPath = Path.Combine(modDir, "src", "Mod.cs");
+            File.WriteAllText(
+                modCsPath,
+                $"public static class ModRefs {{ public const string Gun = \"{TestSptDataBuilder.WeaponItemId}\"; }}\n",
+                new UTF8Encoding(false));
+
+            // 1. Zero-config `check <before> <after>` in workingDirectory scans `.`, omits all 9 game sections,
+            //    and exits 0 under `--exit-code` even though global Economy changed on an unwatched item!
+            var (cleanExit, cleanMd, cleanErr) = RunCliInDir(modDir, "check", beforeDir, afterDir, "--exit-code");
+            Assert.Equal(0, cleanExit);
+            Assert.Empty(cleanErr);
+            Assert.Contains("## Mod Impact", cleanMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("| Items |", cleanMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("## Economy", cleanMd, StringComparison.Ordinal);
+
+            // 2. Add a custom mod ID -> `check` without mod.watch.jsonc flags BrokenId and exits 1 with --exit-code
+            File.WriteAllText(
+                modCsPath,
+                $"public static class ModRefs {{ public const string Gun = \"{TestSptDataBuilder.WeaponItemId}\"; public const string Custom = \"{customModId}\"; }}\n",
+                new UTF8Encoding(false));
+
+            var (brokenExit, brokenMd, brokenErr) = RunCli("check", beforeDir, afterDir, modDir, "--exit-code");
+            Assert.Equal(1, brokenExit);
+            Assert.Empty(brokenErr);
+            Assert.Contains("[BrokenId]", brokenMd, StringComparison.Ordinal);
+
+            // 3. Auto-discover `<mod-dir>/mod.watch.jsonc`: adding customModId to ignoredIds flips exit 1 -> 0 without `--watch`!
+            var autoWatchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            File.WriteAllText(
+                autoWatchPath,
+                $$"""
+                {
+                  "schemaVersion": 2,
+                  "scanDirs": ["./src"],
+                  "ignoredIds": ["{{customModId}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (autoExit, autoJson, autoErr) = RunCliInDir(
+                modDir, "check", beforeDir, afterDir, "--format", "json", "--exit-code");
+            Assert.Equal(0, autoExit);
+            Assert.Empty(autoErr);
+            using (var doc = JsonDocument.Parse(autoJson))
+            {
+                var root = doc.RootElement;
+                Assert.Equal(2, root.GetProperty("schemaVersion").GetInt32());
+                Assert.False(root.TryGetProperty("items", out _));
+                Assert.False(root.TryGetProperty("economy", out _));
+                Assert.Equal(0, root.GetProperty("impact").GetProperty("alerts").GetArrayLength());
+                Assert.Equal(1, root.GetProperty("impact").GetProperty("verifiedIdCount").GetInt32());
+            }
+
+            // 4. Overlap guard protects auto-discovered `<mod-dir>/mod.watch.jsonc` against `-o ./mod.watch.jsonc`,
+            //    and passing a file path as `[mod-dir]` exits 2 with an actionable `--watch` hint!
+            var (watchOverlapExit, _, watchOverlapErr) = RunCliInDir(
+                modDir, "check", beforeDir, afterDir, "-o", "./mod.watch.jsonc");
+            Assert.Equal(2, watchOverlapExit);
+            Assert.Contains("must not overwrite input path", watchOverlapErr, StringComparison.Ordinal);
+
+            var (fileAsDirExit, _, fileAsDirErr) = RunCli("check", beforeDir, afterDir, autoWatchPath);
+            Assert.Equal(2, fileAsDirExit);
+            Assert.Contains("--watch", fileAsDirErr, StringComparison.Ordinal);
+
+            // 4b. `check -s impact,economy --exit-code` includes Economy section while still exiting 0 when 0 mod alerts exist
+            var (checkWithSecExit, checkWithSecMd, checkWithSecErr) = RunCliInDir(
+                modDir, "check", beforeDir, afterDir, "-s", "impact,economy", "--exit-code");
+            Assert.Equal(0, checkWithSecExit);
+            Assert.Empty(checkWithSecErr);
+            Assert.Contains("## Mod Impact", checkWithSecMd, StringComparison.Ordinal);
+            Assert.Contains("## Economy", checkWithSecMd, StringComparison.Ordinal);
+
+            // 5. Self-poisoning defense on `-o ./report.json` (both JSON and Markdown written to a .json path inside scanDirs!)
+            File.WriteAllText(
+                autoWatchPath,
+                $$"""
+                {
+                  "schemaVersion": 2,
+                  "scanDirs": ["."],
+                  "ignoredIds": ["{{customModId}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // Write full 9-section JSON diff (containing Dorm206KeyId!) into modDir/report.json, then re-run `check` with & without `-o ./report.json`
+            var inDirJsonReport = Path.Combine(modDir, "report.json");
+            var (fullWriteExit, fullWriteSummary, fullWriteErr) = RunCliInDir(
+                modDir, "diff", beforeDir, afterDir, "--watch", "./mod.watch.jsonc", "-f", "json", "-o", "./report.json");
+            Assert.Equal(0, fullWriteExit);
+            Assert.Empty(fullWriteErr);
+            Assert.Contains("Wrote JSON report", fullWriteSummary, StringComparison.Ordinal);
+            Assert.Contains("Economy", fullWriteSummary, StringComparison.Ordinal);
+            Assert.Contains(TestSptDataBuilder.Dorm206KeyId.Value, File.ReadAllText(inDirJsonReport, Encoding.UTF8), StringComparison.Ordinal);
+
+            var (rerunNoOutExit, _, rerunNoOutErr) = RunCliInDir(modDir, "check", beforeDir, afterDir, "--exit-code");
+            Assert.Equal(0, rerunNoOutExit);
+            Assert.Empty(rerunNoOutErr);
+
+            // Even if someone wrote Markdown text into `./bad-ext-report.json` (not valid JSON!), passing `-o ./bad-ext-report.json` excludes it via ExcludedOutputFiles!
+            var markdownInJsonExt = Path.Combine(modDir, "bad-ext-report.json");
+            File.WriteAllText(
+                markdownInJsonExt,
+                $"# Stale Markdown in .json file referencing {TestSptDataBuilder.Dorm206KeyId} and 10000000000000000000dead\n",
+                new UTF8Encoding(false));
+
+            var (excludedRerunExit, excludedRerunSummary, excludedRerunErr) = RunCliInDir(
+                modDir, "check", beforeDir, afterDir, "-o", "./bad-ext-report.json", "--exit-code");
+            Assert.Equal(0, excludedRerunExit);
+            Assert.Empty(excludedRerunErr);
+            Assert.Contains("Wrote Markdown report", excludedRerunSummary, StringComparison.Ordinal);
+            Assert.Contains("0 alert(s)", excludedRerunSummary, StringComparison.Ordinal);
+            File.Delete(markdownInJsonExt);
+
+            // 6. When mod references changed Dorm206KeyId, `-o` prints urgency breakdown to stdout and `--exit-code` returns 1
+            File.WriteAllText(
+                modCsPath,
+                $"public static class ModRefs {{ public const string Key = \"{TestSptDataBuilder.Dorm206KeyId}\"; }}\n",
+                new UTF8Encoding(false));
+            var alertReportOut = Path.Combine(modDir, "alerts.md");
+            var (alertExit, alertSummary, alertErr) = RunCliInDir(
+                modDir, "check", beforeDir, afterDir, "-o", alertReportOut, "--exit-code");
+            Assert.Equal(1, alertExit);
+            Assert.Empty(alertErr);
+            Assert.Contains("Action Required: 0", alertSummary, StringComparison.Ordinal);
+            Assert.Contains("Review Changes:  1", alertSummary, StringComparison.Ordinal);
+            Assert.Contains("Next: Open", alertSummary, StringComparison.Ordinal);
+
+            // 7. Compiled `.dll`-only folder and empty scan folder emit `Warning: ...` to stderr while keeping JSON stdout clean
+            File.WriteAllBytes(Path.Combine(dllOnlyDir, "MyCompiledMod.dll"), [0x4D, 0x5A, 0x90, 0x00]);
+            var (dllExit, dllJson, dllErr) = RunCli("check", beforeDir, afterDir, dllOnlyDir, "-f", "json");
+            Assert.Equal(0, dllExit);
+            Assert.Contains("Warning:", dllErr, StringComparison.Ordinal);
+            Assert.Contains("1 compiled .dll", dllErr, StringComparison.Ordinal);
+            using (var dllDoc = JsonDocument.Parse(dllJson))
+            {
+                Assert.Equal(0, dllDoc.RootElement.GetProperty("impact").GetProperty("scannedFileCount").GetInt32());
+            }
+
+            var (emptyExit, _, emptyErr) = RunCli("check", beforeDir, afterDir, emptyScanDir);
+            Assert.Equal(0, emptyExit);
+            Assert.Contains("Warning: Scanned 0 source or config files", emptyErr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Diff_ImpactOnly_SectionImpact_ExitOnAlerts_And_Contextual_Help_Work_Cleanly()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        // Mutate Dorm206KeyId flea price (+5000 RUB) AND add a new item in Items section
+        var pricesPath = Path.Combine(afterDir, "database", "templates", "prices.json");
+        var pricesJson = JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(pricesPath, Encoding.UTF8))!;
+        pricesJson[TestSptDataBuilder.Dorm206KeyId.Value] += 5000;
+        File.WriteAllText(pricesPath, JsonSerializer.Serialize(pricesJson), new UTF8Encoding(false));
+
+        var tempModDir = Path.Combine(Path.GetTempPath(), $"spt_cli_diff_flags_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempModDir);
+        try
+        {
+            // Mod references unchanged WeaponItemId -> 0 alerts, while Economy has changes
+            var modCs = Path.Combine(tempModDir, "Mod.cs");
+            File.WriteAllText(
+                modCs,
+                $"public static class ModRefs {{ public const string Gun = \"{TestSptDataBuilder.WeaponItemId}\"; }}\n",
+                new UTF8Encoding(false));
+
+            // 1. `diff --scan-dir <dir> --impact-only` == `diff --scan-dir <dir> -s impact` (suppresses all 9 sections)
+            var (impFlagExit, impFlagJson, impFlagErr) = RunCli(
+                "diff", beforeDir, afterDir, "--scan-dir", tempModDir, "--impact-only", "-f", "json", "--exit-code");
+            var (secImpExit, secImpJson, secImpErr) = RunCli(
+                "diff", beforeDir, afterDir, "--scan-dir", tempModDir, "-s", "impact", "-f", "json", "--exit-code");
+            Assert.Equal(0, impFlagExit);
+            Assert.Equal(0, secImpExit);
+            Assert.Empty(impFlagErr);
+            Assert.Empty(secImpErr);
+            Assert.Equal(impFlagJson, secImpJson);
+            using (var impDoc = JsonDocument.Parse(impFlagJson))
+            {
+                Assert.False(impDoc.RootElement.TryGetProperty("economy", out _));
+                Assert.False(impDoc.RootElement.TryGetProperty("items", out _));
+                Assert.True(impDoc.RootElement.TryGetProperty("impact", out _));
+            }
+
+            // 2. `diff --scan-dir <dir> -s impact,economy` includes BOTH Impact and Economy (and omits the other 8 sections)
+            var (comboExit, comboJson, comboErr) = RunCli(
+                "diff", beforeDir, afterDir, "--scan-dir", tempModDir, "-s", "impact,economy", "-f", "json");
+            Assert.Equal(0, comboExit);
+            Assert.Empty(comboErr);
+            using (var comboDoc = JsonDocument.Parse(comboJson))
+            {
+                Assert.True(comboDoc.RootElement.TryGetProperty("impact", out _));
+                Assert.True(comboDoc.RootElement.TryGetProperty("economy", out _));
+                Assert.False(comboDoc.RootElement.TryGetProperty("items", out _));
+            }
+
+            // 3. `--exit-on-alerts` vs `--exit-code` on full 9-section diff:
+            //    When Economy changed on unwatched item: `--exit-code` -> 1, `--exit-on-alerts` -> 0!
+            var (anyDiffExit, _, _) = RunCli("diff", beforeDir, afterDir, "--scan-dir", tempModDir, "--exit-code");
+            var (alertsOnlyCleanExit, _, _) = RunCli("diff", beforeDir, afterDir, "--scan-dir", tempModDir, "--exit-on-alerts");
+            Assert.Equal(1, anyDiffExit);
+            Assert.Equal(0, alertsOnlyCleanExit);
+
+            //    Once Mod.cs references mutated Dorm206KeyId -> `--exit-on-alerts` flips to 1!
+            File.WriteAllText(
+                modCs,
+                $"public static class ModRefs {{ public const string Key = \"{TestSptDataBuilder.Dorm206KeyId}\"; }}\n",
+                new UTF8Encoding(false));
+            var (alertsOnlyHitExit, _, _) = RunCli("diff", beforeDir, afterDir, "--scan-dir", tempModDir, "--exit-on-alerts");
+            Assert.Equal(1, alertsOnlyHitExit);
+
+            // 4. Contextual usage errors & friendly 0-arg overview:
+            //    - `init --unknown` shows `Init options:` without dumping `Diff options:`
+            var (initBadExit, _, initBadErr) = RunCli("init", "--unknown");
+            Assert.Equal(2, initBadExit);
+            Assert.Contains("Init options:", initBadErr, StringComparison.Ordinal);
+            Assert.DoesNotContain("Diff options", initBadErr, StringComparison.Ordinal);
+
+            //    - `check only-one` shows `Check options:` without dumping `Init options:`
+            var (checkBadExit, _, checkBadErr) = RunCli("check", "only-one");
+            Assert.Equal(2, checkBadExit);
+            Assert.Contains("Check options", checkBadErr, StringComparison.Ordinal);
+            Assert.DoesNotContain("Init options:", checkBadErr, StringComparison.Ordinal);
+
+            //    - Trailing directory slash on `diff -o` exits 2 without creating the directory
+            var nonExistentOutDir = Path.Combine(tempModDir, "uncreated_out_dir") + Path.DirectorySeparatorChar;
+            var (slashDiffExit, _, slashDiffErr) = RunCli("diff", beforeDir, afterDir, "-o", nonExistentOutDir);
+            Assert.Equal(2, slashDiffExit);
+            Assert.Contains("directory", slashDiffErr, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(Path.Combine(tempModDir, "uncreated_out_dir")));
+
+            //    - 0-arg invocation prints friendly command + PowerShell quickstart overview without `Error: Missing command.` or full flag dump
+            var (zeroArgExit, zeroArgOut, zeroArgErr) = RunCli();
+            Assert.Equal(2, zeroArgExit);
+            Assert.Empty(zeroArgOut);
+            Assert.Contains("Usage:", zeroArgErr, StringComparison.Ordinal);
+            Assert.Contains("spt-data-diff check", zeroArgErr, StringComparison.Ordinal);
+            Assert.DoesNotContain("Error: Missing command.", zeroArgErr, StringComparison.Ordinal);
+            Assert.DoesNotContain("--min-loot-pct", zeroArgErr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempModDir))
+            {
+                Directory.Delete(tempModDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Check_Skips_Dts_Suppresses_Json_SelfIds_Prints_Summary_Notes_And_Emits_Stderr_SymbolicHint_When_Zero_ReferencedIds()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_wave2_{Guid.NewGuid():N}");
+        var symbolicOnlyModDir = Path.Combine(tempRoot, "symbolic_only_mod");
+        var hybridModDir = Path.Combine(tempRoot, "hybrid_mod");
+        Directory.CreateDirectory(Path.Combine(symbolicOnlyModDir, "types"));
+        Directory.CreateDirectory(Path.Combine(symbolicOnlyModDir, "src"));
+        Directory.CreateDirectory(Path.Combine(hybridModDir, "db"));
+        Directory.CreateDirectory(Path.Combine(hybridModDir, "src"));
+
+        try
+        {
+            // 1. Symbolic-only TS mod (LiveFleaPrices pattern): types/*.d.ts SDK stub with fake hex IDs + src/mod.ts with ConfigTypes.RAGFAIR & ItemTpl.MONEY_ROUBLES (0 literal hex IDs!)
+            File.WriteAllText(
+                Path.Combine(symbolicOnlyModDir, "types", "ItemTpl.d.ts"),
+                "export declare enum ItemTpl { MONEY_ROUBLES = '10000000000000000000dead' }\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(symbolicOnlyModDir, "src", "mod.ts"),
+                "export const cfg = ConfigTypes.RAGFAIR;\nexport const roubles = ItemTpl.MONEY_ROUBLES;\n",
+                new UTF8Encoding(false));
+
+            // JSON stdout stays schema-pure while stderr emits SymbolicReferenceHint because DistinctReferencedIdCount == 0
+            var (symJsonExit, symJsonOut, symJsonErr) = RunCli(
+                "check", beforeDir, afterDir, symbolicOnlyModDir, "-f", "json", "--exit-code");
+            Assert.Equal(0, symJsonExit);
+            Assert.Contains("Hint:", symJsonErr, StringComparison.Ordinal);
+            Assert.Contains("ConfigTypes: 1", symJsonErr, StringComparison.Ordinal);
+            Assert.Contains("ItemTpl: 1", symJsonErr, StringComparison.Ordinal);
+            Assert.Contains("ragfair.json", symJsonErr, StringComparison.Ordinal);
+            using (var symDoc = JsonDocument.Parse(symJsonOut))
+            {
+                var imp = symDoc.RootElement.GetProperty("impact");
+                Assert.Equal(1, imp.GetProperty("scannedFileCount").GetInt32());
+                Assert.Equal(0, imp.GetProperty("distinctReferencedIdCount").GetInt32());
+                Assert.Equal(0, imp.GetProperty("alerts").GetArrayLength());
+            }
+
+            // -o summary also prints Hint on stdout
+            var symReportPath = Path.Combine(tempRoot, "symbolic-report.md");
+            var (symOutExit, symOutSummary, symOutErr) = RunCli(
+                "check", beforeDir, afterDir, symbolicOnlyModDir, "-o", symReportPath, "--exit-code");
+            Assert.Equal(0, symOutExit);
+            Assert.Contains("Hint:", symOutSummary, StringComparison.Ordinal);
+            Assert.Contains("ragfair.json", symOutSummary, StringComparison.Ordinal);
+            Assert.Contains("Hint:", symOutErr, StringComparison.Ordinal);
+
+            // 2. Hybrid mod: custom JSON _id + valid vanilla _tpl + Traders.FENCE symbol (DistinctReferencedIdCount == 1 > 0)
+            File.WriteAllText(
+                Path.Combine(hybridModDir, "db", "assort.json"),
+                $$"""
+                {
+                  "items": [
+                    { "_id": "10000000000000000000cafe", "_tpl": "{{TestSptDataBuilder.WeaponItemId}}" }
+                  ]
+                }
+                """,
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(hybridModDir, "src", "TraderMod.cs"),
+                "public static class TraderMod { public static void Init() { _ = Traders.FENCE; } }\n",
+                new UTF8Encoding(false));
+
+            var hybridReportPath = Path.Combine(tempRoot, "hybrid-report.json");
+            var (hybExit, hybSummary, hybErr) = RunCli(
+                "check", beforeDir, afterDir, hybridModDir, "-f", "json", "-o", hybridReportPath, "--exit-code");
+            Assert.Equal(0, hybExit);
+            Assert.Empty(hybErr);
+            Assert.Contains("1/1 ID(s) verified, 0 alert(s).", hybSummary, StringComparison.Ordinal);
+            Assert.Contains("Suppressed 1 mod-declared JSON self-ID(s)", hybSummary, StringComparison.Ordinal);
+            Assert.Contains("Hint:", hybSummary, StringComparison.Ordinal);
+            Assert.Contains("Traders: 1", hybSummary, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static void CopyDirRecursive(string sourceDir, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+        {
+            File.Copy(file, Path.Combine(destinationDir, Path.GetFileName(file)), overwrite: true);
+        }
+
+        foreach (var subDir in Directory.GetDirectories(sourceDir))
+        {
+            CopyDirRecursive(subDir, Path.Combine(destinationDir, Path.GetFileName(subDir)));
         }
     }
 

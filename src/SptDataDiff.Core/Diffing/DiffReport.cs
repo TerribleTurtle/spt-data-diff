@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SptDataDiff.Core.Impact;
@@ -15,6 +16,9 @@ public sealed record DiffReport(
     LocationsDiffSection? Locations,
     QuestsDiffSection? Quests,
     TradersDiffSection? Traders,
+    HideoutDiffSection? Hideout,
+    GlobalsDiffSection? Globals,
+    BotsDiffSection? Bots,
     ImpactReport? Impact)
 {
     [JsonIgnore]
@@ -24,13 +28,19 @@ public sealed record DiffReport(
         || (Configs?.HasChanges ?? false)
         || (Locations?.HasChanges ?? false)
         || (Quests?.HasChanges ?? false)
-        || (Traders?.HasChanges ?? false);
+        || (Traders?.HasChanges ?? false)
+        || (Hideout?.HasChanges ?? false)
+        || (Globals?.HasChanges ?? false)
+        || (Bots?.HasChanges ?? false);
 
     [JsonIgnore]
     public bool HasActionableAlerts => Impact?.HasAlerts ?? false;
 
     [JsonIgnore]
     public bool HasChangesOrAlerts => HasSectionChanges || HasActionableAlerts;
+
+    [JsonIgnore]
+    public DiffNameResolver? NameResolver { get; init; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<JsonChangeKind>))]
@@ -82,13 +92,42 @@ public sealed record ItemModification(
     IReadOnlyList<ScalarFieldChange> SpineChanges,
     IReadOnlyList<JsonValueChange> PropsChanges);
 
+public sealed record ItemReparentingGroup(
+    MongoId? BeforeParentId,
+    string? BeforeParentDisplayName,
+    MongoId? AfterParentId,
+    string? AfterParentDisplayName,
+    int ItemCount,
+    IReadOnlyList<MongoId> ItemIds);
+
+public sealed record BulkPropertyRollup(
+    string Path,
+    JsonChangeKind Kind,
+    int ItemCount,
+    JsonElement? BeforeValue = null,
+    JsonElement? AfterValue = null,
+    IReadOnlyList<MongoId>? SetAdded = null,
+    IReadOnlyList<MongoId>? SetRemoved = null,
+    IReadOnlyList<MultisetCountDelta>? MultisetDeltas = null);
+
 public sealed record ItemsDiffSection(
     IReadOnlyList<ItemSummaryEntry> Added,
     IReadOnlyList<ItemSummaryEntry> Removed,
-    IReadOnlyList<ItemModification> Modified)
+    IReadOnlyList<ItemModification> Modified,
+    IReadOnlyList<ItemReparentingGroup>? Reparentings = null,
+    IReadOnlyList<BulkPropertyRollup>? BulkPropertyRollups = null)
 {
+    public IReadOnlyList<ItemReparentingGroup> Reparentings { get; init; } = Reparentings ?? [];
+
+    public IReadOnlyList<BulkPropertyRollup> BulkPropertyRollups { get; init; } = BulkPropertyRollups ?? [];
+
     [JsonIgnore]
-    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+    public bool HasChanges =>
+        Added.Count > 0
+        || Removed.Count > 0
+        || Modified.Count > 0
+        || Reparentings.Count > 0
+        || BulkPropertyRollups.Count > 0;
 }
 
 // --- 2. Economy ---
@@ -190,13 +229,39 @@ public sealed record LocationSummaryEntry(
     string DisplayName,
     bool Enabled);
 
+public sealed record AccessRequirementItemEntry(
+    MongoId ItemId,
+    string DisplayName,
+    int Count);
+
+public sealed record AccessRequirementItemModification(
+    MongoId ItemId,
+    string DisplayName,
+    int BeforeCount,
+    int AfterCount);
+
+public sealed record AccessRequirementModeDiff(
+    string Mode,
+    IReadOnlyList<AccessRequirementItemEntry> Added,
+    IReadOnlyList<AccessRequirementItemEntry> Removed,
+    IReadOnlyList<AccessRequirementItemModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
 public sealed record LocationBaseDiff(
     IReadOnlyList<ScalarFieldChange> ScalarChanges,
     MongoIdSetDiff AccessKeys,
-    MongoIdSetDiff AccessKeysPvE)
+    MongoIdSetDiff AccessKeysPvE,
+    IReadOnlyList<AccessRequirementModeDiff> AccessRequirements)
 {
     [JsonIgnore]
-    public bool HasChanges => ScalarChanges.Count > 0 || AccessKeys.HasChanges || AccessKeysPvE.HasChanges;
+    public bool HasChanges =>
+        ScalarChanges.Count > 0
+        || AccessKeys.HasChanges
+        || AccessKeysPvE.HasChanges
+        || AccessRequirements.Count > 0;
 }
 
 public sealed record StaticPoolItemEntry(
@@ -355,6 +420,66 @@ public sealed record StaticContainersDiff(
         || ForcedDeltas.Count > 0;
 }
 
+public sealed record BossSpawnModification(
+    BossSpawnEntry Before,
+    BossSpawnEntry After);
+
+public sealed record BossSpawnsDiff(
+    IReadOnlyList<BossSpawnEntry> Added,
+    IReadOnlyList<BossSpawnEntry> Removed,
+    IReadOnlyList<BossSpawnModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
+public sealed record LocationExitDiffEntry(
+    LocationExitEntry Exit,
+    string? RequiredItemDisplayName);
+
+public sealed record LocationExitModification(
+    LocationExitEntry Before,
+    LocationExitEntry After,
+    string? BeforeRequiredItemDisplayName,
+    string? AfterRequiredItemDisplayName);
+
+public sealed record LocationExitListDiff(
+    IReadOnlyList<LocationExitDiffEntry> Added,
+    IReadOnlyList<LocationExitDiffEntry> Removed,
+    IReadOnlyList<LocationExitModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
+public sealed record SecretExitDiffEntry(
+    SecretExitEntry Exit,
+    string? ItemDisplayName);
+
+public sealed record SecretExitModification(
+    SecretExitEntry Before,
+    SecretExitEntry After,
+    string? BeforeItemDisplayName,
+    string? AfterItemDisplayName);
+
+public sealed record SecretExitListDiff(
+    IReadOnlyList<SecretExitDiffEntry> Added,
+    IReadOnlyList<SecretExitDiffEntry> Removed,
+    IReadOnlyList<SecretExitModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
+public sealed record LocationExtractsDiff(
+    LocationExitListDiff Exits,
+    SecretExitListDiff SecretExits,
+    LocationExitListDiff AllExtracts)
+{
+    [JsonIgnore]
+    public bool HasChanges => Exits.HasChanges || SecretExits.HasChanges || AllExtracts.HasChanges;
+}
+
 public sealed record LocationModification(
     string MapKey,
     string DisplayName,
@@ -362,7 +487,9 @@ public sealed record LocationModification(
     StaticLootDiff? StaticLoot,
     StaticAmmoDiff? StaticAmmo,
     LooseLootDiff? LooseLoot,
-    StaticContainersDiff? StaticContainers)
+    StaticContainersDiff? StaticContainers,
+    BossSpawnsDiff? BossSpawns = null,
+    LocationExtractsDiff? Extracts = null)
 {
     [JsonIgnore]
     public bool HasChanges =>
@@ -370,7 +497,9 @@ public sealed record LocationModification(
         || (StaticLoot?.HasChanges ?? false)
         || (StaticAmmo?.HasChanges ?? false)
         || (LooseLoot?.HasChanges ?? false)
-        || (StaticContainers?.HasChanges ?? false);
+        || (StaticContainers?.HasChanges ?? false)
+        || (BossSpawns?.HasChanges ?? false)
+        || (Extracts?.HasChanges ?? false);
 }
 
 public sealed record LocationsDiffSection(
@@ -390,7 +519,10 @@ public sealed record QuestSummaryEntry(
     MongoId TraderId,
     string TraderDisplayName,
     string LocationDisplayName,
-    string Type);
+    string Type,
+    bool IsStoryQuest = false,
+    MongoId? StoryChapterId = null,
+    string? StoryChapterDisplayName = null);
 
 public sealed record QuestConditionModification(
     string ConditionId,
@@ -434,6 +566,7 @@ public sealed record QuestModification(
     QuestConditionStageDiff AvailableForStart,
     QuestConditionStageDiff AvailableForFinish,
     QuestConditionStageDiff FailConditions,
+    QuestConditionStageDiff AutoStart,
     QuestRewardStageDiff StartedRewards,
     QuestRewardStageDiff SuccessRewards,
     QuestRewardStageDiff FailRewards)
@@ -444,6 +577,7 @@ public sealed record QuestModification(
         || AvailableForStart.HasChanges
         || AvailableForFinish.HasChanges
         || FailConditions.HasChanges
+        || AutoStart.HasChanges
         || StartedRewards.HasChanges
         || SuccessRewards.HasChanges
         || FailRewards.HasChanges;
@@ -572,7 +706,327 @@ public sealed record TradersDiffSection(
     public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
 }
 
-// --- 7. Impact ---
+// --- 7. Hideout ---
+
+public sealed record HideoutAreaSummaryEntry(
+    MongoId Id,
+    int AreaType,
+    string DisplayName,
+    bool Enabled,
+    int StageCount);
+
+public sealed record HideoutStageModification(
+    string StageKey,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges,
+    int AddedRequirementsCount,
+    int RemovedRequirementsCount,
+    int AddedBonusesCount,
+    int RemovedBonusesCount,
+    int AddedImprovementsCount,
+    int RemovedImprovementsCount)
+{
+    [JsonIgnore]
+    public bool HasChanges =>
+        ScalarChanges.Count > 0
+        || AddedRequirementsCount > 0
+        || RemovedRequirementsCount > 0
+        || AddedBonusesCount > 0
+        || RemovedBonusesCount > 0
+        || AddedImprovementsCount > 0
+        || RemovedImprovementsCount > 0;
+}
+
+public sealed record HideoutAreaModification(
+    MongoId Id,
+    int AreaType,
+    string DisplayName,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges,
+    int AddedRequirementsCount,
+    int RemovedRequirementsCount,
+    IReadOnlyList<string> AddedStages,
+    IReadOnlyList<string> RemovedStages,
+    IReadOnlyList<HideoutStageModification> ModifiedStages)
+{
+    [JsonIgnore]
+    public bool HasChanges =>
+        ScalarChanges.Count > 0
+        || AddedRequirementsCount > 0
+        || RemovedRequirementsCount > 0
+        || AddedStages.Count > 0
+        || RemovedStages.Count > 0
+        || ModifiedStages.Count > 0;
+}
+
+public sealed record HideoutRecipeSummaryEntry(
+    MongoId Id,
+    int AreaType,
+    string AreaDisplayName,
+    MongoId EndProduct,
+    string EndProductDisplayName,
+    int Count,
+    double ProductionTime,
+    bool Locked);
+
+public sealed record HideoutRecipeModification(
+    MongoId Id,
+    int AreaType,
+    string AreaDisplayName,
+    MongoId EndProduct,
+    string EndProductDisplayName,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges,
+    int AddedRequirementsCount,
+    int RemovedRequirementsCount)
+{
+    [JsonIgnore]
+    public bool HasChanges =>
+        ScalarChanges.Count > 0
+        || AddedRequirementsCount > 0
+        || RemovedRequirementsCount > 0;
+}
+
+public sealed record HideoutScavRecipeSummaryEntry(
+    MongoId Id,
+    double ProductionTime,
+    IReadOnlyDictionary<string, ScavRecipeProductRange> EndProducts);
+
+public sealed record HideoutScavRecipeModification(
+    MongoId Id,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges,
+    int AddedRequirementsCount,
+    int RemovedRequirementsCount)
+{
+    [JsonIgnore]
+    public bool HasChanges =>
+        ScalarChanges.Count > 0
+        || AddedRequirementsCount > 0
+        || RemovedRequirementsCount > 0;
+}
+
+public sealed record HideoutCustomisationSummaryEntry(
+    MongoId Id,
+    string Kind,
+    string Type,
+    string SystemName,
+    bool IsEnabled,
+    MongoId? ItemId,
+    string? ItemDisplayName,
+    int? AreaTypeId,
+    string? AreaDisplayName);
+
+public sealed record HideoutCustomisationModification(
+    MongoId Id,
+    string Kind,
+    string SystemName,
+    string? ItemDisplayName,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges,
+    int AddedConditionsCount,
+    int RemovedConditionsCount)
+{
+    [JsonIgnore]
+    public bool HasChanges =>
+        ScalarChanges.Count > 0
+        || AddedConditionsCount > 0
+        || RemovedConditionsCount > 0;
+}
+
+public sealed record HideoutDiffSection(
+    IReadOnlyList<JsonValueChange> SettingsChanges,
+    IReadOnlyList<HideoutAreaSummaryEntry> AddedAreas,
+    IReadOnlyList<HideoutAreaSummaryEntry> RemovedAreas,
+    IReadOnlyList<HideoutAreaModification> ModifiedAreas,
+    IReadOnlyList<HideoutRecipeSummaryEntry> AddedRecipes,
+    IReadOnlyList<HideoutRecipeSummaryEntry> RemovedRecipes,
+    IReadOnlyList<HideoutRecipeModification> ModifiedRecipes,
+    IReadOnlyList<HideoutScavRecipeSummaryEntry> AddedScavRecipes,
+    IReadOnlyList<HideoutScavRecipeSummaryEntry> RemovedScavRecipes,
+    IReadOnlyList<HideoutScavRecipeModification> ModifiedScavRecipes,
+    IReadOnlyList<HideoutCustomisationSummaryEntry> AddedCustomisations,
+    IReadOnlyList<HideoutCustomisationSummaryEntry> RemovedCustomisations,
+    IReadOnlyList<HideoutCustomisationModification> ModifiedCustomisations)
+{
+    public static HideoutDiffSection Empty { get; } = new(
+        SettingsChanges: [],
+        AddedAreas: [],
+        RemovedAreas: [],
+        ModifiedAreas: [],
+        AddedRecipes: [],
+        RemovedRecipes: [],
+        ModifiedRecipes: [],
+        AddedScavRecipes: [],
+        RemovedScavRecipes: [],
+        ModifiedScavRecipes: [],
+        AddedCustomisations: [],
+        RemovedCustomisations: [],
+        ModifiedCustomisations: []);
+
+    [JsonIgnore]
+    public bool HasChanges =>
+        SettingsChanges.Count > 0
+        || AddedAreas.Count > 0
+        || RemovedAreas.Count > 0
+        || ModifiedAreas.Count > 0
+        || AddedRecipes.Count > 0
+        || RemovedRecipes.Count > 0
+        || ModifiedRecipes.Count > 0
+        || AddedScavRecipes.Count > 0
+        || RemovedScavRecipes.Count > 0
+        || ModifiedScavRecipes.Count > 0
+        || AddedCustomisations.Count > 0
+        || RemovedCustomisations.Count > 0
+        || ModifiedCustomisations.Count > 0;
+}
+
+// --- 8. Globals ---
+
+public sealed record WeaponMasteringModification(
+    string Name,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges,
+    MongoIdSetDiff Templates)
+{
+    [JsonIgnore]
+    public bool HasChanges => ScalarChanges.Count > 0 || Templates.HasChanges;
+}
+
+public sealed record GlobalItemPresetSummaryEntry(
+    MongoId Id,
+    string DisplayName,
+    MongoId? RootTpl,
+    string? RootItemDisplayName);
+
+public sealed record GlobalItemPresetModification(
+    MongoId Id,
+    string DisplayName,
+    MongoId? RootTpl,
+    string? RootItemDisplayName,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges,
+    IReadOnlyList<JsonValueChange> ItemTreeChanges)
+{
+    [JsonIgnore]
+    public bool HasChanges => ScalarChanges.Count > 0 || ItemTreeChanges.Count > 0;
+}
+
+public sealed record BotPresetModification(
+    string Key,
+    IReadOnlyList<JsonValueChange> Changes);
+
+public sealed record WeaponScatteringModification(
+    string Name,
+    IReadOnlyList<ScalarFieldChange> ScalarChanges);
+
+public sealed record GlobalsDiffSection(
+    IReadOnlyList<JsonValueChange> ConfigChanges,
+    IReadOnlyList<WeaponMasteringEntry> AddedMastering,
+    IReadOnlyList<WeaponMasteringEntry> RemovedMastering,
+    IReadOnlyList<WeaponMasteringModification> ModifiedMastering,
+    IReadOnlyList<GlobalItemPresetSummaryEntry> AddedItemPresets,
+    IReadOnlyList<GlobalItemPresetSummaryEntry> RemovedItemPresets,
+    IReadOnlyList<GlobalItemPresetModification> ModifiedItemPresets,
+    IReadOnlyList<string> AddedBotPresets,
+    IReadOnlyList<string> RemovedBotPresets,
+    IReadOnlyList<BotPresetModification> ModifiedBotPresets,
+    IReadOnlyList<WeaponScatteringEntry> AddedWeaponScatterings,
+    IReadOnlyList<WeaponScatteringEntry> RemovedWeaponScatterings,
+    IReadOnlyList<WeaponScatteringModification> ModifiedWeaponScatterings,
+    IReadOnlyList<ScalarFieldChange> LocationInfectionChanges)
+{
+    public static GlobalsDiffSection Empty { get; } = new(
+        ConfigChanges: [],
+        AddedMastering: [],
+        RemovedMastering: [],
+        ModifiedMastering: [],
+        AddedItemPresets: [],
+        RemovedItemPresets: [],
+        ModifiedItemPresets: [],
+        AddedBotPresets: [],
+        RemovedBotPresets: [],
+        ModifiedBotPresets: [],
+        AddedWeaponScatterings: [],
+        RemovedWeaponScatterings: [],
+        ModifiedWeaponScatterings: [],
+        LocationInfectionChanges: []);
+
+    [JsonIgnore]
+    public bool HasChanges =>
+        ConfigChanges.Count > 0
+        || AddedMastering.Count > 0
+        || RemovedMastering.Count > 0
+        || ModifiedMastering.Count > 0
+        || AddedItemPresets.Count > 0
+        || RemovedItemPresets.Count > 0
+        || ModifiedItemPresets.Count > 0
+        || AddedBotPresets.Count > 0
+        || RemovedBotPresets.Count > 0
+        || ModifiedBotPresets.Count > 0
+        || AddedWeaponScatterings.Count > 0
+        || RemovedWeaponScatterings.Count > 0
+        || ModifiedWeaponScatterings.Count > 0
+        || LocationInfectionChanges.Count > 0;
+}
+
+// --- 9. Bots ---
+
+public sealed record BotPoolItemDelta(
+    string PoolKind,
+    string GroupKey,
+    MongoId ItemId,
+    string DisplayName,
+    double? BeforeWeight,
+    double? AfterWeight);
+
+public sealed record BotModSlotDiff(
+    MongoId ParentItemId,
+    string ParentDisplayName,
+    string SlotName,
+    MongoIdSetDiff ModItems);
+
+public sealed record BotTypeSummaryEntry(
+    string BotType,
+    int EquipmentSlotCount,
+    int AmmoCaliberCount,
+    int ModdedParentCount);
+
+public sealed record BotTypeModification(
+    string BotType,
+    IReadOnlyList<ScalarFieldChange> HealthChanges,
+    IReadOnlyList<JsonValueChange> ExperienceChanges,
+    IReadOnlyList<ScalarFieldChange> ChanceChanges,
+    IReadOnlyList<BotPoolItemDelta> PoolChanges,
+    IReadOnlyList<BotModSlotDiff> ModChanges,
+    IReadOnlyList<ScalarFieldChange> GenerationWeightChanges,
+    IReadOnlyList<ScalarFieldChange> SkillChanges)
+{
+    [JsonIgnore]
+    public bool HasChanges =>
+        HealthChanges.Count > 0
+        || ExperienceChanges.Count > 0
+        || ChanceChanges.Count > 0
+        || PoolChanges.Count > 0
+        || ModChanges.Count > 0
+        || GenerationWeightChanges.Count > 0
+        || SkillChanges.Count > 0;
+}
+
+public sealed record BotsDiffSection(
+    IReadOnlyList<JsonValueChange> CoreChanges,
+    IReadOnlyList<BotTypeSummaryEntry> AddedTypes,
+    IReadOnlyList<BotTypeSummaryEntry> RemovedTypes,
+    IReadOnlyList<BotTypeModification> ModifiedTypes)
+{
+    public static BotsDiffSection Empty { get; } = new(
+        CoreChanges: [],
+        AddedTypes: [],
+        RemovedTypes: [],
+        ModifiedTypes: []);
+
+    [JsonIgnore]
+    public bool HasChanges =>
+        CoreChanges.Count > 0
+        || AddedTypes.Count > 0
+        || RemovedTypes.Count > 0
+        || ModifiedTypes.Count > 0;
+}
+
+// --- 10. Impact ---
 
 [JsonConverter(typeof(JsonStringEnumConverter<ImpactAlertKind>))]
 public enum ImpactAlertKind
@@ -581,6 +1035,7 @@ public enum ImpactAlertKind
     Removed,
     Modified,
     NewWatchedDescendant,
+    Reparented,
 }
 
 public sealed record SourceProvenance(
@@ -610,4 +1065,29 @@ public sealed record ImpactReport(
 {
     [JsonIgnore]
     public bool HasAlerts => Alerts.Count > 0;
+
+    [JsonIgnore]
+    public int ConfiguredScanDirCount { get; init; }
+
+    [JsonIgnore]
+    public int SkippedDllCount { get; init; }
+
+    [JsonIgnore]
+    public int SkippedGeneratedFileCount { get; init; }
+
+    [JsonIgnore]
+    public int SuppressedModDeclaredIdCount { get; init; }
+
+    [JsonIgnore]
+    public string? SymbolicReferenceHint { get; init; }
+
+    [JsonIgnore]
+    public string? ScanWarning =>
+        ConfiguredScanDirCount > 0 && ScannedFileCount == 0
+            ? SkippedDllCount > 0
+                ? string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Scanned 0 source or config files (skipped {SkippedDllCount} compiled .dll binary file(s)). Compiled .dll binaries cannot be scanned for MongoIds; point at your mod's source directory instead.")
+                : "Scanned 0 source or config files in the configured scan directory. Verify the path points to your mod's source or config files."
+            : null;
 }

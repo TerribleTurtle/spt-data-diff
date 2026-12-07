@@ -14,7 +14,10 @@ public sealed record UnslicedDiffState(
     ConfigsDiffSection Configs,
     LocationsDiffSection Locations,
     QuestsDiffSection Quests,
-    TradersDiffSection Traders);
+    TradersDiffSection Traders,
+    HideoutDiffSection Hideout,
+    GlobalsDiffSection Globals,
+    BotsDiffSection Bots);
 
 public static class SptDiffEngine
 {
@@ -41,7 +44,10 @@ public static class SptDiffEngine
             Configs: ConfigsDiffEngine.Diff(before, after, unfiltered),
             Locations: LocationsDiffEngine.Diff(before, after, unfiltered, names, opts),
             Quests: QuestsDiffEngine.Diff(before, after, unfiltered, names),
-            Traders: TradersDiffEngine.Diff(before, after, unfiltered, names));
+            Traders: TradersDiffEngine.Diff(before, after, unfiltered, names),
+            Hideout: HideoutDiffEngine.Diff(before, after, unfiltered, names),
+            Globals: GlobalsDiffEngine.Diff(before, after, unfiltered, names),
+            Bots: BotsDiffEngine.Diff(before, after, unfiltered, names));
     }
 
     public static DiffReport Diff(
@@ -122,6 +128,24 @@ public static class SptDiffEngine
                 : TradersDiffEngine.Diff(before, after, filter, names))
             : null;
 
+        HideoutDiffSection? hideout = effectiveOpts.IncludesSection(DiffSectionKind.Hideout)
+            ? (!filter.IsActive && unsliced is not null
+                ? unsliced.Hideout
+                : HideoutDiffEngine.Diff(before, after, filter, names))
+            : null;
+
+        GlobalsDiffSection? globals = effectiveOpts.IncludesSection(DiffSectionKind.Globals)
+            ? (!filter.IsActive && unsliced is not null
+                ? unsliced.Globals
+                : GlobalsDiffEngine.Diff(before, after, filter, names))
+            : null;
+
+        BotsDiffSection? bots = effectiveOpts.IncludesSection(DiffSectionKind.Bots)
+            ? (!filter.IsActive && unsliced is not null
+                ? unsliced.Bots
+                : BotsDiffEngine.Diff(before, after, filter, names))
+            : null;
+
         ImpactReport? impact = unsliced is not null
             ? ImpactAnalyzer.Analyze(unsliced, effectiveOpts)
             : null;
@@ -136,6 +160,12 @@ public static class SptDiffEngine
             Locations: locations,
             Quests: quests,
             Traders: traders,
-            Impact: impact);
+            Hideout: hideout,
+            Globals: globals,
+            Bots: bots,
+            Impact: impact)
+        {
+            NameResolver = names,
+        };
     }
 }

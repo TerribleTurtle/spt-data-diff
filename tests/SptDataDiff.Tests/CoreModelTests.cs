@@ -1,6 +1,11 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using SptDataDiff.Core;
+using SptDataDiff.Core.Diffing;
+using SptDataDiff.Core.Impact;
 using SptDataDiff.Core.Models;
+using SptDataDiff.Core.Rendering;
 using SptDataDiff.Core.Resolution;
 
 namespace SptDataDiff.Tests;
@@ -45,7 +50,7 @@ public sealed class CoreModelTests
         IReadOnlyDictionary<MongoId, QuestEntry>? quests = null,
         IReadOnlyDictionary<MongoId, TraderEntry>? traders = null) =>
         new(
-            SchemaVersion: 1,
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
             Locales: locales ?? new Dictionary<string, string>(StringComparer.Ordinal),
             Items: items ?? new Dictionary<MongoId, ItemTemplate>(),
             Economy: new EconomySection(
@@ -55,7 +60,10 @@ public sealed class CoreModelTests
             Configs: new Dictionary<string, JsonElement>(StringComparer.Ordinal),
             Locations: locations ?? new Dictionary<string, LocationData>(StringComparer.Ordinal),
             Quests: quests ?? new Dictionary<MongoId, QuestEntry>(),
-            Traders: traders ?? new Dictionary<MongoId, TraderEntry>());
+            Traders: traders ?? new Dictionary<MongoId, TraderEntry>(),
+            Hideout: HideoutSection.Empty,
+            Globals: GlobalsSection.Empty,
+            Bots: BotsSection.Empty);
 
     [Fact]
     public void MongoId_Validates_Normalizes_Compares_And_RoundTrips_Json()
@@ -209,11 +217,43 @@ public sealed class CoreModelTests
         LocationData MakeLoc(string mapKey, string baseId, string rawName) =>
             new(
                 mapKey,
-                new LocationBase(baseId, mapKey, rawName, true, 1.0, 1.0, [], []),
+                new LocationBase(
+                    baseId,
+                    mapKey,
+                    rawName,
+                    true,
+                    false,
+                    false,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    1.0,
+                    1.0,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    [],
+                    [],
+                    new Dictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)),
                 new Dictionary<MongoId, StaticContainerPool>(),
                 new Dictionary<string, IReadOnlyDictionary<MongoId, StaticPoolItem>>(StringComparer.Ordinal),
                 new LooseLootSummary(new Dictionary<MongoId, LooseSpawnSummary>(), new Dictionary<MongoId, ForcedSpawnSummary>()),
-                new StaticContainersSummary([], new Dictionary<MongoId, StaticContainerTplSummary>(), []));
+                new StaticContainersSummary([], new Dictionary<MongoId, StaticContainerTplSummary>(), []),
+                [],
+                LocationExtractsSummary.Empty);
 
         TraderEntry MakeTrader(MongoId id, string nickname) =>
             new(
@@ -245,8 +285,12 @@ public sealed class CoreModelTests
                 false,
                 false,
                 false,
+                false,
+                false,
+                false,
+                null,
                 [],
-                new QuestConditions([], [], []),
+                new QuestConditions([], [], [], []),
                 new QuestRewards([], [], []));
 
         var snapshot = EmptySnapshot(
@@ -328,5 +372,249 @@ public sealed class CoreModelTests
         Assert.Equal("USEC Tier 2", resolver.GetSuitName(suitId));
         Assert.Equal("Welcome to Tarkov", resolver.GetRewardTargetName("Achievement", achTarget.Value));
         Assert.Equal("Summer Field Pants", resolver.GetRewardTargetName("CustomizationDirect", custTarget.Value));
+    }
+
+    [Fact]
+    public void SptNameResolver_Resolves_LocationUnlock_TraderDialogueUnlock_And_CompletableItem_Condition_Targets()
+    {
+        var cassetteItemId = FakeId(70);
+        var unlocalizedItemId = FakeId(71);
+        var traderPrapor = FakeId(72);
+        var traderStoryteller = FakeId(73);
+        var orphanDialogueTrader = FakeId(74);
+        var customsLocId = FakeId(75);
+        var gzHighLocId = FakeId(76);
+        var gzLowLocId = FakeId(77);
+        var orphanLocId = FakeId(78);
+        var storyQuestId = FakeId(79);
+        var orphanChapterId = FakeId(80);
+
+        LocationData MakeLoc(string mapKey, string baseId, string rawName) =>
+            new(
+                mapKey,
+                new LocationBase(
+                    baseId,
+                    mapKey,
+                    rawName,
+                    true,
+                    false,
+                    false,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    1.0,
+                    1.0,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    [],
+                    [],
+                    new Dictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)),
+                new Dictionary<MongoId, StaticContainerPool>(),
+                new Dictionary<string, IReadOnlyDictionary<MongoId, StaticPoolItem>>(StringComparer.Ordinal),
+                new LooseLootSummary(new Dictionary<MongoId, LooseSpawnSummary>(), new Dictionary<MongoId, ForcedSpawnSummary>()),
+                new StaticContainersSummary([], new Dictionary<MongoId, StaticContainerTplSummary>(), []),
+                [],
+                LocationExtractsSummary.Empty);
+
+        TraderEntry MakeTrader(MongoId id, string nickname) =>
+            new(
+                id,
+                new TraderBaseInfo(
+                    nickname,
+                    "RUB",
+                    false,
+                    true,
+                    true,
+                    new TraderItemFilter([], []),
+                    new TraderItemFilter([], []),
+                    [],
+                    null,
+                    null),
+                [],
+                [],
+                []);
+
+        var snapshot = EmptySnapshot(
+            locales: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{cassetteItemId} Name"] = "Encrypted Cassette",
+                [$"{traderPrapor} Nickname"] = "Prapor",
+                [$"{orphanDialogueTrader} Nickname"] = "Radio Operator",
+                [$"{customsLocId} Name"] = "Customs",
+                [$"{gzLowLocId} Name"] = "Ground Zero",
+                [$"{gzHighLocId} Name"] = "Ground Zero",
+                [$"{orphanLocId} Name"] = "Secret Bunker",
+                [$"{storyQuestId} name"] = "Locate the signal tower",
+                [$"{orphanChapterId} Name"] = "Falling Skies",
+            },
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [cassetteItemId] = MakeItem(cassetteItemId, "cassette_01", null),
+                [unlocalizedItemId] = MakeItem(unlocalizedItemId, "transponder_raw", null),
+            },
+            locations: new Dictionary<string, LocationData>(StringComparer.Ordinal)
+            {
+                ["bigmap"] = MakeLoc("bigmap", customsLocId.Value, "Customs"),
+                ["sandbox"] = MakeLoc("sandbox", gzLowLocId.Value, "Sandbox"),
+                ["sandbox_high"] = MakeLoc("sandbox_high", gzHighLocId.Value, "Sandbox"),
+            },
+            quests: new Dictionary<MongoId, QuestEntry>
+            {
+                [storyQuestId] = new QuestEntry(
+                    storyQuestId,
+                    string.Empty,
+                    $"{storyQuestId} name",
+                    traderStoryteller,
+                    customsLocId.Value,
+                    "Exploration",
+                    "Pmc",
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    true,
+                    orphanChapterId,
+                    [],
+                    new QuestConditions([], [], [], []),
+                    new QuestRewards([], [], [])),
+            },
+            traders: new Dictionary<MongoId, TraderEntry>
+            {
+                [traderPrapor] = MakeTrader(traderPrapor, "PraporRaw"),
+                [traderStoryteller] = MakeTrader(traderStoryteller, "Storyteller"),
+            });
+
+        var resolver = new SptNameResolver(snapshot);
+
+        // LocationUnlock resolves via ResolveQuestLocation (including duplicate map disambiguation & orphan locale)
+        Assert.Equal("Customs", resolver.GetRewardTargetName("LocationUnlock", customsLocId.Value));
+        Assert.Equal("Ground Zero (sandbox_high)", resolver.GetRewardTargetName("LocationUnlock", gzHighLocId.Value));
+        Assert.Equal("Secret Bunker", resolver.GetRewardTargetName("LocationUnlock", orphanLocId.Value));
+
+        // TraderDialogueUnlock resolves via GetTraderName when target is a MongoId
+        Assert.Equal("Prapor", resolver.GetRewardTargetName("TraderDialogueUnlock", traderPrapor.Value));
+        Assert.Equal("Storyteller", resolver.GetRewardTargetName("TraderDialogueUnlock", traderStoryteller.Value));
+        Assert.Equal("Radio Operator", resolver.GetRewardTargetName("TraderDialogueUnlock", orphanDialogueTrader.Value));
+
+        // CompletableItem & condition target resolution
+        Assert.Equal("Encrypted Cassette", resolver.GetConditionTargetName("CompletableItem", cassetteItemId.Value));
+        Assert.Equal("transponder_raw", resolver.GetConditionTargetName("CompletableItem", unlocalizedItemId.Value));
+        Assert.Equal("Encrypted Cassette", resolver.GetConditionTargetName("HandoverItem", cassetteItemId.Value));
+        Assert.Equal("Locate the signal tower", resolver.GetConditionTargetName("Quest", storyQuestId.Value));
+        Assert.Equal("Falling Skies", resolver.GetQuestName(orphanChapterId));
+        Assert.Equal("Prapor", resolver.GetConditionTargetName("TraderLoyalty", traderPrapor.Value));
+    }
+
+    [Fact]
+    public void DiffOptions_ImpactOnly_Suppresses_Data_Sections_Attaches_NameResolver_And_Never_Leaks_JsonIgnore_Properties()
+    {
+        var itemId = FakeId(90);
+        var before = EmptySnapshot(
+            locales: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{itemId} Name"] = "Dorm room 206 key",
+            },
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [itemId] = MakeItem(itemId, "key_206", null) with { Width = 1 },
+            });
+        var after = EmptySnapshot(
+            locales: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{itemId} Name"] = "Dorm room 206 key",
+            },
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [itemId] = MakeItem(itemId, "key_206", null) with { Width = 2 },
+            });
+
+        var tempScanDir = Path.Combine(Path.GetTempPath(), $"spt_core_impact_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempScanDir);
+        try
+        {
+            var excludedOutPath = Path.Combine(tempScanDir, "diff-report.json");
+            File.WriteAllText(excludedOutPath, $"{{\"staleId\":\"{FakeId(0xbad9)}\"}}\n", new UTF8Encoding(false));
+
+            var options = new DiffOptions
+            {
+                ImpactOnly = true,
+                ExcludedOutputFiles = [excludedOutPath],
+                ScanDirs = [tempScanDir],
+                WatchProfile = new WatchProfile(
+                    SchemaVersion: 2,
+                    ScanDirs: [],
+                    ExcludeDirs: null,
+                    WatchedParents: [],
+                    WatchedIds: [itemId.Value],
+                    WatchedProps: [],
+                    WatchedConfigs: []),
+            };
+
+            foreach (var section in Enum.GetValues<DiffSectionKind>())
+            {
+                Assert.False(options.IncludesSection(section));
+            }
+
+            var report = SptDiffEngine.Diff(before, after, options);
+
+            Assert.Null(report.Items);
+            Assert.Null(report.Economy);
+            Assert.Null(report.Configs);
+            Assert.Null(report.Locations);
+            Assert.Null(report.Quests);
+            Assert.Null(report.Traders);
+            Assert.Null(report.Hideout);
+            Assert.Null(report.Globals);
+            Assert.Null(report.Bots);
+            Assert.False(report.HasSectionChanges);
+            Assert.True(report.HasActionableAlerts);
+            Assert.True(report.HasChangesOrAlerts);
+
+            Assert.NotNull(report.NameResolver);
+            Assert.Equal("Dorm room 206 key", report.NameResolver!.GetItemName(itemId));
+
+            Assert.NotNull(report.Impact);
+            Assert.Equal(0, report.Impact!.ScannedFileCount);
+            Assert.Equal(1, report.Impact.ConfiguredScanDirCount);
+            Assert.Equal(0, report.Impact.SkippedDllCount);
+            Assert.NotNull(report.Impact.ScanWarning);
+
+            // Positional constructors remain unchanged
+            var positionalImpact = new ImpactReport(0, 0, 0, [], []);
+            Assert.Null(positionalImpact.ScanWarning);
+
+            // Serialized JSON v2 must not leak any [JsonIgnore] body properties
+            var json = JsonDiffRenderer.Render(report);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            Assert.False(root.TryGetProperty("nameResolver", out _));
+            Assert.False(root.TryGetProperty("items", out _));
+
+            var impactEl = root.GetProperty("impact");
+            Assert.False(impactEl.TryGetProperty("configuredScanDirCount", out _));
+            Assert.False(impactEl.TryGetProperty("skippedDllCount", out _));
+            Assert.False(impactEl.TryGetProperty("skippedGeneratedFileCount", out _));
+            Assert.False(impactEl.TryGetProperty("scanWarning", out _));
+            Assert.False(impactEl.TryGetProperty("hasAlerts", out _));
+        }
+        finally
+        {
+            Directory.Delete(tempScanDir, recursive: true);
+        }
     }
 }
