@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using SptDataDiff.Cli;
@@ -139,6 +140,7 @@ public sealed class LiveSptSmokeTests
         var tempSnap416 = Path.Combine(Path.GetTempPath(), $"spt416_xver_{Guid.NewGuid():N}.json.gz");
         var tempSnap50 = Path.Combine(Path.GetTempPath(), $"spt50_xver_{Guid.NewGuid():N}.json.gz");
         var tempReportJson = Path.Combine(Path.GetTempPath(), $"spt_416_50_report_{Guid.NewGuid():N}.json");
+        var tempModDir = Path.Combine(Path.GetTempPath(), $"spt_416_50_mod_{Guid.NewGuid():N}");
 
         try
         {
@@ -232,6 +234,75 @@ public sealed class LiveSptSmokeTests
             Assert.Contains("### Bulk Schema Property Rollups", fullMd, StringComparison.Ordinal);
             Assert.DoesNotContain("pass `--full` to expand", fullMd, StringComparison.Ordinal);
             Assert.True(fullMd.Length > defMd.Length);
+
+            // 6. Live 4.1.6 -> 5.0 `check` Mod Impact caps (< 1,000 lines), Gap 4/5 notes, .d.ts skip, and lossless --full expansion
+            string reparentedId;
+            string[] sampleModifiedIds;
+            using (var diffDoc = JsonDocument.Parse(s2sJson))
+            {
+                var itemsEl = diffDoc.RootElement.GetProperty("items");
+                reparentedId = itemsEl
+                    .GetProperty("reparentings")[0]
+                    .GetProperty("itemIds")[0]
+                    .GetString()!;
+                sampleModifiedIds = itemsEl
+                    .GetProperty("modified")
+                    .EnumerateArray()
+                    .Take(28)
+                    .Select(static el => el.GetProperty("id").GetString()!)
+                    .ToArray();
+            }
+
+            Assert.Equal(28, sampleModifiedIds.Length);
+            Directory.CreateDirectory(Path.Combine(tempModDir, "types"));
+            File.WriteAllText(
+                Path.Combine(tempModDir, "types", "ItemTpl.d.ts"),
+                "export declare const SDK_STUB_ID = \"10000000000000000000dead\";\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(tempModDir, "preset.json"),
+                "{\n  \"_id\": \"10000000000000000000beef\",\n  \"_name\": \"CustomPreset\"\n}\n",
+                new UTF8Encoding(false));
+
+            var csBuilder = new StringBuilder();
+            csBuilder.AppendLine("namespace SyntheticSmokeMod;");
+            csBuilder.AppendLine("public static class Refs {");
+            csBuilder.AppendLine(CultureInfo.InvariantCulture, $"  public const string Rep0 = \"{reparentedId}\";");
+            csBuilder.AppendLine(CultureInfo.InvariantCulture, $"  public const string Rep1 = \"{reparentedId}\";");
+            csBuilder.AppendLine(CultureInfo.InvariantCulture, $"  public const string Rep2 = \"{reparentedId}\";");
+            csBuilder.AppendLine(CultureInfo.InvariantCulture, $"  public const string Rep3 = \"{reparentedId}\";");
+            for (var i = 0; i < 28; i++)
+            {
+                csBuilder.AppendLine(CultureInfo.InvariantCulture, $"  public const string Broken{i:D2} = \"1000000000000000000090{i:x2}\";");
+            }
+
+            for (var i = 0; i < sampleModifiedIds.Length; i++)
+            {
+                csBuilder.AppendLine(CultureInfo.InvariantCulture, $"  public const string Mod{i:D2} = \"{sampleModifiedIds[i]}\";");
+            }
+
+            csBuilder.AppendLine("  public static string Sym => ItemTpl.MONEY_ROUBLES + ConfigTypes.RAGFAIR;");
+            csBuilder.AppendLine("}");
+            File.WriteAllText(Path.Combine(tempModDir, "Mod.cs"), csBuilder.ToString(), new UTF8Encoding(false));
+
+            var (chkDefExit, chkDefMd, chkDefErr) = RunCli("check", tempSnap416, tempSnap50, tempModDir, "--exit-code");
+            Assert.True(chkDefExit == 1, $"Expected exit 1 on actionable alerts, got {chkDefExit}: {chkDefErr}");
+            Assert.DoesNotContain("10000000000000000000dead", chkDefMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("10000000000000000000beef", chkDefMd, StringComparison.Ordinal);
+            Assert.Contains("Suppressed 1 mod-declared JSON self-ID(s) from `BrokenId` checks.", chkDefMd, StringComparison.Ordinal);
+            Assert.Contains("Detected 2 symbolic SPT enum reference(s)", chkDefMd, StringComparison.Ordinal);
+            Assert.Contains("3 more [BrokenId] alert(s) omitted (pass `--full` to expand)", chkDefMd, StringComparison.Ordinal);
+            Assert.Contains($"- **[Reparented]** `{reparentedId}`", chkDefMd, StringComparison.Ordinal);
+            Assert.Contains("(+1 more)", chkDefMd, StringComparison.Ordinal);
+            var chkDefLines = chkDefMd.Split('\n').Length;
+            Assert.True(chkDefLines < 1000, $"Expected default check Markdown < 1,000 lines, got {chkDefLines}.");
+
+            var (chkFullExit, chkFullMd, chkFullErr) = RunCli("check", tempSnap416, tempSnap50, tempModDir, "--full");
+            Assert.True(chkFullExit == 0, $"Full check Markdown failed: {chkFullErr}");
+            Assert.DoesNotContain("omitted", chkFullMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("pass `--full` to expand", chkFullMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("(+1 more)", chkFullMd, StringComparison.Ordinal);
+            Assert.Contains("Mod.cs:6]", chkFullMd, StringComparison.Ordinal);
         }
         finally
         {
@@ -249,11 +320,17 @@ public sealed class LiveSptSmokeTests
             {
                 File.Delete(tempReportJson);
             }
+
+            if (Directory.Exists(tempModDir))
+            {
+                Directory.Delete(tempModDir, recursive: true);
+            }
         }
 
         Assert.False(File.Exists(tempSnap416));
         Assert.False(File.Exists(tempSnap50));
         Assert.False(File.Exists(tempReportJson));
+        Assert.False(Directory.Exists(tempModDir));
     }
 
     private static string? ResolvePwshExecutable()

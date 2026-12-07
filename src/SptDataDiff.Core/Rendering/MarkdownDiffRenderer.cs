@@ -12,6 +12,8 @@ public static class MarkdownDiffRenderer
 {
     public const int DefaultLooseLootMarkdownCap = 25;
     public const int DefaultMarkdownListCap = 25;
+    private const int DefaultImpactAlertDetailsCap = 8;
+    private const int DefaultProvenancePreviewCap = 3;
     private const int DefaultInlineSetPreviewCap = 10;
     private const int DefaultMultisetPreviewCap = 5;
 
@@ -302,6 +304,18 @@ public static class MarkdownDiffRenderer
             sb,
             $"- **Scanned files:** {IntStr(impact.ScannedFileCount)} · **Distinct referenced IDs:** {IntStr(impact.DistinctReferencedIdCount)} · **Verified IDs:** {IntStr(impact.VerifiedIdCount)}");
 
+        if (impact.SuppressedModDeclaredIdCount > 0)
+        {
+            Line(
+                sb,
+                $"- **Note:** Suppressed {IntStr(impact.SuppressedModDeclaredIdCount)} mod-declared JSON self-ID(s) from `BrokenId` checks.");
+        }
+
+        if (impact.SymbolicReferenceHint is { Length: > 0 } symbolicHint)
+        {
+            Line(sb, $"- **Hint:** {EscapeInlineText(symbolicHint)}");
+        }
+
         if (impact.ScanWarning is { Length: > 0 } scanWarning)
         {
             Line(sb);
@@ -334,9 +348,9 @@ public static class MarkdownDiffRenderer
                 .ToArray();
 
             var renderedTier = false;
-            renderedTier = RenderImpactAlertTier(sb, "Action Required", actionRequired, names, renderedTier);
-            renderedTier = RenderImpactAlertTier(sb, "Review Changes", reviewChanges, names, renderedTier);
-            _ = RenderImpactAlertTier(sb, "Informational", informational, names, renderedTier);
+            renderedTier = RenderImpactAlertTier(sb, "Action Required", actionRequired, names, renderedTier, fullMarkdown);
+            renderedTier = RenderImpactAlertTier(sb, "Review Changes", reviewChanges, names, renderedTier, fullMarkdown);
+            _ = RenderImpactAlertTier(sb, "Informational", informational, names, renderedTier, fullMarkdown);
         }
 
         if (impact.VerifiedIds.Count > 0)
@@ -351,7 +365,7 @@ public static class MarkdownDiffRenderer
             {
                 Line(
                     sb,
-                    $"| `{v.Id.Value}` | {EscapeTableCell(FormatEntityKindLabel(v.EntityKind))} | {EscapeTableCell(v.DisplayName)} | {EscapeTableCell(FormatProvenanceList(v.Provenance))} |");
+                    $"| `{v.Id.Value}` | {EscapeTableCell(FormatEntityKindLabel(v.EntityKind))} | {EscapeTableCell(v.DisplayName)} | {EscapeTableCell(FormatProvenanceList(v.Provenance, fullMarkdown))} |");
             }
 
             if (omittedVerified > 0)
@@ -367,7 +381,8 @@ public static class MarkdownDiffRenderer
         string tierTitle,
         ImpactAlert[] alerts,
         DiffNameResolver? names,
-        bool hasPriorTier)
+        bool hasPriorTier,
+        bool fullMarkdown)
     {
         if (alerts.Length == 0)
         {
@@ -382,33 +397,78 @@ public static class MarkdownDiffRenderer
         Line(sb, $"#### {tierTitle} ({IntStr(alerts.Length)})");
         Line(sb);
 
-        foreach (var alert in alerts)
+        foreach (var kindGroup in alerts.GroupBy(static a => a.Kind))
         {
-            var displayName = !string.IsNullOrWhiteSpace(alert.DisplayName)
-                ? alert.DisplayName
-                : MongoId.TryParse(alert.Target, out var targetId) && TryResolveEntityName(targetId, names, out var resolved)
-                    ? resolved
-                    : null;
-            var kindLabel = alert.EntityKind is { Length: > 0 } ek
-                ? FormatEntityKindLabel(ek)
-                : null;
-            var label = displayName is { Length: > 0 }
-                ? $" - {EscapeInlineText(displayName)} ({kindLabel ?? "Unknown"})"
-                : kindLabel is { Length: > 0 }
-                    ? $" ({kindLabel})"
-                    : string.Empty;
-            var prov = FormatProvenanceList(alert.Provenance);
-            Line(sb, $"- **[{alert.Kind}]** `{EscapeInlineCode(alert.Target)}`{label} [{prov}]");
-            foreach (var detail in alert.Details)
+            var kindAlerts = kindGroup.ToArray();
+            var (visibleAlerts, omittedAlerts) = ApplyMarkdownCap(kindAlerts, fullMarkdown);
+            foreach (var alert in visibleAlerts)
             {
-                Line(sb, $"  - {EscapeInlineText(detail)}");
+                var displayName = !string.IsNullOrWhiteSpace(alert.DisplayName)
+                    ? alert.DisplayName
+                    : MongoId.TryParse(alert.Target, out var targetId) && TryResolveEntityName(targetId, names, out var resolved)
+                        ? resolved
+                        : null;
+                var kindLabel = alert.EntityKind is { Length: > 0 } ek
+                    ? FormatEntityKindLabel(ek)
+                    : null;
+                var label = displayName is { Length: > 0 }
+                    ? $" - {EscapeInlineText(displayName)} ({kindLabel ?? "Unknown"})"
+                    : kindLabel is { Length: > 0 }
+                        ? $" ({kindLabel})"
+                        : string.Empty;
+                var prov = FormatProvenanceList(alert.Provenance, fullMarkdown);
+                Line(sb, $"- **[{alert.Kind}]** `{EscapeInlineCode(alert.Target)}`{label} [{prov}]");
+
+                var orderedDetails = OrderImpactAlertDetails(alert.Details);
+                var (visibleDetails, omittedDetails) = ApplyMarkdownCap(
+                    orderedDetails,
+                    fullMarkdown,
+                    cap: DefaultImpactAlertDetailsCap);
+                foreach (var detail in visibleDetails)
+                {
+                    Line(sb, $"  - {EscapeInlineText(detail)}");
+                }
+
+                AppendOmittedBullet(sb, omittedDetails, "detail line(s)", "  ");
+                Line(sb, $"  - **Fix hint:** {FormatAlertFixHint(alert)}");
             }
 
-            Line(sb, $"  - **Fix hint:** {FormatAlertFixHint(alert)}");
+            AppendOmittedBullet(sb, omittedAlerts, $"[{kindGroup.Key}] alert(s)");
         }
 
         return true;
     }
+
+    private static IReadOnlyList<string> OrderImpactAlertDetails(IReadOnlyList<string> details)
+    {
+        if (details.Count <= 1)
+        {
+            return details;
+        }
+
+        var sawLocation = false;
+        var needsReorder = false;
+        for (var i = 0; i < details.Count; i++)
+        {
+            if (IsLocationImpactDetail(details[i]))
+            {
+                sawLocation = true;
+            }
+            else if (sawLocation)
+            {
+                needsReorder = true;
+                break;
+            }
+        }
+
+        return needsReorder
+            ? [.. details.OrderBy(static d => IsLocationImpactDetail(d) ? 1 : 0)]
+            : details;
+    }
+
+    private static bool IsLocationImpactDetail(string detail) =>
+        detail.StartsWith("locations (", StringComparison.Ordinal)
+        || detail.StartsWith("locations:", StringComparison.Ordinal);
 
     private static string FormatAlertFixHint(ImpactAlert alert) =>
         alert.Kind switch
@@ -2869,21 +2929,25 @@ public static class MarkdownDiffRenderer
         return $"{NumStr(pd.Before)} -> {NumStr(pd.After)} RUB ({sign}{NumStr(pd.AbsoluteDelta)} RUB{pctPart})";
     }
 
-    private static string FormatProvenanceList(IReadOnlyList<SourceProvenance> provenance)
+    private static string FormatProvenanceList(IReadOnlyList<SourceProvenance> provenance, bool fullMarkdown)
     {
         if (provenance.Count == 0)
         {
             return "unknown";
         }
 
-        var formatted = provenance
-            .Take(3)
-            .Select(static p => p.Line is { } ln ? $"{p.Source}:{IntStr(ln)}" : p.Source)
-            .ToArray();
+        if (fullMarkdown || provenance.Count <= DefaultProvenancePreviewCap)
+        {
+            return string.Join(
+                ", ",
+                provenance.Select(static p => p.Line is { } ln ? $"{p.Source}:{IntStr(ln)}" : p.Source));
+        }
 
-        return provenance.Count > 3
-            ? $"{string.Join(", ", formatted)} (+{IntStr(provenance.Count - 3)} more)"
-            : string.Join(", ", formatted);
+        var formatted = provenance
+            .Take(DefaultProvenancePreviewCap)
+            .Select(static p => p.Line is { } ln ? $"{p.Source}:{IntStr(ln)}" : p.Source);
+
+        return $"{string.Join(", ", formatted)} (+{IntStr(provenance.Count - DefaultProvenancePreviewCap)} more)";
     }
 
     private static string FormatAddRemoveModStatus(int added, int removed, int modified, string? noun = null)

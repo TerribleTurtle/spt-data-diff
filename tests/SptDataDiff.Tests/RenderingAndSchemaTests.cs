@@ -1293,6 +1293,266 @@ public sealed class RenderingAndSchemaTests
         Assert.Contains("cost ", md, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void MarkdownDiffRenderer_Caps_Impact_Alerts_Per_Kind_Orders_NonLocation_Details_First_Renders_Gap4_And_Gap5_Notes_And_Expands_Under_Full()
+    {
+        var alerts = new List<ImpactAlert>();
+
+        // Action Required: 2 Removed + 28 BrokenId + 2 Reparented = 32 total
+        for (var i = 0; i < 2; i++)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.Removed,
+                FakeId(0x9100 + i).Value,
+                "Item",
+                $"RemovedItem_{i:D2}",
+                [new SourceProvenance("src/Mod.cs", i + 1)],
+                [$"Removed in after snapshot (Item: RemovedItem_{i:D2})."]));
+        }
+
+        for (var i = 0; i < 28; i++)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.BrokenId,
+                FakeId(0x9200 + i).Value,
+                null,
+                null,
+                [new SourceProvenance("src/Mod.cs", 10 + i)],
+                ["Referenced 24-hex MongoId does not exist in before or after snapshot."]));
+        }
+
+        for (var i = 0; i < 2; i++)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.Reparented,
+                FakeId(0x9300 + i).Value,
+                "Customization",
+                $"ReparentedClothing_{i:D2}",
+                [new SourceProvenance("src/Mod.cs", 50 + i)],
+                [$"Customization parent changed: UpperBody -> LowerBody ({i:D2})."]));
+        }
+
+        // Review Changes: 27 Modified alerts; Mod_00 has 12 details (locations sandwiched before hideout/configs) + 5 provenance entries
+        var mod0Details = new[]
+        {
+            "items: _props.Weight: 0.01 -> 0.05",
+            "economy: flea price: 1000 -> 2000 RUB (+1000 RUB, +100%)",
+            "quests (AvailableForFinish): HandoverItem (>=): 1 -> 2",
+            "locations (Customs): staticLoot in Jacket (share 1% -> 2%, weight 10 -> 20)",
+            "locations (Factory): staticLoot in Jacket (share 1% -> 2%, weight 10 -> 20)",
+            "locations (Interchange): staticLoot in Jacket (share 1% -> 2%, weight 10 -> 20)",
+            "locations (Lighthouse): staticLoot in Jacket (share 1% -> 2%, weight 10 -> 20)",
+            "locations (Reserve): staticLoot in Jacket (share 1% -> 2%, weight 10 -> 20)",
+            "locations (Shoreline): staticLoot in Jacket (share 1% -> 2%, weight 10 -> 20)",
+            "locations (Woods): staticLoot in Jacket (share 1% -> 2%, weight 10 -> 20)",
+            "hideout (Workbench): craft recipe added (none -> x1, 3600s)",
+            "configs (item.json): blacklist: added 100000000000000000008000",
+        };
+        var mod0Provenance = new[]
+        {
+            new SourceProvenance("src/A.cs", 1),
+            new SourceProvenance("src/B.cs", 2),
+            new SourceProvenance("src/C.cs", 3),
+            new SourceProvenance("src/D.cs", 4),
+            new SourceProvenance("src/E.cs", 5),
+        };
+        alerts.Add(new ImpactAlert(
+            ImpactAlertKind.Modified,
+            FakeId(0x9400).Value,
+            "Item",
+            "ModifiedItem_00",
+            mod0Provenance,
+            mod0Details));
+
+        // Mod_01 has <= 8 details (3 total), with locations appearing ahead of bots in input
+        alerts.Add(new ImpactAlert(
+            ImpactAlertKind.Modified,
+            FakeId(0x9401).Value,
+            "Item",
+            "ModifiedItem_01",
+            [new SourceProvenance("src/Mod.cs", 71)],
+            [
+                "locations (Streets of Tarkov): looseLoot spawnpoints 1 -> 2 (expectedUnits 0.1 -> 0.2)",
+                "bots (assault): Equipment (TacticalVest) weight 100 -> 150",
+            ]));
+
+        for (var i = 2; i < 27; i++)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.Modified,
+                FakeId(0x9400 + i).Value,
+                "Item",
+                $"ModifiedItem_{i:D2}",
+                [new SourceProvenance("src/Mod.cs", 70 + i)],
+                [$"items: _props.Ergonomics: {i} -> {i + 1}"]));
+        }
+
+        // Informational: 26 NewWatchedDescendant alerts
+        for (var i = 0; i < 26; i++)
+        {
+            alerts.Add(new ImpactAlert(
+                ImpactAlertKind.NewWatchedDescendant,
+                FakeId(0x9500 + i).Value,
+                "Item",
+                $"NewDescItem_{i:D2}",
+                [new SourceProvenance("mod.watch.jsonc", null)],
+                ["New Item added under watched parent 'Key'."]));
+        }
+
+        var verifiedRef = new VerifiedEntityRef(
+            FakeId(0x9600),
+            "ItemSlot",
+            "Custom Rifle (mod_pistol_grip)",
+            [
+                new SourceProvenance("db/a.json", 10),
+                new SourceProvenance("db/b.json", 20),
+                new SourceProvenance("db/c.json", 30),
+                new SourceProvenance("db/d.json", 40),
+            ]);
+
+        var symbolicHint =
+            "Detected 3 symbolic SPT enum reference(s) (ItemTpl: 2, ConfigTypes: 1) in source files. Symbolic enums are not resolved to 24-hex MongoIds; add watchedConfigs (ragfair.json), watchedParents, or watchedIds in mod.watch.jsonc to track those targets.";
+
+        var impact = new ImpactReport(
+            ScannedFileCount: 8,
+            DistinctReferencedIdCount: 86,
+            VerifiedIdCount: 58,
+            VerifiedIds: [verifiedRef],
+            Alerts: alerts)
+        {
+            ConfiguredScanDirCount = 1,
+            SuppressedModDeclaredIdCount = 42,
+            SymbolicReferenceHint = symbolicHint,
+        };
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: null,
+            Locations: null,
+            Quests: null,
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: impact);
+
+        var defaultMd = MarkdownDiffRenderer.Render(report);
+        Assert.DoesNotContain("\r\n", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2014", defaultMd, StringComparison.Ordinal);
+
+        // Gap 4 & Gap 5 diagnostic notes rendered in Mod Impact header
+        Assert.Contains("Suppressed 42 mod-declared JSON self-ID(s) from `BrokenId` checks.", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("Detected 3 symbolic SPT enum reference(s) (ItemTpl: 2, ConfigTypes: 1)", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("ragfair.json", defaultMd, StringComparison.Ordinal);
+
+        // Full tier headings preserve total counts across all kinds in each tier
+        Assert.Contains("#### Action Required (32)", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("#### Review Changes (27)", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("#### Informational (26)", defaultMd, StringComparison.Ordinal);
+
+        // Per-kind 25 cap: BrokenId capped at 25 (3 omitted), while BOTH Removed and BOTH Reparented remain visible!
+        Assert.Contains($"- **[Removed]** `{FakeId(0x9100).Value}`", defaultMd, StringComparison.Ordinal);
+        Assert.Contains($"- **[Removed]** `{FakeId(0x9101).Value}`", defaultMd, StringComparison.Ordinal);
+        Assert.Contains($"- **[BrokenId]** `{FakeId(0x9200 + 24).Value}`", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain($"- **[BrokenId]** `{FakeId(0x9200 + 25).Value}`", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain($"- **[BrokenId]** `{FakeId(0x9200 + 27).Value}`", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("3 more [BrokenId] alert(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+
+        var brokenOmittedIdx = defaultMd.IndexOf("3 more [BrokenId] alert(s) omitted", StringComparison.Ordinal);
+        var reparented0Idx = defaultMd.IndexOf($"- **[Reparented]** `{FakeId(0x9300).Value}`", StringComparison.Ordinal);
+        var reparented1Idx = defaultMd.IndexOf($"- **[Reparented]** `{FakeId(0x9301).Value}`", StringComparison.Ordinal);
+        Assert.True(brokenOmittedIdx > 0);
+        Assert.True(reparented0Idx > brokenOmittedIdx, "Expected [Reparented] alerts to remain visible after capped [BrokenId] alerts.");
+        Assert.True(reparented1Idx > reparented0Idx);
+
+        // Review Changes and Informational each cap at 25 per kind
+        Assert.Contains("ModifiedItem_24", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("ModifiedItem_25", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("2 more [Modified] alert(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+
+        Assert.Contains("NewDescItem_24", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("NewDescItem_25", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("1 more [NewWatchedDescendant] alert(s) omitted (pass `--full` to expand)", defaultMd, StringComparison.Ordinal);
+
+        // Per-alert 8-line detail cap orders all 5 non-locations lines ahead of the 3 kept locations lines (4 omitted)
+        var itemsIdx = defaultMd.IndexOf("  - items: _props.Weight: 0.01 -> 0.05", StringComparison.Ordinal);
+        var econIdx = defaultMd.IndexOf("  - economy: flea price: 1000 -> 2000 RUB", StringComparison.Ordinal);
+        var questIdx = defaultMd.IndexOf("  - quests (AvailableForFinish): HandoverItem (>=): 1 -> 2", StringComparison.Ordinal);
+        var hideoutIdx = defaultMd.IndexOf("  - hideout (Workbench): craft recipe added", StringComparison.Ordinal);
+        var configIdx = defaultMd.IndexOf("  - configs (item.json): blacklist:", StringComparison.Ordinal);
+        var locCustomsIdx = defaultMd.IndexOf("  - locations (Customs):", StringComparison.Ordinal);
+        var locInterchangeIdx = defaultMd.IndexOf("  - locations (Interchange):", StringComparison.Ordinal);
+        var detailOmittedIdx = defaultMd.IndexOf("  - _... 4 more detail line(s) omitted (pass `--full` to expand)._", StringComparison.Ordinal);
+
+        Assert.True(itemsIdx > 0 && econIdx > itemsIdx && questIdx > econIdx && hideoutIdx > questIdx && configIdx > hideoutIdx);
+        Assert.True(locCustomsIdx > configIdx && locInterchangeIdx > locCustomsIdx);
+        Assert.True(detailOmittedIdx > locInterchangeIdx);
+        Assert.DoesNotContain("locations (Lighthouse):", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("locations (Woods):", defaultMd, StringComparison.Ordinal);
+
+        // Mod_01 (<= 8 details) also orders non-locations bots delta ahead of locations delta
+        var botsIdx = defaultMd.IndexOf("  - bots (assault): Equipment (TacticalVest)", StringComparison.Ordinal);
+        var streetsIdx = defaultMd.IndexOf("  - locations (Streets of Tarkov): looseLoot", StringComparison.Ordinal);
+        Assert.True(botsIdx > 0 && streetsIdx > botsIdx);
+
+        // Default provenance truncates > 3 entries
+        Assert.Contains("[src/A.cs:1, src/B.cs:2, src/C.cs:3 (+2 more)]", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("src/E.cs:5", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("db/a.json:10, db/b.json:20, db/c.json:30 (+1 more)", defaultMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("db/d.json:40", defaultMd, StringComparison.Ordinal);
+
+        // --full expands all alerts, details, and provenance lists with ZERO "omitted" or "pass `--full` to expand"
+        var fullMd = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+        Assert.DoesNotContain("\r\n", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2014", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("omitted", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("pass `--full` to expand", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("(+2 more)", fullMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("(+1 more)", fullMd, StringComparison.Ordinal);
+
+        Assert.Contains($"- **[BrokenId]** `{FakeId(0x9200 + 27).Value}`", fullMd, StringComparison.Ordinal);
+        Assert.Contains("ModifiedItem_26", fullMd, StringComparison.Ordinal);
+        Assert.Contains("NewDescItem_25", fullMd, StringComparison.Ordinal);
+        Assert.Contains("locations (Woods): staticLoot in Jacket", fullMd, StringComparison.Ordinal);
+        Assert.Contains("[src/A.cs:1, src/B.cs:2, src/C.cs:3, src/D.cs:4, src/E.cs:5]", fullMd, StringComparison.Ordinal);
+        Assert.Contains("db/a.json:10, db/b.json:20, db/c.json:30, db/d.json:40", fullMd, StringComparison.Ordinal);
+        Assert.Contains("Suppressed 42 mod-declared JSON self-ID(s) from `BrokenId` checks.", fullMd, StringComparison.Ordinal);
+        Assert.Contains("Detected 3 symbolic SPT enum reference(s)", fullMd, StringComparison.Ordinal);
+
+        // When SuppressedModDeclaredIdCount == 0 and SymbolicReferenceHint == null, neither Note nor Hint appears
+        var quietMd = MarkdownDiffRenderer.Render(
+            report with
+            {
+                Impact = impact with { SuppressedModDeclaredIdCount = 0, SymbolicReferenceHint = null },
+            });
+        Assert.DoesNotContain("- **Note:**", quietMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("- **Hint:**", quietMd, StringComparison.Ordinal);
+
+        // JSON stays 100% lossless and schema-valid with zero leaked diagnostic fields
+        var json = JsonDiffRenderer.Render(report);
+        Assert.DoesNotContain("suppressedModDeclaredIdCount", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("symbolicReferenceHint", json, StringComparison.OrdinalIgnoreCase);
+        using (var doc = JsonDocument.Parse(json))
+        {
+            var impactEl = doc.RootElement.GetProperty("impact");
+            Assert.Equal(85, impactEl.GetProperty("alerts").GetArrayLength());
+            var mod0Json = impactEl.GetProperty("alerts").EnumerateArray().First(el => el.GetProperty("target").GetString() == FakeId(0x9400).Value);
+            Assert.Equal(12, mod0Json.GetProperty("details").GetArrayLength());
+            Assert.Equal(5, mod0Json.GetProperty("provenance").GetArrayLength());
+        }
+
+        var pwshExe = ResolvePwshExecutable();
+        if (pwshExe is not null)
+        {
+            var schemaPath = Path.Combine(GetRepoRoot(), "schemas", "diff-report.v2.schema.json");
+            Assert.True(RunPwshTestJson(pwshExe, json, schemaPath, out var schemaErr), $"Impact report failed v2 JSON schema validation: {schemaErr}");
+        }
+    }
+
     private static string? ResolvePwshExecutable()
     {
         var candidates = OperatingSystem.IsWindows()
