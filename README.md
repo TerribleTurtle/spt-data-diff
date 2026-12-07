@@ -62,7 +62,7 @@ spt-data-diff snapshot "C:\SPT_500" "C:\Snapshots\spt_500.json.gz"
 
 ### 3. Optional: Create `mod.watch.jsonc` for custom IDs, item categories & SPT configs
 
-If your mod creates custom 24-hex IDs, modifies whole item categories (like keys or armor plates without hardcoding every hex ID), or reads SPT `configs/*.json` files, initialize a starter [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) in your mod root:
+If your mod creates custom C# or TypeScript 24-hex IDs, modifies whole item categories (like keys or armor plates without hardcoding every hex ID), or reads SPT `configs/*.json` files, initialize a starter [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) in your mod root:
 
 ```powershell
 cd C:\Dev\MyMod
@@ -70,7 +70,7 @@ spt-data-diff init
 spt-data-diff check "C:\SPT_500" "C:\SPT_500" --exit-code
 ```
 
-Running `check` with identical before/after inputs verifies every 24-hex ID in your mod today (`--exit-code` returns `0` when clean or `1` when alerts exist). Add IDs that **your mod defines itself** to `ignoredIds` — never ignore a mistyped BSG or SPT template ID.
+Running `check` with identical before/after inputs verifies every 24-hex ID in your mod today (`--exit-code` returns `0` when clean or `1` when alerts exist). Non-vanilla JSON self-IDs (such as preset or assort `_id`s and custom item/quest keys) are suppressed from `BrokenId` automatically; add custom C# or TypeScript 24-hex IDs to `ignoredIds` (never ignore a mistyped BSG or SPT template ID).
 
 ## Sample Output & Alert Glossary
 
@@ -109,7 +109,7 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
 | Alert Kind | Urgency Tier | What It Means | What To Do |
 |---|---|---|---|
 | `Removed` | **Action Required** | An item, item sub-slot, clothing template, quest, quest condition, story chapter, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
-| `BrokenId` | **Action Required** | A 24-hex ID (or watched config file) does not exist in `<before>` or `<after>` (non-vanilla JSON self-IDs like preset/assort `_id`s and custom item/quest keys are auto-suppressed, while broken `_tpl`, `sell_category`, `target`, and C#/TS literals still alert). | Fix the typo if it meant a vanilla SPT/EFT ID, or add undeclared C#/TS custom IDs to `ignoredIds` in `mod.watch.jsonc`. |
+| `BrokenId` | **Action Required** | A referenced 24-hex ID (or watched config path) does not exist in `<before>` or `<after>`. Non-vanilla JSON self-IDs (`_id`, `id`, `newId`, `customId`, and custom item/quest keys) are auto-suppressed. | Fix the typo if it meant a vanilla SPT/EFT ID, or add custom C#/TS hex IDs to `ignoredIds` in `mod.watch.jsonc`. |
 | `Reparented` | **Action Required** | A watched item or clothing template changed `_parent`, or a watched item exited a `watchedParents` category or gained an intermediate parent node. | Re-check `IsOfBaseclass` / parent-tree filters and slot or outfit compatibility rules. |
 | `Modified` | **Review Changes** | Data changed on a referenced entity, `watchedProps` field, or `watchedConfigs` selector (shown with `before -> after` deltas). | Review the changed stats, clothing properties, prices, quest conditions, loot, or config values to verify your mod's balance and logic still hold. |
 | `NewWatchedDescendant` | **Informational** | New SPT items were added under one of your `watchedParents` categories. | Check whether your mod needs per-item overrides, blacklist rules, or pricing for the new items. |
@@ -131,8 +131,9 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
 }
 ```
 
-- **Scanned files & self-skip:** Relative `scanDirs` resolve from the watch file's folder (cross-drive `init --out` emits rooted paths automatically), strip comments across `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`, universally skip `*.d.ts` stubs, auto-suppress non-vanilla JSON self-IDs from `BrokenId`, and skip the active watch file, `--out` targets, and generated `spt-data-diff` JSON artifacts. If `0` source/config files are found (for example, pointing at a `.dll`-only folder), a warning is emitted to `stderr` and the report; when symbolic `UPPER_SNAKE_CASE` SPT enums (`ItemTpl.*`, `ConfigTypes.*`, etc.) are detected with `0` literal hex IDs, a `Hint:` is also emitted to `stderr`.
-- **Default excluded folders:** Omitting `excludeDirs` (or `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to scan test folders; setting an `excludeDirs` array replaces the defaults).
+- **Scanned files & self-skip:** Relative `scanDirs` resolve from the watch file's folder (cross-drive `init --out` emits rooted paths automatically), strip comments across `.cs`, `.ts`, `.js`, `.json`, `.jsonc`, `.cfg`, `.yml`, `.yaml`, and `.xml`, skip `*.d.ts` TypeScript declaration stubs universally (keeping real `.ts` and `.json` files in `types/`), and ignore the active watch file, `--out` targets, and generated `spt-data-diff` JSON artifacts. Pointing at an empty or `.dll`-only folder emits a warning to `stderr` and the report.
+- **JSON self-IDs & symbolic enum hints:** Non-vanilla JSON identity fields (`_id`, `id`, `Id`, `ID`, `newId`, `NewId`, `customId`, `CustomId`) and custom template keys (`_props`, `_type`, `itemTplToClone`, `newItem`, `QuestName`, `conditions`) are auto-suppressed from `BrokenId`, while vanilla overrides, explicit `watchedIds`, broken `_tpl` / `sell_category` / `target` references, and C#/TS literals stay strict. Comment-stripped `UPPER_SNAKE_CASE` SPT enums (`ItemTpl.*`, `BaseClasses.*`, `Traders.*`, `QuestTpl.*`, `HideoutAreas.*`, `ConfigTypes.*`) surface watch-profile guidance in `-o` summaries and on `stderr` when `0` literal hex IDs are found.
+- **Default excluded folders:** Omitting `excludeDirs` (or `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*` (pass `--include-tests` to scan test folders; setting an `excludeDirs` array replaces the folder defaults while `*.d.ts` stubs remain skipped).
 - **Categories, properties & SPT configs:** `watchedParents` accepts template `_name` category names (such as `"Key"` or `"Headwear"`) or 24-hex parent node IDs; `watchedProps` monitors item fields across scoped items; and `watchedConfigs` monitors `configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]` (auto-normalizing `SPT_Runtime/`, `SPT_Data/`, `Aki_Data/`, `Server/`, `configs/`, and `database/` prefixes across SPT 3.11–5.0+).
 
 ## Power-User `diff`, CI Gating & JSON Schemas
