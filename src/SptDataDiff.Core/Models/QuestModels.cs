@@ -13,6 +13,10 @@ public sealed record QuestEntry(
     bool Restartable,
     bool InstantComplete,
     bool SecretQuest,
+    bool IsStoryQuest,
+    bool NotDisplayedQuest,
+    bool InBufferZoneOnly,
+    MongoId? StoryChapterId,
     IReadOnlyList<string> GameModes,
     QuestConditions Conditions,
     QuestRewards Rewards);
@@ -20,7 +24,8 @@ public sealed record QuestEntry(
 public sealed record QuestConditions(
     IReadOnlyList<QuestCondition> AvailableForStart,
     IReadOnlyList<QuestCondition> AvailableForFinish,
-    IReadOnlyList<QuestCondition> Fail);
+    IReadOnlyList<QuestCondition> Fail,
+    IReadOnlyList<QuestCondition> AutoStart);
 
 public sealed record QuestCondition(
     string Id,

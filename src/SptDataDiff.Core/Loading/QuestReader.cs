@@ -41,19 +41,23 @@ internal static class QuestReader
         "status",
     };
 
-    public static SortedDictionary<MongoId, QuestEntry> ReadQuests(string databaseDir)
+    public static (SortedDictionary<MongoId, QuestEntry> Quests, Dictionary<MongoId, string> EmbeddedEnglishNames) ReadQuests(string databaseDir)
     {
         var questsPath = Path.Combine(databaseDir, "templates", "quests.json");
         var result = new SortedDictionary<MongoId, QuestEntry>();
+        var embeddedEnglishNames = new Dictionary<MongoId, string>();
         if (!File.Exists(questsPath))
         {
-            return result;
+            return (result, embeddedEnglishNames);
         }
+
+        var chapterIds = ReadMainQuestChapterIds(databaseDir);
+        var (noteChapterById, noteChapterByConditionId) = ReadMainQuestNotes(databaseDir, chapterIds);
 
         using var doc = LoaderJsonHelpers.ParseFile(questsPath);
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
         {
-            return result;
+            return (result, embeddedEnglishNames);
         }
 
         foreach (var prop in doc.RootElement.EnumerateObject())
@@ -84,10 +88,25 @@ internal static class QuestReader
             var restartable = LoaderJsonHelpers.ReadOptionalBool(qObj, "restartable") ?? false;
             var instantComplete = LoaderJsonHelpers.ReadOptionalBool(qObj, "instantComplete") ?? false;
             var secretQuest = LoaderJsonHelpers.ReadOptionalBool(qObj, "secretQuest") ?? false;
+            var isStoryQuest = LoaderJsonHelpers.ReadOptionalBool(qObj, "isStoryQuest", caseInsensitive: true) ?? false;
+            var notDisplayedQuest = LoaderJsonHelpers.ReadOptionalBool(qObj, "notDisplayedQuest", caseInsensitive: true) ?? false;
+            var inBufferZoneOnly = LoaderJsonHelpers.ReadOptionalBool(qObj, "inBufferZoneOnly", caseInsensitive: true) ?? false;
             var gameModes = ReadSortedStringArray(qObj, "gameModes") ?? [];
 
             var conditions = ReadConditionsGroup(qObj);
             var rewards = ReadRewardsGroup(qObj);
+            var storyChapterId = ResolveStoryChapterId(
+                questId,
+                qObj,
+                conditions,
+                chapterIds,
+                noteChapterById,
+                noteChapterByConditionId);
+
+            if (ExtractEmbeddedEnglishQuestName(questId, nameLocaleKey, isStoryQuest, conditions, qObj) is { } embeddedName)
+            {
+                embeddedEnglishNames[questId] = embeddedName;
+            }
 
             result[questId] = new QuestEntry(
                 Id: questId,
@@ -100,26 +119,633 @@ internal static class QuestReader
                 Restartable: restartable,
                 InstantComplete: instantComplete,
                 SecretQuest: secretQuest,
+                IsStoryQuest: isStoryQuest,
+                NotDisplayedQuest: notDisplayedQuest,
+                InBufferZoneOnly: inBufferZoneOnly,
+                StoryChapterId: storyChapterId,
                 GameModes: gameModes,
                 Conditions: conditions,
                 Rewards: rewards);
         }
 
-        return result;
+        return (result, embeddedEnglishNames);
     }
+
+    private static HashSet<MongoId> ReadMainQuestChapterIds(string databaseDir)
+    {
+        var path = Path.Combine(databaseDir, "templates", "mainQuests.json");
+        var chapterIds = new HashSet<MongoId>();
+        if (!File.Exists(path))
+        {
+            return chapterIds;
+        }
+
+        using var doc = LoaderJsonHelpers.ParseFile(path);
+        var root = doc.RootElement;
+
+        JsonElement chaptersEl;
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            chaptersEl = root;
+        }
+        else if (root.ValueKind == JsonValueKind.Object
+                 && LoaderJsonHelpers.TryGetPropertyCaseInsensitive(root, "chapters", out chaptersEl))
+        {
+            // Extracted below
+        }
+        else
+        {
+            return chapterIds;
+        }
+
+        if (chaptersEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in chaptersEl.EnumerateArray())
+            {
+                TryAddChapterIdElement(el, fallbackKey: null, chapterIds);
+            }
+        }
+        else if (chaptersEl.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in chaptersEl.EnumerateObject())
+            {
+                TryAddChapterIdElement(prop.Value, prop.Name, chapterIds);
+            }
+        }
+
+        return chapterIds;
+    }
+
+    private static void TryAddChapterIdElement(JsonElement el, string? fallbackKey, HashSet<MongoId> chapterIds)
+    {
+        string? rawId = null;
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            rawId = LoaderJsonHelpers.ReadOptionalString(el, "ChapterId", caseInsensitive: true)
+                ?? LoaderJsonHelpers.ReadOptionalString(el, "id", caseInsensitive: true)
+                ?? LoaderJsonHelpers.ReadOptionalString(el, "_id", caseInsensitive: true)
+                ?? fallbackKey;
+        }
+        else if (el.ValueKind == JsonValueKind.String)
+        {
+            rawId = el.GetString();
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawId) && MongoId.TryParse(rawId.AsSpan().Trim(), out var chapterId))
+        {
+            chapterIds.Add(chapterId);
+        }
+    }
+
+    private static (Dictionary<string, MongoId> ByNoteId, Dictionary<string, MongoId> ByConditionId) ReadMainQuestNotes(
+        string databaseDir,
+        HashSet<MongoId> chapterIds)
+    {
+        var byNoteId = new Dictionary<string, MongoId>(StringComparer.Ordinal);
+        var byConditionId = new Dictionary<string, MongoId>(StringComparer.Ordinal);
+        var path = Path.Combine(databaseDir, "templates", "mainQuestNotes.json");
+        if (!File.Exists(path))
+        {
+            return (byNoteId, byConditionId);
+        }
+
+        using var doc = LoaderJsonHelpers.ParseFile(path);
+        var root = doc.RootElement;
+
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in root.EnumerateArray())
+            {
+                IndexMainQuestNoteElement(el, fallbackNoteId: null, chapterIds, byNoteId, byConditionId);
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (LoaderJsonHelpers.TryGetPropertyCaseInsensitive(root, "notes", out var notesArr)
+                && notesArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in notesArr.EnumerateArray())
+                {
+                    IndexMainQuestNoteElement(el, fallbackNoteId: null, chapterIds, byNoteId, byConditionId);
+                }
+            }
+            else
+            {
+                foreach (var prop in root.EnumerateObject())
+                {
+                    IndexMainQuestNoteElement(prop.Value, prop.Name, chapterIds, byNoteId, byConditionId);
+                }
+            }
+        }
+
+        return (byNoteId, byConditionId);
+    }
+
+    private static void IndexMainQuestNoteElement(
+        JsonElement noteObj,
+        string? fallbackNoteId,
+        HashSet<MongoId> chapterIds,
+        Dictionary<string, MongoId> byNoteId,
+        Dictionary<string, MongoId> byConditionId)
+    {
+        if (noteObj.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var chapterStr = LoaderJsonHelpers.ReadOptionalString(noteObj, "chapterId", caseInsensitive: true);
+        if (string.IsNullOrWhiteSpace(chapterStr) || !MongoId.TryParse(chapterStr.AsSpan().Trim(), out var chapterId))
+        {
+            return;
+        }
+
+        var rawNoteId = LoaderJsonHelpers.ReadOptionalString(noteObj, "id", caseInsensitive: true)
+            ?? LoaderJsonHelpers.ReadOptionalString(noteObj, "_id", caseInsensitive: true)
+            ?? fallbackNoteId;
+        if (!string.IsNullOrWhiteSpace(rawNoteId))
+        {
+            IndexNoteKey(byNoteId, rawNoteId.Trim(), chapterId, chapterIds);
+        }
+
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(noteObj, "conditionIds", out var condIdsEl))
+        {
+            return;
+        }
+
+        if (condIdsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var cEl in condIdsEl.EnumerateArray())
+            {
+                if (cEl.ValueKind == JsonValueKind.String)
+                {
+                    var cid = cEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(cid))
+                    {
+                        IndexNoteKey(byConditionId, cid, chapterId, chapterIds);
+                    }
+                }
+            }
+        }
+        else if (condIdsEl.ValueKind == JsonValueKind.String)
+        {
+            var cid = condIdsEl.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(cid))
+            {
+                IndexNoteKey(byConditionId, cid, chapterId, chapterIds);
+            }
+        }
+    }
+
+    private static void IndexNoteKey(
+        Dictionary<string, MongoId> map,
+        string key,
+        MongoId chapterId,
+        HashSet<MongoId> knownChapters)
+    {
+        AddOrPickPreferredChapter(map, key, chapterId, knownChapters);
+        if (MongoId.TryParse(key, out var normalized))
+        {
+            AddOrPickPreferredChapter(map, normalized.Value, chapterId, knownChapters);
+        }
+    }
+
+    private static void AddOrPickPreferredChapter(
+        Dictionary<string, MongoId> map,
+        string key,
+        MongoId candidate,
+        HashSet<MongoId> knownChapters)
+    {
+        if (!map.TryGetValue(key, out var existing))
+        {
+            map[key] = candidate;
+            return;
+        }
+
+        map[key] = PickPreferredChapter(existing, candidate, knownChapters);
+    }
+
+    private static MongoId PickPreferredChapter(MongoId a, MongoId b, HashSet<MongoId> knownChapters)
+    {
+        if (a == b)
+        {
+            return a;
+        }
+
+        var aKnown = knownChapters.Count > 0 && knownChapters.Contains(a);
+        var bKnown = knownChapters.Count > 0 && knownChapters.Contains(b);
+        if (aKnown != bKnown)
+        {
+            return aKnown ? a : b;
+        }
+
+        return a.CompareTo(b) <= 0 ? a : b;
+    }
+
+    private static MongoId? ResolveStoryChapterId(
+        MongoId questId,
+        JsonElement questObj,
+        QuestConditions conditions,
+        HashSet<MongoId> chapterIds,
+        Dictionary<string, MongoId> noteChapterById,
+        Dictionary<string, MongoId> noteChapterByConditionId)
+    {
+        // (1) questId itself in chapterIds -> questId
+        if (chapterIds.Contains(questId))
+        {
+            return questId;
+        }
+
+        // (2) quest.notes.{Started,Success,Fail} (string or string[]/object[]) -> note.chapterId
+        if (TryResolveChapterFromQuestNotes(questObj, noteChapterById, chapterIds) is { } fromNotes)
+        {
+            return fromNotes;
+        }
+
+        // (3) condition IDs across AvailableForStart/AvailableForFinish/Fail/AutoStart (including counter/visibility) in mainQuestNotes.conditionIds -> note.chapterId
+        if (noteChapterByConditionId.Count > 0)
+        {
+            if (TryResolveChapterFromConditionIds(conditions.AvailableForStart, noteChapterByConditionId) is { } cStart)
+            {
+                return cStart;
+            }
+
+            if (TryResolveChapterFromConditionIds(conditions.AvailableForFinish, noteChapterByConditionId) is { } cFinish)
+            {
+                return cFinish;
+            }
+
+            if (TryResolveChapterFromConditionIds(conditions.Fail, noteChapterByConditionId) is { } cFail)
+            {
+                return cFail;
+            }
+
+            if (TryResolveChapterFromConditionIds(conditions.AutoStart, noteChapterByConditionId) is { } cAuto)
+            {
+                return cAuto;
+            }
+        }
+
+        // (4) Quest-condition target in chapterIds -> target
+        if (chapterIds.Count > 0)
+        {
+            if (TryResolveChapterFromQuestTargets(conditions.AvailableForStart, chapterIds) is { } tStart)
+            {
+                return tStart;
+            }
+
+            if (TryResolveChapterFromQuestTargets(conditions.AvailableForFinish, chapterIds) is { } tFinish)
+            {
+                return tFinish;
+            }
+
+            if (TryResolveChapterFromQuestTargets(conditions.Fail, chapterIds) is { } tFail)
+            {
+                return tFail;
+            }
+
+            if (TryResolveChapterFromQuestTargets(conditions.AutoStart, chapterIds) is { } tAuto)
+            {
+                return tAuto;
+            }
+        }
+
+        return null;
+    }
+
+    private static MongoId? TryResolveChapterFromQuestNotes(
+        JsonElement questObj,
+        Dictionary<string, MongoId> noteChapterById,
+        HashSet<MongoId> chapterIds)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(questObj, "notes", out var notesEl))
+        {
+            return null;
+        }
+
+        if (notesEl.ValueKind == JsonValueKind.Object)
+        {
+            ReadOnlySpan<string> stages = ["Started", "Success", "Fail"];
+            foreach (var stage in stages)
+            {
+                if (LoaderJsonHelpers.TryGetPropertyCaseInsensitive(notesEl, stage, out var stageVal)
+                    && TryResolveChapterFromNoteStageElement(stageVal, noteChapterById, chapterIds) is { } resolved)
+                {
+                    return resolved;
+                }
+            }
+
+            return null;
+        }
+
+        return TryResolveChapterFromNoteStageElement(notesEl, noteChapterById, chapterIds);
+    }
+
+    private static MongoId? TryResolveChapterFromNoteStageElement(
+        JsonElement stageVal,
+        Dictionary<string, MongoId> noteChapterById,
+        HashSet<MongoId> chapterIds)
+    {
+        switch (stageVal.ValueKind)
+        {
+            case JsonValueKind.String:
+                return TryLookupNoteKey(stageVal.GetString(), noteChapterById, out var direct) ? direct : null;
+
+            case JsonValueKind.Object:
+                return TryResolveChapterFromSingleNoteObject(stageVal, noteChapterById);
+
+            case JsonValueKind.Array:
+            {
+                MongoId? best = null;
+                foreach (var item in stageVal.EnumerateArray())
+                {
+                    var candidate = item.ValueKind switch
+                    {
+                        JsonValueKind.String => TryLookupNoteKey(item.GetString(), noteChapterById, out var sCh) ? sCh : (MongoId?)null,
+                        JsonValueKind.Object => TryResolveChapterFromSingleNoteObject(item, noteChapterById),
+                        _ => null,
+                    };
+
+                    if (candidate is { } cid)
+                    {
+                        best = best is { } cur ? PickPreferredChapter(cur, cid, chapterIds) : cid;
+                    }
+                }
+
+                return best;
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private static MongoId? TryResolveChapterFromSingleNoteObject(
+        JsonElement noteRefObj,
+        Dictionary<string, MongoId> noteChapterById)
+    {
+        var refId = LoaderJsonHelpers.ReadOptionalString(noteRefObj, "id", caseInsensitive: true)
+            ?? LoaderJsonHelpers.ReadOptionalString(noteRefObj, "_id", caseInsensitive: true)
+            ?? LoaderJsonHelpers.ReadOptionalString(noteRefObj, "noteId", caseInsensitive: true)
+            ?? LoaderJsonHelpers.ReadOptionalString(noteRefObj, "target", caseInsensitive: true);
+        if (TryLookupNoteKey(refId, noteChapterById, out var mapped))
+        {
+            return mapped;
+        }
+
+        var inlineChapter = LoaderJsonHelpers.ReadOptionalString(noteRefObj, "chapterId", caseInsensitive: true);
+        return !string.IsNullOrWhiteSpace(inlineChapter) && MongoId.TryParse(inlineChapter.AsSpan().Trim(), out var parsed)
+            ? parsed
+            : null;
+    }
+
+    private static bool TryLookupNoteKey(
+        string? rawKey,
+        Dictionary<string, MongoId> map,
+        out MongoId chapterId)
+    {
+        if (!string.IsNullOrWhiteSpace(rawKey))
+        {
+            var trimmed = rawKey.Trim();
+            if (map.TryGetValue(trimmed, out chapterId))
+            {
+                return true;
+            }
+
+            if (MongoId.TryParse(trimmed, out var mid) && map.TryGetValue(mid.Value, out chapterId))
+            {
+                return true;
+            }
+        }
+
+        chapterId = default;
+        return false;
+    }
+
+    private static MongoId? TryResolveChapterFromConditionIds(
+        IReadOnlyList<QuestCondition> conditions,
+        Dictionary<string, MongoId> noteChapterByConditionId)
+    {
+        foreach (var cond in conditions)
+        {
+            if (TryLookupNoteKey(cond.Id, noteChapterByConditionId, out var direct))
+            {
+                return direct;
+            }
+
+            if (TryResolveChapterFromConditionIds(cond.CounterConditions, noteChapterByConditionId) is { } fromCounter)
+            {
+                return fromCounter;
+            }
+
+            if (TryResolveChapterFromConditionIds(cond.VisibilityConditions, noteChapterByConditionId) is { } fromVis)
+            {
+                return fromVis;
+            }
+        }
+
+        return null;
+    }
+
+    private static MongoId? TryResolveChapterFromQuestTargets(
+        IReadOnlyList<QuestCondition> conditions,
+        HashSet<MongoId> chapterIds)
+    {
+        foreach (var cond in conditions)
+        {
+            if (string.Equals(cond.ConditionType, "Quest", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var target in cond.Targets)
+                {
+                    if (MongoId.TryParse(target, out var targetId) && chapterIds.Contains(targetId))
+                    {
+                        return targetId;
+                    }
+                }
+            }
+
+            if (TryResolveChapterFromQuestTargets(cond.CounterConditions, chapterIds) is { } fromCounter)
+            {
+                return fromCounter;
+            }
+
+            if (TryResolveChapterFromQuestTargets(cond.VisibilityConditions, chapterIds) is { } fromVis)
+            {
+                return fromVis;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ExtractEmbeddedEnglishQuestName(
+        MongoId questId,
+        string nameLocaleKey,
+        bool isStoryQuest,
+        QuestConditions conditions,
+        JsonElement questObj)
+    {
+        if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(questObj, "localization", out var locObj)
+            || locObj.ValueKind != JsonValueKind.Object
+            || !LoaderJsonHelpers.TryGetPropertyCaseInsensitive(locObj, "en", out var enObj)
+            || enObj.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var enStrings = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var prop in enObj.EnumerateObject())
+        {
+            if (prop.Value.ValueKind == JsonValueKind.String)
+            {
+                enStrings[prop.Name] = prop.Value.GetString() ?? string.Empty;
+            }
+        }
+
+        if (enStrings.Count == 0)
+        {
+            return null;
+        }
+
+        // (1) non-empty localization.en["<questId> name"] (or NameLocaleKey)
+        if (enStrings.TryGetValue($"{questId.Value} name", out var byIdLower) && !string.IsNullOrWhiteSpace(byIdLower))
+        {
+            return byIdLower;
+        }
+
+        if (!string.IsNullOrWhiteSpace(nameLocaleKey)
+            && enStrings.TryGetValue(nameLocaleKey, out var byLocaleKey)
+            && !string.IsNullOrWhiteSpace(byLocaleKey))
+        {
+            return byLocaleKey;
+        }
+
+        if (enStrings.TryGetValue($"{questId.Value} Name", out var byIdUpper) && !string.IsNullOrWhiteSpace(byIdUpper))
+        {
+            return byIdUpper;
+        }
+
+        // (2) when isStoryQuest == true, first non-empty bare-24-hex objective label in localization.en
+        //     matching sorted AvailableForFinish/AvailableForStart/AutoStart condition IDs,
+        //     or fallback to Ordinal-sorted bare-24-hex keys in localization.en
+        if (!isStoryQuest)
+        {
+            return null;
+        }
+
+        if (TryFindObjectiveLabelInStage(conditions.AvailableForFinish, enStrings, out var finishLabel))
+        {
+            return finishLabel;
+        }
+
+        if (TryFindObjectiveLabelInStage(conditions.AvailableForStart, enStrings, out var startLabel))
+        {
+            return startLabel;
+        }
+
+        if (TryFindObjectiveLabelInStage(conditions.AutoStart, enStrings, out var autoStartLabel))
+        {
+            return autoStartLabel;
+        }
+
+        foreach (var key in enStrings.Keys.Order(StringComparer.Ordinal))
+        {
+            if (IsBare24Hex(key) && !string.IsNullOrWhiteSpace(enStrings[key]))
+            {
+                return enStrings[key];
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryFindObjectiveLabelInStage(
+        IReadOnlyList<QuestCondition> stage,
+        Dictionary<string, string> enStrings,
+        out string label)
+    {
+        foreach (var cond in stage)
+        {
+            if (TryLookupBareHexObjectiveLabel(cond.Id, enStrings, out label))
+            {
+                return true;
+            }
+        }
+
+        var nestedIds = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var cond in stage)
+        {
+            CollectNestedBareHexConditionIds(cond.CounterConditions, nestedIds);
+            CollectNestedBareHexConditionIds(cond.VisibilityConditions, nestedIds);
+        }
+
+        foreach (var nestedId in nestedIds)
+        {
+            if (TryLookupBareHexObjectiveLabel(nestedId, enStrings, out label))
+            {
+                return true;
+            }
+        }
+
+        label = string.Empty;
+        return false;
+    }
+
+    private static void CollectNestedBareHexConditionIds(IReadOnlyList<QuestCondition> conditions, SortedSet<string> ids)
+    {
+        foreach (var cond in conditions)
+        {
+            if (IsBare24Hex(cond.Id))
+            {
+                ids.Add(cond.Id);
+            }
+
+            CollectNestedBareHexConditionIds(cond.CounterConditions, ids);
+            CollectNestedBareHexConditionIds(cond.VisibilityConditions, ids);
+        }
+    }
+
+    private static bool TryLookupBareHexObjectiveLabel(
+        string condId,
+        Dictionary<string, string> enStrings,
+        out string label)
+    {
+        if (condId.Length == MongoId.HexLength && MongoId.TryParse(condId, out var parsed))
+        {
+            if (enStrings.TryGetValue(condId, out var raw) && !string.IsNullOrWhiteSpace(raw))
+            {
+                label = raw;
+                return true;
+            }
+
+            if (!string.Equals(condId, parsed.Value, StringComparison.Ordinal)
+                && enStrings.TryGetValue(parsed.Value, out var lower)
+                && !string.IsNullOrWhiteSpace(lower))
+            {
+                label = lower;
+                return true;
+            }
+        }
+
+        label = string.Empty;
+        return false;
+    }
+
+    private static bool IsBare24Hex(string key) =>
+        key.Length == MongoId.HexLength && MongoId.TryParse(key, out _);
 
     private static QuestConditions ReadConditionsGroup(JsonElement questObj)
     {
         if (!LoaderJsonHelpers.TryGetPropertyCaseInsensitive(questObj, "conditions", out var condObj)
             || condObj.ValueKind != JsonValueKind.Object)
         {
-            return new QuestConditions([], [], []);
+            return new QuestConditions([], [], [], []);
         }
 
         return new QuestConditions(
             AvailableForStart: ReadConditionList(condObj, "AvailableForStart", depth: 0),
             AvailableForFinish: ReadConditionList(condObj, "AvailableForFinish", depth: 0),
-            Fail: ReadConditionList(condObj, "Fail", depth: 0));
+            Fail: ReadConditionList(condObj, "Fail", depth: 0),
+            AutoStart: ReadConditionList(condObj, "AutoStart", depth: 0));
     }
 
     private static List<QuestCondition> ReadConditionList(JsonElement parent, string propName, int depth)

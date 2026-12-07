@@ -1144,4 +1144,177 @@ public sealed class ImpactAnalyzerTests
         Assert.Equal(stackSlotProtoId.Value, removedAlert.Target);
         Assert.Equal("ItemPrototype", removedAlert.EntityKind);
     }
+
+    [Fact]
+    public void ImpactAnalyzer_Reports_AutoStart_In_Watched_Quest_Modification_Alert()
+    {
+        using var builder = new TestSptDataBuilder();
+        var snapBefore = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+        using var emptyExtraDoc = JsonDocument.Parse("{}");
+        var autoStartCond = new QuestCondition(
+            Id: FakeId(0x9a01).Value,
+            ConditionType: "Level",
+            Targets: [],
+            Value: 5.0,
+            CompareMethod: ">=",
+            OnlyFoundInRaid: null,
+            CounterConditions: [],
+            VisibilityConditions: [],
+            ExtraProps: emptyExtraDoc.RootElement.Clone());
+
+        var questBefore = snapBefore.Quests[TestSptDataBuilder.QuestDebutId];
+        var questsAfter = new Dictionary<MongoId, QuestEntry>(snapBefore.Quests)
+        {
+            [TestSptDataBuilder.QuestDebutId] = questBefore with
+            {
+                Conditions = questBefore.Conditions with { AutoStart = [autoStartCond] },
+            },
+        };
+        var snapAfter = snapBefore with { Quests = questsAfter };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 2,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [TestSptDataBuilder.QuestDebutId.Value],
+            WatchedProps: [],
+            WatchedConfigs: []);
+
+        var report = SptDiffEngine.Diff(snapBefore, snapAfter, new DiffOptions { WatchProfile = profile });
+        Assert.NotNull(report.Impact);
+        var modAlert = Assert.Single(report.Impact!.Alerts, a => a.Kind == ImpactAlertKind.Modified);
+        Assert.Equal(TestSptDataBuilder.QuestDebutId.Value, modAlert.Target);
+        Assert.Equal(["quests: AutoStart modified"], modAlert.Details);
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Attributes_Location_AccessRequirements_And_Extracts_Item_Mutations_Even_Under_Disjoint_Parent_Filter()
+    {
+        using var builder = new TestSptDataBuilder();
+        var snapBefore = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+        var shoreBefore = snapBefore.Locations["shoreline"];
+        var configuredBefore = shoreBefore with
+        {
+            Base = shoreBefore.Base with
+            {
+                AccessRequirements = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)
+                {
+                    ["menu_PVE"] = new SortedDictionary<MongoId, int>
+                    {
+                        [TestSptDataBuilder.Dorm206KeyId] = 1,
+                    },
+                },
+            },
+            Extracts = new LocationExtractsSummary(
+                Exits:
+                [
+                    new LocationExitEntry("Shoreline_V-Ex", null, null, "Village", 100, null, 0, null, 0, null, 4, null, 60, null, "SharedTimer", "TransferItem", "", TestSptDataBuilder.RoubleItemId, 5000, null, null, false),
+                ],
+                SecretExits: [],
+                AllExtracts:
+                [
+                    new LocationExitEntry("Dogtag_Gate", "Pmc", "dogtag_gate", "Village", 100, null, 0, null, 0, null, 0, null, 10, null, "Individual", "TransferItem", "", TestSptDataBuilder.DogtagItemId, 1, null, null, false),
+                ]),
+        };
+
+        var configuredAfter = configuredBefore with
+        {
+            Base = configuredBefore.Base with
+            {
+                AccessRequirements = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)
+                {
+                    ["menu_PVE"] = new SortedDictionary<MongoId, int>
+                    {
+                        [TestSptDataBuilder.Dorm206KeyId] = 2,
+                    },
+                },
+            },
+            Extracts = new LocationExtractsSummary(
+                Exits:
+                [
+                    new LocationExitEntry("Shoreline_V-Ex", null, null, "Village", 100, null, 0, null, 0, null, 4, null, 60, null, "SharedTimer", "TransferItem", "", TestSptDataBuilder.RoubleItemId, 20000, null, null, false),
+                ],
+                SecretExits:
+                [
+                    new SecretExitEntry("cassette_secret_raft", TestSptDataBuilder.EncryptedCassetteItemId, true, false, 12, null, false),
+                ],
+                AllExtracts: []), // Dogtag_Gate removed
+        };
+
+        var snapA = snapBefore with
+        {
+            Locations = new Dictionary<string, LocationData>(snapBefore.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = configuredBefore,
+            },
+        };
+        var snapB = snapBefore with
+        {
+            Locations = new Dictionary<string, LocationData>(snapBefore.Locations, StringComparer.Ordinal)
+            {
+                ["shoreline"] = configuredAfter,
+                ["labyrinth"] = snapBefore.Locations["terminal"] with
+                {
+                    MapKey = "labyrinth",
+                    Base = snapBefore.Locations["terminal"].Base with
+                    {
+                        BaseId = FakeId(0x9988).Value,
+                        Id = "Labyrinth",
+                        RawName = "Labyrinth",
+                        AccessRequirements = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)
+                        {
+                            ["transit_PVE"] = new SortedDictionary<MongoId, int>
+                            {
+                                [TestSptDataBuilder.LaserItemId] = 1,
+                            },
+                        },
+                    },
+                },
+            },
+        };
+
+        var profile = new WatchProfile(
+            SchemaVersion: 2,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds:
+            [
+                TestSptDataBuilder.Dorm206KeyId.Value,
+                TestSptDataBuilder.RoubleItemId.Value,
+                TestSptDataBuilder.EncryptedCassetteItemId.Value,
+                TestSptDataBuilder.DogtagItemId.Value,
+                TestSptDataBuilder.LaserItemId.Value,
+            ],
+            WatchedProps: [],
+            WatchedConfigs: []);
+
+        var report = SptDiffEngine.Diff(snapA, snapB, new DiffOptions
+        {
+            ParentFilters = ["weapon_custom_rifle"],
+            WatchProfile = profile,
+        });
+
+        Assert.False(report.HasSectionChanges);
+        Assert.NotNull(report.Impact);
+        Assert.Equal(5, report.Impact!.Alerts.Count);
+
+        var keyAlert = Assert.Single(report.Impact.Alerts, a => a.Target == TestSptDataBuilder.Dorm206KeyId.Value);
+        Assert.Contains(keyAlert.Details, d => d.Contains("AccessRequirements", StringComparison.Ordinal));
+
+        var roubleAlert = Assert.Single(report.Impact.Alerts, a => a.Target == TestSptDataBuilder.RoubleItemId.Value);
+        Assert.Contains(roubleAlert.Details, d => d.Contains("exits", StringComparison.OrdinalIgnoreCase));
+
+        var cassetteAlert = Assert.Single(report.Impact.Alerts, a => a.Target == TestSptDataBuilder.EncryptedCassetteItemId.Value);
+        Assert.Contains(cassetteAlert.Details, d => d.Contains("secretExits", StringComparison.OrdinalIgnoreCase));
+
+        var dogtagAlert = Assert.Single(report.Impact.Alerts, a => a.Target == TestSptDataBuilder.DogtagItemId.Value);
+        Assert.Contains(dogtagAlert.Details, d => d.Contains("allExtracts", StringComparison.OrdinalIgnoreCase));
+
+        var laserAlert = Assert.Single(report.Impact.Alerts, a => a.Target == TestSptDataBuilder.LaserItemId.Value);
+        Assert.Contains(laserAlert.Details, d => d.Contains("AccessRequirements (transit_PVE)", StringComparison.Ordinal));
+    }
 }

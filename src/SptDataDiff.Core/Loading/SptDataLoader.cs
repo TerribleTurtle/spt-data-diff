@@ -28,7 +28,7 @@ public static class SptDataLoader
         var (items, economy) = ItemEconomyReader.ReadItemsAndEconomy(databaseDir);
         var locations = LocationReader.ReadLocations(databaseDir);
         var traders = TraderReader.ReadTraders(databaseDir);
-        var quests = QuestReader.ReadQuests(databaseDir);
+        var (quests, embeddedQuestNames) = QuestReader.ReadQuests(databaseDir);
         var locales = LocaleReader.ReadAndPruneLocales(
             databaseDir,
             items,
@@ -36,6 +36,7 @@ public static class SptDataLoader
             locations,
             traders,
             quests,
+            embeddedQuestNames,
             configReferencedIds);
 
         return new SptSnapshot(

@@ -360,14 +360,47 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "accessRequirementItemEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "count"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "count": { "type": "integer" }
+      }
+    },
+    "accessRequirementItemModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "displayName", "beforeCount", "afterCount"],
+      "properties": {
+        "itemId": { "$ref": "#/$defs/mongoId" },
+        "displayName": { "type": "string" },
+        "beforeCount": { "type": "integer" },
+        "afterCount": { "type": "integer" }
+      }
+    },
+    "accessRequirementModeDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "added", "removed", "modified"],
+      "properties": {
+        "mode": { "type": "string" },
+        "added": { "type": "array", "items": { "$ref": "#/$defs/accessRequirementItemEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/accessRequirementItemEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/accessRequirementItemModification" } }
+      }
+    },
     "locationBaseDiff": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["scalarChanges", "accessKeys", "accessKeysPvE"],
+      "required": ["scalarChanges", "accessKeys", "accessKeysPvE", "accessRequirements"],
       "properties": {
         "scalarChanges": { "type": "array", "items": { "$ref": "#/$defs/scalarFieldChange" } },
         "accessKeys": { "$ref": "#/$defs/mongoIdSetDiff" },
-        "accessKeysPvE": { "$ref": "#/$defs/mongoIdSetDiff" }
+        "accessKeysPvE": { "$ref": "#/$defs/mongoIdSetDiff" },
+        "accessRequirements": { "type": "array", "items": { "$ref": "#/$defs/accessRequirementModeDiff" } }
       }
     },
     "staticPoolItem": {
@@ -687,6 +720,211 @@
         "forcedDeltas": { "type": "array", "items": { "$ref": "#/$defs/staticForcedCountDelta" } }
       }
     },
+    "bossSupportEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bossEscortType", "bossEscortDifficult", "bossEscortAmount"],
+      "properties": {
+        "bossEscortType": { "type": "string" },
+        "bossEscortDifficult": { "type": "array", "items": { "type": "string" } },
+        "bossEscortAmount": { "type": "string" }
+      }
+    },
+    "bossSpawnEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bossName",
+        "bossChance",
+        "bossDifficult",
+        "bossEscortType",
+        "bossEscortDifficult",
+        "bossEscortAmount",
+        "bossZone",
+        "time",
+        "delay",
+        "forceSpawn",
+        "ignoreMaxBots",
+        "randomTimeSpawn",
+        "dependKarma",
+        "dependKarmaPvE",
+        "triggerId",
+        "triggerName",
+        "spawnModes",
+        "supports"
+      ],
+      "properties": {
+        "bossName": { "type": "string" },
+        "bossChance": { "type": "number" },
+        "bossDifficult": { "type": "string" },
+        "bossEscortType": { "type": "string" },
+        "bossEscortDifficult": { "type": "string" },
+        "bossEscortAmount": { "type": "string" },
+        "bossZone": { "type": "string" },
+        "time": { "type": "number" },
+        "delay": { "type": "number" },
+        "forceSpawn": { "type": "boolean" },
+        "ignoreMaxBots": { "type": "boolean" },
+        "randomTimeSpawn": { "type": "boolean" },
+        "dependKarma": { "type": "boolean" },
+        "dependKarmaPvE": { "type": "boolean" },
+        "triggerId": { "type": "string" },
+        "triggerName": { "type": "string" },
+        "spawnModes": { "type": "array", "items": { "type": "string" } },
+        "supports": { "type": "array", "items": { "$ref": "#/$defs/bossSupportEntry" } }
+      }
+    },
+    "bossSpawnModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after"],
+      "properties": {
+        "before": { "$ref": "#/$defs/bossSpawnEntry" },
+        "after": { "$ref": "#/$defs/bossSpawnEntry" }
+      }
+    },
+    "bossSpawnsDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/bossSpawnEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/bossSpawnEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/bossSpawnModification" } }
+      }
+    },
+    "locationExitEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "entryPoints",
+        "chance",
+        "minTime",
+        "maxTime",
+        "playersCount",
+        "exfiltrationTime",
+        "exfiltrationType",
+        "passageRequirement",
+        "requirementTip",
+        "count",
+        "eventAvailable"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "side": { "$ref": "#/$defs/nullableString" },
+        "sptName": { "$ref": "#/$defs/nullableString" },
+        "entryPoints": { "type": "string" },
+        "chance": { "type": "number" },
+        "chancePvE": { "$ref": "#/$defs/nullableNumber" },
+        "minTime": { "type": "number" },
+        "minTimePvE": { "$ref": "#/$defs/nullableNumber" },
+        "maxTime": { "type": "number" },
+        "maxTimePvE": { "$ref": "#/$defs/nullableNumber" },
+        "playersCount": { "type": "integer" },
+        "playersCountPvE": { "$ref": "#/$defs/nullableInteger" },
+        "exfiltrationTime": { "type": "number" },
+        "exfiltrationTimePvE": { "$ref": "#/$defs/nullableNumber" },
+        "exfiltrationType": { "type": "string" },
+        "passageRequirement": { "type": "string" },
+        "requirementTip": { "type": "string" },
+        "requiredItemId": { "$ref": "#/$defs/nullableMongoId" },
+        "count": { "type": "integer" },
+        "countPvE": { "$ref": "#/$defs/nullableInteger" },
+        "requiredSlot": { "$ref": "#/$defs/nullableString" },
+        "eventAvailable": { "type": "boolean" }
+      }
+    },
+    "locationExitDiffEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit"],
+      "properties": {
+        "exit": { "$ref": "#/$defs/locationExitEntry" },
+        "requiredItemDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "locationExitModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after"],
+      "properties": {
+        "before": { "$ref": "#/$defs/locationExitEntry" },
+        "after": { "$ref": "#/$defs/locationExitEntry" },
+        "beforeRequiredItemDisplayName": { "$ref": "#/$defs/nullableString" },
+        "afterRequiredItemDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "locationExitListDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/locationExitDiffEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/locationExitDiffEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/locationExitModification" } }
+      }
+    },
+    "secretExitEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "eligibleForPmc",
+        "eligibleForScav",
+        "exfiltrationTime",
+        "eventAvailable"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "itemId": { "$ref": "#/$defs/nullableMongoId" },
+        "eligibleForPmc": { "type": "boolean" },
+        "eligibleForScav": { "type": "boolean" },
+        "exfiltrationTime": { "type": "number" },
+        "exfiltrationTimePvE": { "$ref": "#/$defs/nullableNumber" },
+        "eventAvailable": { "type": "boolean" }
+      }
+    },
+    "secretExitDiffEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit"],
+      "properties": {
+        "exit": { "$ref": "#/$defs/secretExitEntry" },
+        "itemDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "secretExitModification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after"],
+      "properties": {
+        "before": { "$ref": "#/$defs/secretExitEntry" },
+        "after": { "$ref": "#/$defs/secretExitEntry" },
+        "beforeItemDisplayName": { "$ref": "#/$defs/nullableString" },
+        "afterItemDisplayName": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "secretExitListDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed", "modified"],
+      "properties": {
+        "added": { "type": "array", "items": { "$ref": "#/$defs/secretExitDiffEntry" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/secretExitDiffEntry" } },
+        "modified": { "type": "array", "items": { "$ref": "#/$defs/secretExitModification" } }
+      }
+    },
+    "locationExtractsDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exits", "secretExits", "allExtracts"],
+      "properties": {
+        "exits": { "$ref": "#/$defs/locationExitListDiff" },
+        "secretExits": { "$ref": "#/$defs/secretExitListDiff" },
+        "allExtracts": { "$ref": "#/$defs/locationExitListDiff" }
+      }
+    },
     "locationModification": {
       "type": "object",
       "additionalProperties": false,
@@ -723,6 +961,18 @@
             { "$ref": "#/$defs/staticContainersDiff" },
             { "type": "null" }
           ]
+        },
+        "bossSpawns": {
+          "anyOf": [
+            { "$ref": "#/$defs/bossSpawnsDiff" },
+            { "type": "null" }
+          ]
+        },
+        "extracts": {
+          "anyOf": [
+            { "$ref": "#/$defs/locationExtractsDiff" },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -739,14 +989,17 @@
     "questSummaryEntry": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "displayName", "traderId", "traderDisplayName", "locationDisplayName", "type"],
+      "required": ["id", "displayName", "traderId", "traderDisplayName", "locationDisplayName", "type", "isStoryQuest"],
       "properties": {
         "id": { "$ref": "#/$defs/mongoId" },
         "displayName": { "type": "string" },
         "traderId": { "$ref": "#/$defs/mongoId" },
         "traderDisplayName": { "type": "string" },
         "locationDisplayName": { "type": "string" },
-        "type": { "type": "string" }
+        "type": { "type": "string" },
+        "isStoryQuest": { "type": "boolean" },
+        "storyChapterId": { "$ref": "#/$defs/nullableMongoId" },
+        "storyChapterDisplayName": { "$ref": "#/$defs/nullableString" }
       }
     },
     "questCondition": {
@@ -885,6 +1138,7 @@
         "availableForStart",
         "availableForFinish",
         "failConditions",
+        "autoStart",
         "startedRewards",
         "successRewards",
         "failRewards"
@@ -898,6 +1152,7 @@
         "availableForStart": { "$ref": "#/$defs/questConditionStageDiff" },
         "availableForFinish": { "$ref": "#/$defs/questConditionStageDiff" },
         "failConditions": { "$ref": "#/$defs/questConditionStageDiff" },
+        "autoStart": { "$ref": "#/$defs/questConditionStageDiff" },
         "startedRewards": { "$ref": "#/$defs/questRewardStageDiff" },
         "successRewards": { "$ref": "#/$defs/questRewardStageDiff" },
         "failRewards": { "$ref": "#/$defs/questRewardStageDiff" }

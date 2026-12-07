@@ -213,11 +213,43 @@ public sealed class CoreModelTests
         LocationData MakeLoc(string mapKey, string baseId, string rawName) =>
             new(
                 mapKey,
-                new LocationBase(baseId, mapKey, rawName, true, 1.0, 1.0, [], []),
+                new LocationBase(
+                    baseId,
+                    mapKey,
+                    rawName,
+                    true,
+                    false,
+                    false,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    1.0,
+                    1.0,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    [],
+                    [],
+                    new Dictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)),
                 new Dictionary<MongoId, StaticContainerPool>(),
                 new Dictionary<string, IReadOnlyDictionary<MongoId, StaticPoolItem>>(StringComparer.Ordinal),
                 new LooseLootSummary(new Dictionary<MongoId, LooseSpawnSummary>(), new Dictionary<MongoId, ForcedSpawnSummary>()),
-                new StaticContainersSummary([], new Dictionary<MongoId, StaticContainerTplSummary>(), []));
+                new StaticContainersSummary([], new Dictionary<MongoId, StaticContainerTplSummary>(), []),
+                [],
+                LocationExtractsSummary.Empty);
 
         TraderEntry MakeTrader(MongoId id, string nickname) =>
             new(
@@ -249,8 +281,12 @@ public sealed class CoreModelTests
                 false,
                 false,
                 false,
+                false,
+                false,
+                false,
+                null,
                 [],
-                new QuestConditions([], [], []),
+                new QuestConditions([], [], [], []),
                 new QuestRewards([], [], []));
 
         var snapshot = EmptySnapshot(
@@ -332,5 +368,151 @@ public sealed class CoreModelTests
         Assert.Equal("USEC Tier 2", resolver.GetSuitName(suitId));
         Assert.Equal("Welcome to Tarkov", resolver.GetRewardTargetName("Achievement", achTarget.Value));
         Assert.Equal("Summer Field Pants", resolver.GetRewardTargetName("CustomizationDirect", custTarget.Value));
+    }
+
+    [Fact]
+    public void SptNameResolver_Resolves_LocationUnlock_TraderDialogueUnlock_And_CompletableItem_Condition_Targets()
+    {
+        var cassetteItemId = FakeId(70);
+        var unlocalizedItemId = FakeId(71);
+        var traderPrapor = FakeId(72);
+        var traderStoryteller = FakeId(73);
+        var orphanDialogueTrader = FakeId(74);
+        var customsLocId = FakeId(75);
+        var gzHighLocId = FakeId(76);
+        var gzLowLocId = FakeId(77);
+        var orphanLocId = FakeId(78);
+        var storyQuestId = FakeId(79);
+        var orphanChapterId = FakeId(80);
+
+        LocationData MakeLoc(string mapKey, string baseId, string rawName) =>
+            new(
+                mapKey,
+                new LocationBase(
+                    baseId,
+                    mapKey,
+                    rawName,
+                    true,
+                    false,
+                    false,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    1.0,
+                    1.0,
+                    null,
+                    false,
+                    false,
+                    false,
+                    false,
+                    [],
+                    [],
+                    new Dictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal)),
+                new Dictionary<MongoId, StaticContainerPool>(),
+                new Dictionary<string, IReadOnlyDictionary<MongoId, StaticPoolItem>>(StringComparer.Ordinal),
+                new LooseLootSummary(new Dictionary<MongoId, LooseSpawnSummary>(), new Dictionary<MongoId, ForcedSpawnSummary>()),
+                new StaticContainersSummary([], new Dictionary<MongoId, StaticContainerTplSummary>(), []),
+                [],
+                LocationExtractsSummary.Empty);
+
+        TraderEntry MakeTrader(MongoId id, string nickname) =>
+            new(
+                id,
+                new TraderBaseInfo(
+                    nickname,
+                    "RUB",
+                    false,
+                    true,
+                    true,
+                    new TraderItemFilter([], []),
+                    new TraderItemFilter([], []),
+                    [],
+                    null,
+                    null),
+                [],
+                [],
+                []);
+
+        var snapshot = EmptySnapshot(
+            locales: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{cassetteItemId} Name"] = "Encrypted Cassette",
+                [$"{traderPrapor} Nickname"] = "Prapor",
+                [$"{orphanDialogueTrader} Nickname"] = "Radio Operator",
+                [$"{customsLocId} Name"] = "Customs",
+                [$"{gzLowLocId} Name"] = "Ground Zero",
+                [$"{gzHighLocId} Name"] = "Ground Zero",
+                [$"{orphanLocId} Name"] = "Secret Bunker",
+                [$"{storyQuestId} name"] = "Locate the signal tower",
+                [$"{orphanChapterId} Name"] = "Falling Skies",
+            },
+            items: new Dictionary<MongoId, ItemTemplate>
+            {
+                [cassetteItemId] = MakeItem(cassetteItemId, "cassette_01", null),
+                [unlocalizedItemId] = MakeItem(unlocalizedItemId, "transponder_raw", null),
+            },
+            locations: new Dictionary<string, LocationData>(StringComparer.Ordinal)
+            {
+                ["bigmap"] = MakeLoc("bigmap", customsLocId.Value, "Customs"),
+                ["sandbox"] = MakeLoc("sandbox", gzLowLocId.Value, "Sandbox"),
+                ["sandbox_high"] = MakeLoc("sandbox_high", gzHighLocId.Value, "Sandbox"),
+            },
+            quests: new Dictionary<MongoId, QuestEntry>
+            {
+                [storyQuestId] = new QuestEntry(
+                    storyQuestId,
+                    string.Empty,
+                    $"{storyQuestId} name",
+                    traderStoryteller,
+                    customsLocId.Value,
+                    "Exploration",
+                    "Pmc",
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    true,
+                    orphanChapterId,
+                    [],
+                    new QuestConditions([], [], [], []),
+                    new QuestRewards([], [], [])),
+            },
+            traders: new Dictionary<MongoId, TraderEntry>
+            {
+                [traderPrapor] = MakeTrader(traderPrapor, "PraporRaw"),
+                [traderStoryteller] = MakeTrader(traderStoryteller, "Storyteller"),
+            });
+
+        var resolver = new SptNameResolver(snapshot);
+
+        // LocationUnlock resolves via ResolveQuestLocation (including duplicate map disambiguation & orphan locale)
+        Assert.Equal("Customs", resolver.GetRewardTargetName("LocationUnlock", customsLocId.Value));
+        Assert.Equal("Ground Zero (sandbox_high)", resolver.GetRewardTargetName("LocationUnlock", gzHighLocId.Value));
+        Assert.Equal("Secret Bunker", resolver.GetRewardTargetName("LocationUnlock", orphanLocId.Value));
+
+        // TraderDialogueUnlock resolves via GetTraderName when target is a MongoId
+        Assert.Equal("Prapor", resolver.GetRewardTargetName("TraderDialogueUnlock", traderPrapor.Value));
+        Assert.Equal("Storyteller", resolver.GetRewardTargetName("TraderDialogueUnlock", traderStoryteller.Value));
+        Assert.Equal("Radio Operator", resolver.GetRewardTargetName("TraderDialogueUnlock", orphanDialogueTrader.Value));
+
+        // CompletableItem & condition target resolution
+        Assert.Equal("Encrypted Cassette", resolver.GetConditionTargetName("CompletableItem", cassetteItemId.Value));
+        Assert.Equal("transponder_raw", resolver.GetConditionTargetName("CompletableItem", unlocalizedItemId.Value));
+        Assert.Equal("Encrypted Cassette", resolver.GetConditionTargetName("HandoverItem", cassetteItemId.Value));
+        Assert.Equal("Locate the signal tower", resolver.GetConditionTargetName("Quest", storyQuestId.Value));
+        Assert.Equal("Falling Skies", resolver.GetQuestName(orphanChapterId));
+        Assert.Equal("Prapor", resolver.GetConditionTargetName("TraderLoyalty", traderPrapor.Value));
     }
 }

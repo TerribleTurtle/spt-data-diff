@@ -104,9 +104,18 @@ public sealed class RenderingAndSchemaTests
 
         Assert.Contains("## Locations", markdown, StringComparison.Ordinal);
         Assert.Contains("Shoreline", markdown, StringComparison.Ordinal);
+        Assert.Contains("AccessRequirements", markdown, StringComparison.Ordinal);
+        Assert.Contains("menu_PVE", markdown, StringComparison.Ordinal);
+        Assert.Contains("BossSpawn", markdown, StringComparison.Ordinal);
+        Assert.Contains("bossSanitar", markdown, StringComparison.Ordinal);
+        Assert.Contains("SecretExit", markdown, StringComparison.Ordinal);
+        Assert.Contains("AllExtracts", markdown, StringComparison.Ordinal);
 
         Assert.Contains("## Quests", markdown, StringComparison.Ordinal);
         Assert.Contains("Debut", markdown, StringComparison.Ordinal);
+        Assert.Contains("- **Old Quest** (`100000000000000000000602`) - Prapor, any [Elimination]", markdown, StringComparison.Ordinal);
+        Assert.Contains("story, chapter: Tour (`100000000000000000000043`)", markdown, StringComparison.Ordinal);
+        Assert.Contains("- **AutoStart:** +1 added, -0 removed, ~1 modified", markdown, StringComparison.Ordinal);
 
         Assert.Contains("## Traders", markdown, StringComparison.Ordinal);
         Assert.Contains("Prapor", markdown, StringComparison.Ordinal);
@@ -298,6 +307,10 @@ public sealed class RenderingAndSchemaTests
         var invalidDiffWrongVersion = """{"schemaVersion":1,"parentFilters":[],"unresolvedParentFilters":[]}""";
         var invalidDiffExtraProp = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"unexpected":true}""";
         var invalidDiffBadHideoutProp = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"hideout":{"unexpected":true}}""";
+        var invalidDiffMissingAutoStart = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"quests":{"added":[],"removed":[],"modified":[{"id":"100000000000000000000040","displayName":"Debut","traderId":"100000000000000000000030","traderDisplayName":"Prapor","scalarChanges":[],"availableForStart":{"added":[],"removed":[],"modified":[]},"availableForFinish":{"added":[],"removed":[],"modified":[]},"failConditions":{"added":[],"removed":[],"modified":[]},"startedRewards":{"addedOrIncreased":[],"removedOrDecreased":[],"modified":[]},"successRewards":{"addedOrIncreased":[],"removedOrDecreased":[],"modified":[]},"failRewards":{"addedOrIncreased":[],"removedOrDecreased":[],"modified":[]}}]}}""";
+        var invalidDiffMissingAccessRequirements = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"locations":{"addedMaps":[],"removedMaps":[],"modifiedMaps":[{"mapKey":"shoreline","displayName":"Shoreline","base":{"scalarChanges":[],"accessKeys":{"added":[],"removed":[]},"accessKeysPvE":{"added":[],"removed":[]}}}]}}""";
+        var invalidDiffExtraBossProp = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"locations":{"addedMaps":[],"removedMaps":[],"modifiedMaps":[{"mapKey":"shoreline","displayName":"Shoreline","bossSpawns":{"added":[],"removed":[],"modified":[],"unexpected":true}}]}}""";
+        var invalidDiffBadSecretExitId = """{"schemaVersion":2,"parentFilters":[],"unresolvedParentFilters":[],"locations":{"addedMaps":[],"removedMaps":[],"modifiedMaps":[{"mapKey":"shoreline","displayName":"Shoreline","extracts":{"exits":{"added":[],"removed":[],"modified":[]},"secretExits":{"added":[{"exit":{"name":"sec","itemId":"not-a-mongoid","eligibleForPmc":true,"eligibleForScav":false,"exfiltrationTime":10,"eventAvailable":false}}],"removed":[],"modified":[]},"allExtracts":{"added":[],"removed":[],"modified":[]}}}]}}""";
         var invalidWatchWrongSchemaConst = """{"schemaVersion":1}""";
         var invalidWatchBadId = """{"schemaVersion":2,"watchedIds":["not-a-24-hex-mongoid"]}""";
         var invalidWatchBadIgnoredId = """{"schemaVersion":2,"ignoredIds":["not-a-24-hex-mongoid"]}""";
@@ -315,6 +328,10 @@ public sealed class RenderingAndSchemaTests
         Assert.False(RunPwshTestJson(pwshExe!, invalidDiffWrongVersion, diffSchemaPath, out _), "v2 diff schema should reject schemaVersion != 2.");
         Assert.False(RunPwshTestJson(pwshExe!, invalidDiffExtraProp, diffSchemaPath, out _), "v2 diff schema should reject unknown properties.");
         Assert.False(RunPwshTestJson(pwshExe!, invalidDiffBadHideoutProp, diffSchemaPath, out _), "v2 diff schema should reject unknown properties inside hideoutDiffSection.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffMissingAutoStart, diffSchemaPath, out _), "v2 diff schema should require autoStart on questModification.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffMissingAccessRequirements, diffSchemaPath, out _), "v2 diff schema should require accessRequirements on locationBaseDiff.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffExtraBossProp, diffSchemaPath, out _), "v2 diff schema should reject unknown properties on bossSpawnsDiff.");
+        Assert.False(RunPwshTestJson(pwshExe!, invalidDiffBadSecretExitId, diffSchemaPath, out _), "v2 diff schema should enforce 24-hex mongoId on secretExitEntry.itemId.");
 
         Assert.True(RunPwshTestJson(pwshExe!, commentStrippedV1WatchJson, watchV1SchemaPath, out var watchV1Err), $"v1 watch profile failed v1 schema validation: {watchV1Err}");
         Assert.True(RunPwshTestJson(pwshExe!, commentStrippedWatchJson, watchSchemaPath, out var watchErr), $"Comment-stripped v2 watch profile failed schema validation: {watchErr}");
@@ -581,9 +598,21 @@ public sealed class RenderingAndSchemaTests
                     "shoreline",
                     "Shoreline",
                     Base: new LocationBaseDiff(
-                        ScalarChanges: [new ScalarFieldChange("GlobalLootChanceModifier", "0.2", "0.25")],
+                        ScalarChanges:
+                        [
+                            new ScalarFieldChange("GlobalLootChanceModifier", "0.2", "0.25"),
+                            new ScalarFieldChange("LockedByQuest", "false", "true"),
+                        ],
                         AccessKeys: new MongoIdSetDiff([TestSptDataBuilder.Dorm206KeyId], []),
-                        AccessKeysPvE: new MongoIdSetDiff([], [])),
+                        AccessKeysPvE: new MongoIdSetDiff([], []),
+                        AccessRequirements:
+                        [
+                            new AccessRequirementModeDiff(
+                                "menu_PVE",
+                                Added: [new AccessRequirementItemEntry(FakeId(0x0101), "Added Key", 1)],
+                                Removed: [],
+                                Modified: [new AccessRequirementItemModification(TestSptDataBuilder.Dorm206KeyId, "Dorm room 206 key", 1, 2)]),
+                        ]),
                     StaticLoot: new StaticLootDiff(
                         AddedContainers:
                         [
@@ -706,7 +735,103 @@ public sealed class RenderingAndSchemaTests
                                 "Jacket",
                                 0,
                                 1),
-                        ])),
+                        ]),
+                    BossSpawns: new BossSpawnsDiff(
+                        Added:
+                        [
+                            new BossSpawnEntry(
+                                "bossPartisan",
+                                20,
+                                "normal",
+                                "followerBully",
+                                "normal",
+                                "0",
+                                "ZoneWoods",
+                                120,
+                                10,
+                                true,
+                                false,
+                                true,
+                                true,
+                                true,
+                                "trig_1",
+                                "interactObject",
+                                ["pve"],
+                                []),
+                        ],
+                        Removed: [],
+                        Modified:
+                        [
+                            new BossSpawnModification(
+                                new BossSpawnEntry(
+                                    "bossSanitar",
+                                    30,
+                                    "normal",
+                                    "followerSanitar",
+                                    "normal",
+                                    "0",
+                                    "ZoneResort",
+                                    -1,
+                                    0,
+                                    false,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    "",
+                                    "",
+                                    ["pve", "regular"],
+                                    [new BossSupportEntry("followerSanitar", ["normal"], "2")]),
+                                new BossSpawnEntry(
+                                    "bossSanitar",
+                                    45,
+                                    "normal",
+                                    "followerSanitar",
+                                    "normal",
+                                    "0",
+                                    "ZoneResort",
+                                    -1,
+                                    0,
+                                    false,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    "",
+                                    "",
+                                    ["pve", "regular"],
+                                    [new BossSupportEntry("followerSanitar", ["hard", "normal"], "2,3")])),
+                        ]),
+                    Extracts: new LocationExtractsDiff(
+                        Exits: new LocationExitListDiff(
+                            Added: [],
+                            Removed: [],
+                            Modified:
+                            [
+                                new LocationExitModification(
+                                    new LocationExitEntry("Shoreline_V-Ex", null, null, "Village", 100, 100, 0, null, 0, null, 4, 4, 60, 45, "SharedTimer", "TransferItem", "EXFIL_Item", TestSptDataBuilder.RoubleItemId, 5000, 5000, null, false),
+                                    new LocationExitEntry("Shoreline_V-Ex", null, null, "Village", 100, 100, 0, null, 0, null, 4, 4, 60, 45, "SharedTimer", "TransferItem", "EXFIL_Item", TestSptDataBuilder.RoubleItemId, 15000, 12000, null, false),
+                                    "money_roubles",
+                                    "money_roubles"),
+                            ]),
+                        SecretExits: new SecretExitListDiff(
+                            Added:
+                            [
+                                new SecretExitDiffEntry(
+                                    new SecretExitEntry("shoreline_secret_boat", TestSptDataBuilder.EncryptedCassetteItemId, true, false, 12, 10, true),
+                                    "Encrypted Cassette"),
+                            ],
+                            Removed: [],
+                            Modified: []),
+                        AllExtracts: new LocationExitListDiff(
+                            Added:
+                            [
+                                new LocationExitDiffEntry(
+                                    new LocationExitEntry("Pier_Boat_Key", "Pmc", "exit_pmc_pier_key", "Village", 75, 100, 0, null, 0, null, 0, null, 15, 10, "SharedTimer", "Reference", "EXFIL_Item", TestSptDataBuilder.Dorm206KeyId, 1, 1, "Pockets", false),
+                                    "Dorm room 206 key"),
+                            ],
+                            Removed: [],
+                            Modified: []))),
             ]);
 
         var sampleCondBefore = new QuestCondition("cond_1", "HandoverItem", [TestSptDataBuilder.Dorm206KeyId.Value], 1, ">=", true, [], [], emptyObj);
@@ -729,7 +854,20 @@ public sealed class RenderingAndSchemaTests
         var sampleRewardAfter = sampleRewardBefore with { Value = 2 };
 
         var quests = new QuestsDiffSection(
-            Added: [new QuestSummaryEntry(FakeId(0x0601), "New Quest", TestSptDataBuilder.TraderPraporId, "Prapor", "Shoreline", "Completion")],
+            Added:
+            [
+                new QuestSummaryEntry(FakeId(0x0601), "New Quest", TestSptDataBuilder.TraderPraporId, "Prapor", "Shoreline", "Completion"),
+                new QuestSummaryEntry(
+                    FakeId(0x0603),
+                    "Locate the signal tower",
+                    TestSptDataBuilder.TraderStorytellerId,
+                    "Storyteller",
+                    "Shoreline",
+                    "Exploration",
+                    IsStoryQuest: true,
+                    StoryChapterId: TestSptDataBuilder.StoryChapterTourId,
+                    StoryChapterDisplayName: "Tour"),
+            ],
             Removed: [new QuestSummaryEntry(FakeId(0x0602), "Old Quest", TestSptDataBuilder.TraderPraporId, "Prapor", "any", "Elimination")],
             Modified:
             [
@@ -742,6 +880,7 @@ public sealed class RenderingAndSchemaTests
                     AvailableForStart: new QuestConditionStageDiff([], [], []),
                     AvailableForFinish: new QuestConditionStageDiff([sampleCondAfter], [], [new QuestConditionModification("cond_1", sampleCondBefore, sampleCondAfter)]),
                     FailConditions: new QuestConditionStageDiff([], [sampleCondBefore], []),
+                    AutoStart: new QuestConditionStageDiff([sampleCondAfter], [], [new QuestConditionModification("cond_1", sampleCondBefore, sampleCondAfter)]),
                     StartedRewards: new QuestRewardStageDiff([], [], []),
                     SuccessRewards: new QuestRewardStageDiff(
                         [new QuestRewardCountDelta(sampleRewardAfter, 0, 1)],

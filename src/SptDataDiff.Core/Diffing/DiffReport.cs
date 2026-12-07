@@ -196,13 +196,39 @@ public sealed record LocationSummaryEntry(
     string DisplayName,
     bool Enabled);
 
+public sealed record AccessRequirementItemEntry(
+    MongoId ItemId,
+    string DisplayName,
+    int Count);
+
+public sealed record AccessRequirementItemModification(
+    MongoId ItemId,
+    string DisplayName,
+    int BeforeCount,
+    int AfterCount);
+
+public sealed record AccessRequirementModeDiff(
+    string Mode,
+    IReadOnlyList<AccessRequirementItemEntry> Added,
+    IReadOnlyList<AccessRequirementItemEntry> Removed,
+    IReadOnlyList<AccessRequirementItemModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
 public sealed record LocationBaseDiff(
     IReadOnlyList<ScalarFieldChange> ScalarChanges,
     MongoIdSetDiff AccessKeys,
-    MongoIdSetDiff AccessKeysPvE)
+    MongoIdSetDiff AccessKeysPvE,
+    IReadOnlyList<AccessRequirementModeDiff> AccessRequirements)
 {
     [JsonIgnore]
-    public bool HasChanges => ScalarChanges.Count > 0 || AccessKeys.HasChanges || AccessKeysPvE.HasChanges;
+    public bool HasChanges =>
+        ScalarChanges.Count > 0
+        || AccessKeys.HasChanges
+        || AccessKeysPvE.HasChanges
+        || AccessRequirements.Count > 0;
 }
 
 public sealed record StaticPoolItemEntry(
@@ -361,6 +387,66 @@ public sealed record StaticContainersDiff(
         || ForcedDeltas.Count > 0;
 }
 
+public sealed record BossSpawnModification(
+    BossSpawnEntry Before,
+    BossSpawnEntry After);
+
+public sealed record BossSpawnsDiff(
+    IReadOnlyList<BossSpawnEntry> Added,
+    IReadOnlyList<BossSpawnEntry> Removed,
+    IReadOnlyList<BossSpawnModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
+public sealed record LocationExitDiffEntry(
+    LocationExitEntry Exit,
+    string? RequiredItemDisplayName);
+
+public sealed record LocationExitModification(
+    LocationExitEntry Before,
+    LocationExitEntry After,
+    string? BeforeRequiredItemDisplayName,
+    string? AfterRequiredItemDisplayName);
+
+public sealed record LocationExitListDiff(
+    IReadOnlyList<LocationExitDiffEntry> Added,
+    IReadOnlyList<LocationExitDiffEntry> Removed,
+    IReadOnlyList<LocationExitModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
+public sealed record SecretExitDiffEntry(
+    SecretExitEntry Exit,
+    string? ItemDisplayName);
+
+public sealed record SecretExitModification(
+    SecretExitEntry Before,
+    SecretExitEntry After,
+    string? BeforeItemDisplayName,
+    string? AfterItemDisplayName);
+
+public sealed record SecretExitListDiff(
+    IReadOnlyList<SecretExitDiffEntry> Added,
+    IReadOnlyList<SecretExitDiffEntry> Removed,
+    IReadOnlyList<SecretExitModification> Modified)
+{
+    [JsonIgnore]
+    public bool HasChanges => Added.Count > 0 || Removed.Count > 0 || Modified.Count > 0;
+}
+
+public sealed record LocationExtractsDiff(
+    LocationExitListDiff Exits,
+    SecretExitListDiff SecretExits,
+    LocationExitListDiff AllExtracts)
+{
+    [JsonIgnore]
+    public bool HasChanges => Exits.HasChanges || SecretExits.HasChanges || AllExtracts.HasChanges;
+}
+
 public sealed record LocationModification(
     string MapKey,
     string DisplayName,
@@ -368,7 +454,9 @@ public sealed record LocationModification(
     StaticLootDiff? StaticLoot,
     StaticAmmoDiff? StaticAmmo,
     LooseLootDiff? LooseLoot,
-    StaticContainersDiff? StaticContainers)
+    StaticContainersDiff? StaticContainers,
+    BossSpawnsDiff? BossSpawns = null,
+    LocationExtractsDiff? Extracts = null)
 {
     [JsonIgnore]
     public bool HasChanges =>
@@ -376,7 +464,9 @@ public sealed record LocationModification(
         || (StaticLoot?.HasChanges ?? false)
         || (StaticAmmo?.HasChanges ?? false)
         || (LooseLoot?.HasChanges ?? false)
-        || (StaticContainers?.HasChanges ?? false);
+        || (StaticContainers?.HasChanges ?? false)
+        || (BossSpawns?.HasChanges ?? false)
+        || (Extracts?.HasChanges ?? false);
 }
 
 public sealed record LocationsDiffSection(
@@ -396,7 +486,10 @@ public sealed record QuestSummaryEntry(
     MongoId TraderId,
     string TraderDisplayName,
     string LocationDisplayName,
-    string Type);
+    string Type,
+    bool IsStoryQuest = false,
+    MongoId? StoryChapterId = null,
+    string? StoryChapterDisplayName = null);
 
 public sealed record QuestConditionModification(
     string ConditionId,
@@ -440,6 +533,7 @@ public sealed record QuestModification(
     QuestConditionStageDiff AvailableForStart,
     QuestConditionStageDiff AvailableForFinish,
     QuestConditionStageDiff FailConditions,
+    QuestConditionStageDiff AutoStart,
     QuestRewardStageDiff StartedRewards,
     QuestRewardStageDiff SuccessRewards,
     QuestRewardStageDiff FailRewards)
@@ -450,6 +544,7 @@ public sealed record QuestModification(
         || AvailableForStart.HasChanges
         || AvailableForFinish.HasChanges
         || FailConditions.HasChanges
+        || AutoStart.HasChanges
         || StartedRewards.HasChanges
         || SuccessRewards.HasChanges
         || FailRewards.HasChanges;

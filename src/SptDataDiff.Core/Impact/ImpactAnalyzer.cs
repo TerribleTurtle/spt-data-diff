@@ -970,6 +970,11 @@ public static class ImpactAnalyzer
                 parts.Add("FailConditions");
             }
 
+            if (qMod.AutoStart.HasChanges)
+            {
+                parts.Add("AutoStart");
+            }
+
             if (qMod.StartedRewards.HasChanges || qMod.SuccessRewards.HasChanges || qMod.FailRewards.HasChanges)
             {
                 parts.Add("Rewards");
@@ -1020,7 +1025,23 @@ public static class ImpactAnalyzer
             }
         }
 
-        // 5. Locations (attributing container-level changes to container IDs and loot pool item changes to item IDs!)
+        // 5. Locations (attributing container-level changes to container IDs and loot/access/extract item changes to item IDs!)
+        foreach (var addedMap in state.Locations.AddedMaps)
+        {
+            if (state.After.Locations.TryGetValue(addedMap.MapKey, out var addedLoc))
+            {
+                AttributeFullMapAccessAndExtractItems(addedLoc, addedMap.DisplayName, "added with new map", AddReason);
+            }
+        }
+
+        foreach (var removedMap in state.Locations.RemovedMaps)
+        {
+            if (state.Before.Locations.TryGetValue(removedMap.MapKey, out var removedLoc))
+            {
+                AttributeFullMapAccessAndExtractItems(removedLoc, removedMap.DisplayName, "removed with map", AddReason);
+            }
+        }
+
         foreach (var locMod in state.Locations.ModifiedMaps)
         {
             if (state.After.Locations.TryGetValue(locMod.MapKey, out var afterLoc)
@@ -1040,6 +1061,31 @@ public static class ImpactAnalyzer
                 {
                     AddReason(k, $"locations ({locMod.DisplayName}): AccessKeysPvE changed");
                 }
+
+                foreach (var modeDiff in bDiff.AccessRequirements)
+                {
+                    foreach (var a in modeDiff.Added)
+                    {
+                        AddReason(a.ItemId, $"locations ({locMod.DisplayName}): AccessRequirements ({modeDiff.Mode}) added");
+                    }
+
+                    foreach (var r in modeDiff.Removed)
+                    {
+                        AddReason(r.ItemId, $"locations ({locMod.DisplayName}): AccessRequirements ({modeDiff.Mode}) removed");
+                    }
+
+                    foreach (var m in modeDiff.Modified)
+                    {
+                        AddReason(m.ItemId, $"locations ({locMod.DisplayName}): AccessRequirements ({modeDiff.Mode}) modified");
+                    }
+                }
+            }
+
+            if (locMod.Extracts is { } extDiff)
+            {
+                AttributeExitListMutations(extDiff.Exits, "exits", locMod.DisplayName, AddReason);
+                AttributeSecretExitListMutations(extDiff.SecretExits, locMod.DisplayName, AddReason);
+                AttributeExitListMutations(extDiff.AllExtracts, "allExtracts", locMod.DisplayName, AddReason);
             }
 
             if (locMod.StaticContainers is { } scDiff)
@@ -1178,6 +1224,137 @@ public static class ImpactAnalyzer
         }
 
         return map;
+    }
+
+    private static void AttributeFullMapAccessAndExtractItems(
+        LocationData loc,
+        string mapDisplayName,
+        string actionSuffix,
+        Action<MongoId, string> addReason)
+    {
+        foreach (var (mode, items) in loc.Base.AccessRequirements)
+        {
+            foreach (var (itemId, cnt) in items)
+            {
+                if (cnt > 0)
+                {
+                    addReason(itemId, $"locations ({mapDisplayName}): AccessRequirements ({mode}) {actionSuffix}");
+                }
+            }
+        }
+
+        foreach (var exit in loc.Extracts.Exits)
+        {
+            if (exit.RequiredItemId is { } id)
+            {
+                addReason(id, $"locations ({mapDisplayName}): exits ({exit.Name}) {actionSuffix}");
+            }
+        }
+
+        foreach (var secret in loc.Extracts.SecretExits)
+        {
+            if (secret.ItemId is { } id)
+            {
+                addReason(id, $"locations ({mapDisplayName}): secretExits ({secret.Name}) {actionSuffix}");
+            }
+        }
+
+        foreach (var allExt in loc.Extracts.AllExtracts)
+        {
+            if (allExt.RequiredItemId is { } id)
+            {
+                addReason(id, $"locations ({mapDisplayName}): allExtracts ({allExt.Name}) {actionSuffix}");
+            }
+        }
+    }
+
+    private static void AttributeExitListMutations(
+        LocationExitListDiff diff,
+        string sectionLabel,
+        string mapDisplayName,
+        Action<MongoId, string> addReason)
+    {
+        foreach (var a in diff.Added)
+        {
+            if (a.Exit.RequiredItemId is { } id)
+            {
+                addReason(id, $"locations ({mapDisplayName}): {sectionLabel} ({a.Exit.Name}) added");
+            }
+        }
+
+        foreach (var r in diff.Removed)
+        {
+            if (r.Exit.RequiredItemId is { } id)
+            {
+                addReason(id, $"locations ({mapDisplayName}): {sectionLabel} ({r.Exit.Name}) removed");
+            }
+        }
+
+        foreach (var m in diff.Modified)
+        {
+            var bId = m.Before.RequiredItemId;
+            var aId = m.After.RequiredItemId;
+            if (bId is { } sameId && aId == sameId)
+            {
+                addReason(sameId, $"locations ({mapDisplayName}): {sectionLabel} ({m.After.Name}) modified");
+            }
+            else
+            {
+                if (bId is { } removedReqId)
+                {
+                    addReason(removedReqId, $"locations ({mapDisplayName}): {sectionLabel} ({m.Before.Name}) item requirement removed");
+                }
+
+                if (aId is { } addedReqId)
+                {
+                    addReason(addedReqId, $"locations ({mapDisplayName}): {sectionLabel} ({m.After.Name}) item requirement added");
+                }
+            }
+        }
+    }
+
+    private static void AttributeSecretExitListMutations(
+        SecretExitListDiff diff,
+        string mapDisplayName,
+        Action<MongoId, string> addReason)
+    {
+        foreach (var a in diff.Added)
+        {
+            if (a.Exit.ItemId is { } id)
+            {
+                addReason(id, $"locations ({mapDisplayName}): secretExits ({a.Exit.Name}) added");
+            }
+        }
+
+        foreach (var r in diff.Removed)
+        {
+            if (r.Exit.ItemId is { } id)
+            {
+                addReason(id, $"locations ({mapDisplayName}): secretExits ({r.Exit.Name}) removed");
+            }
+        }
+
+        foreach (var m in diff.Modified)
+        {
+            var bId = m.Before.ItemId;
+            var aId = m.After.ItemId;
+            if (bId is { } sameId && aId == sameId)
+            {
+                addReason(sameId, $"locations ({mapDisplayName}): secretExits ({m.After.Name}) modified");
+            }
+            else
+            {
+                if (bId is { } removedItemId)
+                {
+                    addReason(removedItemId, $"locations ({mapDisplayName}): secretExits ({m.Before.Name}) item removed");
+                }
+
+                if (aId is { } addedItemId)
+                {
+                    addReason(addedItemId, $"locations ({mapDisplayName}): secretExits ({m.After.Name}) item added");
+                }
+            }
+        }
     }
 
     private static HashSet<MongoId> ExtractMongoIdsFromJsonChange(JsonValueChange change)

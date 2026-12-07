@@ -132,6 +132,10 @@ public sealed class SptNameResolver
         {
             return orphanLower;
         }
+        else if (TryGetLocale($"{id.Value} Name", out var orphanUpper))
+        {
+            return orphanUpper;
+        }
 
         return id.Value;
     }
@@ -201,7 +205,12 @@ public sealed class SptNameResolver
             return target;
         }
 
-        if (rewardType is "TraderStanding" or "TraderStandingRestore" or "TraderUnlock"
+        if (string.Equals(rewardType, "LocationUnlock", StringComparison.Ordinal))
+        {
+            return ResolveQuestLocation(target);
+        }
+
+        if (rewardType is "TraderStanding" or "TraderStandingRestore" or "TraderUnlock" or "TraderDialogueUnlock"
             && MongoId.TryParse(target, out var traderId))
         {
             return GetTraderName(traderId);
@@ -225,6 +234,85 @@ public sealed class SptNameResolver
         if (MongoId.TryParse(target, out var itemId) && _snapshot.Items.ContainsKey(itemId))
         {
             return GetItemName(itemId);
+        }
+
+        return target;
+    }
+
+    public string GetConditionTargetName(string conditionType, string target)
+    {
+        ArgumentNullException.ThrowIfNull(conditionType);
+        ArgumentNullException.ThrowIfNull(target);
+
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return target;
+        }
+
+        if (conditionType is "CompletableItem" or "HandoverItem" or "FindItem" or "LeaveItemAtLocation" or "WeaponAssembly"
+            && MongoId.TryParse(target, out var condItemId))
+        {
+            return GetItemName(condItemId);
+        }
+
+        if (string.Equals(conditionType, "Quest", StringComparison.Ordinal)
+            && MongoId.TryParse(target, out var condQuestId))
+        {
+            return GetQuestName(condQuestId);
+        }
+
+        if (conditionType is "TraderLoyalty" or "TraderStanding"
+            && MongoId.TryParse(target, out var condTraderId))
+        {
+            return GetTraderName(condTraderId);
+        }
+
+        if (string.Equals(conditionType, "Location", StringComparison.Ordinal))
+        {
+            return ResolveQuestLocation(target);
+        }
+
+        if (MongoId.TryParse(target, out var parsedId))
+        {
+            if (_snapshot.Items.ContainsKey(parsedId))
+            {
+                return GetItemName(parsedId);
+            }
+
+            if (_snapshot.Quests.ContainsKey(parsedId))
+            {
+                return GetQuestName(parsedId);
+            }
+
+            if (_snapshot.Traders.ContainsKey(parsedId))
+            {
+                return GetTraderName(parsedId);
+            }
+
+            if (_locationNamesByBaseId.TryGetValue(parsedId.Value, out var locById))
+            {
+                return locById;
+            }
+
+            if (TryGetLocale($"{parsedId.Value} Name", out var idUpper))
+            {
+                return idUpper;
+            }
+
+            if (TryGetLocale($"{parsedId.Value} name", out var idLower))
+            {
+                return idLower;
+            }
+
+            if (TryGetLocale($"{parsedId.Value} Nickname", out var idNick))
+            {
+                return idNick;
+            }
+        }
+
+        if (TryGetLocale(target, out var bare))
+        {
+            return bare;
         }
 
         return target;

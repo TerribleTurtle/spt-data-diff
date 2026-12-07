@@ -21,6 +21,8 @@ public sealed class TestSptDataBuilder : IDisposable
     public static readonly MongoId JacketContainerId = Id(0x0d);
     public static readonly MongoId SafeContainerId = Id(0x0e);
     public static readonly MongoId ProtoBaseId = Id(0x0f);
+    public static readonly MongoId CompletableNoteNodeId = Id(0x10);
+    public static readonly MongoId EncryptedCassetteItemId = Id(0x11);
 
     public static readonly MongoId HbRootCatId = Id(0x20);
     public static readonly MongoId HbKeysCatId = Id(0x21);
@@ -34,6 +36,9 @@ public sealed class TestSptDataBuilder : IDisposable
     public static readonly MongoId QuestDebutId = Id(0x40);
     public static readonly MongoId AchievementTargetId = Id(0x41);
     public static readonly MongoId CustomizationRewardTargetId = Id(0x42);
+    public static readonly MongoId StoryChapterTourId = Id(0x43);
+    public static readonly MongoId StorySubQuestId = Id(0x44);
+    public static readonly MongoId StoryNoteTourId = Id(0x45);
 
     public static readonly MongoId ConfigReferencedCustId = Id(0x50);
     public static readonly MongoId UnreferencedCustId = Id(0x51);
@@ -90,6 +95,9 @@ public sealed class TestSptDataBuilder : IDisposable
         writer.WriteString($"{RigItemId} Name", "Tactical Rig");
         writer.WriteString($"{WeaponItemId} Name", "Custom Rifle");
         writer.WriteString($"{AmmoItemId} Name", "5.45x39mm BP gs");
+        writer.WriteString($"{CompletableNoteNodeId} Name", "Completable Notes");
+        writer.WriteString($"{EncryptedCassetteItemId} Name", "Encrypted Cassette");
+        writer.WriteString($"{EncryptedCassetteItemId} ShortName", "Cassette");
         writer.WriteString($"{TraderPraporId} Nickname", "Prapor");
         writer.WriteString($"{ShorelineBaseId} Name", "Shoreline");
         writer.WriteString($"{TerminalBaseId} Name", "Terminal");
@@ -98,6 +106,7 @@ public sealed class TestSptDataBuilder : IDisposable
         writer.WriteString("quest_debut_name_key", "Debut");
         writer.WriteString($"{QuestDebutId} Name", "Debut Upper");
         writer.WriteString($"{QuestDebutId} name", "Debut Lower");
+        writer.WriteString($"{StoryChapterTourId} name", "Tour");
         writer.WriteString(HbRootCatId.Value, "Gear");
         writer.WriteString(HbKeysCatId.Value, "Keys Handbook");
         writer.WriteString($"{SuitUsecId} Name", "USEC Woodland");
@@ -285,6 +294,22 @@ public sealed class TestSptDataBuilder : IDisposable
                 _type = "Item",
                 _props = new { Width = 3, Height = 3 },
             },
+            [CompletableNoteNodeId.Value] = new
+            {
+                _id = CompletableNoteNodeId.Value,
+                _name = "CompletableNoteNode",
+                _parent = RootNodeId.Value,
+                _type = "Node",
+                _props = new { },
+            },
+            [EncryptedCassetteItemId.Value] = new
+            {
+                _id = EncryptedCassetteItemId.Value,
+                _name = "cassette_story_01",
+                _parent = CompletableNoteNodeId.Value,
+                _type = "Item",
+                _props = new { Width = 1, Height = 1, QuestItem = true },
+            },
         });
 
         WriteJson("database/templates/customization.json", new Dictionary<string, object?>
@@ -336,40 +361,249 @@ public sealed class TestSptDataBuilder : IDisposable
 
     private void WriteLocations(bool shuffle)
     {
-        // 1. Stub map with Enabled: true and omitted GlobalLootChanceModifier / GlobalLootChanceModifierPvE
+        // 1. Stub map with Enabled: true, blank HighLevelLocationId, and omitted GlobalLootChanceModifier / GlobalLootChanceModifierPvE
         WriteJson("database/locations/terminal/base.json", new
         {
             _Id = TerminalBaseId.Value,
             Id = "Terminal",
             Name = "Terminal",
             Enabled = true,
+            HighLevelLocationId = "   ",
             AccessKeys = Array.Empty<string>(),
             AccessKeysPvE = Array.Empty<string>(),
         });
 
-        // 2. Duplicate display name pair (Ground Zero: sandbox & sandbox_high)
+        // 2. Duplicate display name pair (Ground Zero: sandbox & sandbox_high with SPT 5.0 base flags, access, BossLocationSpawn, exits, secretExits, and allExtracts.json)
         WriteJson("database/locations/sandbox/base.json", new
         {
             _Id = SandboxLowBaseId.Value,
             Id = "Sandbox",
             Name = "Sandbox",
             Enabled = true,
+            RequiredPlayerLevelMin = 1,
+            RequiredPlayerLevelMax = 20,
             GlobalLootChanceModifier = 0.8,
             GlobalLootChanceModifierPvE = 1.0,
             AccessKeys = Array.Empty<string>(),
             AccessKeysPvE = Array.Empty<string>(),
         });
+
+        var sandboxHighAccess = shuffle
+            ? new Dictionary<string, object?>
+            {
+                ["transit_PVE"] = new Dictionary<string, object?>(),
+                ["menu_PVE"] = new Dictionary<string, object?>
+                {
+                    [RoubleItemId.Value] = new { count = 10000 },
+                    [Dorm206KeyId.Value] = new { count = 1 },
+                },
+            }
+            : new Dictionary<string, object?>
+            {
+                ["menu_PVE"] = new Dictionary<string, object?>
+                {
+                    [Dorm206KeyId.Value] = new { count = 1 },
+                    [RoubleItemId.Value] = new { count = 10000 },
+                },
+                ["transit_PVE"] = new Dictionary<string, object?>(),
+            };
+
+        var gzBossKolontay = new
+        {
+            BossName = "bossKolontay",
+            BossChance = 25,
+            BossDifficult = "normal",
+            BossEscortType = "followerKolontayAssault",
+            BossEscortDifficult = "normal",
+            BossEscortAmount = "0",
+            BossZone = "ZoneSandbox",
+            Time = -1,
+            Delay = 0,
+            ForceSpawn = false,
+            IgnoreMaxBots = true,
+            RandomTimeSpawn = false,
+            DependKarma = false,
+            DependKarmaPVE = false,
+            TriggerId = "",
+            TriggerName = "",
+            spawnMode = shuffle ? PveRegularModes : RegularPveModes,
+            Supports = shuffle
+                ? new object[]
+                {
+                    new { BossEscortType = "followerKolontaySecurity", BossEscortDifficult = new[] { "hard", "normal" }, BossEscortAmount = "2" },
+                    new { BossEscortType = "followerKolontayAssault", BossEscortDifficult = new[] { "normal" }, BossEscortAmount = "1,2" },
+                }
+                : new object[]
+                {
+                    new { BossEscortType = "followerKolontayAssault", BossEscortDifficult = new[] { "normal" }, BossEscortAmount = "1,2" },
+                    new { BossEscortType = "followerKolontaySecurity", BossEscortDifficult = new[] { "normal", "hard" }, BossEscortAmount = "2" },
+                },
+        };
+        var gzBossPmc = new
+        {
+            BossName = "pmcBEAR",
+            BossChance = 100,
+            BossDifficult = "normal",
+            BossEscortType = "pmcBEAR",
+            BossEscortDifficult = "normal",
+            BossEscortAmount = "1,2",
+            BossZone = "ZoneSandbox",
+            Time = 5,
+            Delay = 0,
+            ForceSpawn = false,
+            IgnoreMaxBots = false,
+            RandomTimeSpawn = true,
+            DependKarma = false,
+            DependKarmaPVE = false,
+            TriggerId = "",
+            TriggerName = "",
+            spawnMode = new[] { "pve" },
+            Supports = (object?)null,
+        };
+
+        var gzExitCar = new
+        {
+            Name = "Sandbox_VExit",
+            EntryPoints = "west,east",
+            Chance = 100,
+            ChancePVE = 100,
+            MinTime = 0,
+            MaxTime = 0,
+            PlayersCount = 4,
+            PlayersCountPVE = 4,
+            ExfiltrationTime = 60,
+            ExfiltrationTimePVE = 45,
+            ExfiltrationType = "SharedTimer",
+            PassageRequirement = "TransferItem",
+            RequirementTip = "EXFIL_Item",
+            Id = RoubleItemId.Value,
+            Count = 5000,
+            CountPVE = 5000,
+            RequiredSlot = "",
+            EventAvailable = false,
+        };
+        var gzExitEmercom = new
+        {
+            Name = "Emercom_Checkpoint",
+            EntryPoints = "west",
+            Chance = 100,
+            MinTime = 0,
+            MaxTime = 0,
+            PlayersCount = 0,
+            ExfiltrationTime = 7,
+            ExfiltrationType = "Individual",
+            PassageRequirement = "None",
+            RequirementTip = "",
+            Id = "",
+            Count = 0,
+            EventAvailable = false,
+        };
+
+        var gzSecret1 = new
+        {
+            Name = "sandbox_secret_stairwell",
+            Id = EncryptedCassetteItemId.Value,
+            EligibleForPMC = true,
+            EligibleForScav = false,
+            ExfiltrationTime = 10,
+            EventAvailable = false,
+        };
+        var gzSecret2 = new
+        {
+            Name = "sandbox_secret_service_door",
+            Id = "",
+            EligibleForPMC = true,
+            EligibleForScav = true,
+            ExfiltrationTime = 8,
+            EventAvailable = false,
+        };
+
         WriteJson("database/locations/sandbox_high/base.json", new
         {
             _Id = SandboxHighBaseId.Value,
             Id = "Sandbox_high",
             Name = "Sandbox",
             Enabled = true,
+            LockedByQuest = false,
+            HiddenWhenLockedByQuest = false,
+            HighLevelLocationId = "sandbox",
+            IsSecret = false,
+            Locked = false,
+            SafeLocation = false,
+            DisabledForScav = false,
+            Insurance = true,
+            EnableCoop = true,
+            EscapeTimeLimit = 35,
+            EscapeTimeLimitPVE = 30,
+            EscapeTimeLimitCoop = 35,
+            BotMax = 18,
+            BotMaxPVE = 16,
+            RequiredPlayerLevelMin = 21,
+            RequiredPlayerLevelMax = 100,
             GlobalLootChanceModifier = 1.1,
             GlobalLootChanceModifierPvE = 1.2,
+            GlobalContainerChanceModifier = 1.05,
+            ForceOfflineRaidInPVE = false,
+            ForceOnlineRaidInPVE = true,
+            SavageForceOfflineRaidInPVE = false,
+            SavageForceOnlineRaidInPVE = false,
             AccessKeys = Array.Empty<string>(),
             AccessKeysPvE = Array.Empty<string>(),
+            access = sandboxHighAccess,
+            BossLocationSpawn = shuffle
+                ? new object[] { gzBossPmc, gzBossKolontay }
+                : new object[] { gzBossKolontay, gzBossPmc },
+            exits = shuffle
+                ? new object[] { gzExitCar, gzExitEmercom }
+                : new object[] { gzExitEmercom, gzExitCar },
+            secretExits = shuffle
+                ? new object[] { gzSecret2, gzSecret1 }
+                : new object[] { gzSecret1, gzSecret2 },
         });
+
+        var gzAllExtractA = new
+        {
+            Name = "Sandbox_VExit",
+            SPTName = "exit_pmc_vexit",
+            Side = "Pmc",
+            EntryPoints = "west,east",
+            Chance = 100,
+            ChancePVE = 100,
+            MinTime = 0,
+            MaxTime = 0,
+            PlayersCount = 4,
+            ExfiltrationTime = 60,
+            ExfiltrationTimePVE = 45,
+            ExfiltrationType = "SharedTimer",
+            PassageRequirement = "TransferItem",
+            RequirementTip = "EXFIL_Item",
+            Id = RoubleItemId.Value,
+            Count = 5000,
+            EventAvailable = false,
+        };
+        var gzAllExtractB = new
+        {
+            Name = "Nakatani_Basement_Stairs",
+            SPTName = "exit_scav_nakatani",
+            Side = "Scav",
+            EntryPoints = "scav_zone",
+            Chance = 100,
+            MinTime = 0,
+            MaxTime = 0,
+            PlayersCount = 0,
+            ExfiltrationTime = 7,
+            ExfiltrationType = "Individual",
+            PassageRequirement = "None",
+            RequirementTip = "",
+            Id = "",
+            Count = 0,
+            EventAvailable = false,
+        };
+        WriteJson(
+            "database/locations/sandbox_high/allExtracts.json",
+            shuffle
+                ? new object[] { gzAllExtractB, gzAllExtractA }
+                : new object[] { gzAllExtractA, gzAllExtractB });
 
         // 3. Full Shoreline-style map exercising all location edge cases
         WriteJson("database/locations/shoreline/base.json", new
@@ -960,6 +1194,63 @@ public sealed class TestSptDataBuilder : IDisposable
             ? new object[] { rewCustomization, rewProdScheme, rewAchievement, rewMultiRootItem, rewExp }
             : new object[] { rewExp, rewMultiRootItem, rewProdScheme, rewAchievement, rewCustomization };
 
+        var storyFinishCond1 = Id(0xef01).Value;
+        var storyFinishCond2 = Id(0xef02).Value;
+        var storyAutoStartCond = Id(0xef03).Value;
+
+        var storyEnLocale = regenerateRewardIds
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{StorySubQuestId} description"] = "Story sub-quest description that must not bloat snapshot locales",
+                [storyFinishCond2] = "Transmit signal from Terminal",
+                [storyFinishCond1] = "Locate the signal tower on Shoreline",
+                [$"{StorySubQuestId} name"] = "",
+                [storyAutoStartCond] = "Listen to the encrypted cassette",
+            }
+            : new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [$"{StorySubQuestId} name"] = "",
+                [storyFinishCond1] = "Locate the signal tower on Shoreline",
+                [storyFinishCond2] = "Transmit signal from Terminal",
+                [storyAutoStartCond] = "Listen to the encrypted cassette",
+                [$"{StorySubQuestId} description"] = "Story sub-quest description that must not bloat snapshot locales",
+            };
+
+        var storyLocalization = new Dictionary<string, object?>();
+        var langCodes = regenerateRewardIds
+            ? new[] { "ru", "jp", "fr", "es", "en", "de", "cz", "ch", "kr", "pl", "pt", "sk", "tr", "it", "hu", "ro", "ge", "mx", "nl", "se" }
+            : new[] { "ch", "cz", "de", "en", "es", "fr", "ge", "hu", "it", "jp", "kr", "mx", "nl", "pl", "pt", "ro", "ru", "se", "sk", "tr" };
+        foreach (var lang in langCodes)
+        {
+            storyLocalization[lang] = string.Equals(lang, "en", StringComparison.Ordinal)
+                ? storyEnLocale
+                : new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [$"{StorySubQuestId} name"] = $"Localized_{lang}_Name_Must_Be_Ignored",
+                    [storyFinishCond1] = $"Localized_{lang}_Objective_Must_Be_Ignored",
+                };
+        }
+
+        WriteJson("database/templates/mainQuests.json", new
+        {
+            chapters = new object[]
+            {
+                new { ChapterId = StoryChapterTourId.Value },
+            },
+        });
+
+        WriteJson("database/templates/mainQuestNotes.json", new object[]
+        {
+            new
+            {
+                id = StoryNoteTourId.Value,
+                chapterId = StoryChapterTourId.Value,
+                conditionIds = regenerateRewardIds
+                    ? new[] { storyFinishCond2, storyFinishCond1 }
+                    : new[] { storyFinishCond1, storyFinishCond2 },
+            },
+        });
+
         WriteJson("database/templates/quests.json", new Dictionary<string, object?>
         {
             [QuestDebutId.Value] = new
@@ -1039,6 +1330,106 @@ public sealed class TestSptDataBuilder : IDisposable
                 {
                     Started = Array.Empty<object>(),
                     Success = successRewards,
+                    Fail = Array.Empty<object>(),
+                },
+            },
+            [StoryChapterTourId.Value] = new
+            {
+                _id = StoryChapterTourId.Value,
+                QuestName = "",
+                name = $"{StoryChapterTourId} name",
+                traderId = TraderStorytellerId.Value,
+                location = "any",
+                type = "Completion",
+                side = "Pmc",
+                restartable = false,
+                instantComplete = false,
+                secretQuest = false,
+                isStoryQuest = true,
+                notDisplayedQuest = true,
+                inBufferZoneOnly = false,
+                gameModes = RegularPveModes,
+                conditions = new
+                {
+                    AvailableForStart = Array.Empty<object>(),
+                    AvailableForFinish = Array.Empty<object>(),
+                    Fail = Array.Empty<object>(),
+                    AutoStart = Array.Empty<object>(),
+                },
+                rewards = new
+                {
+                    Started = Array.Empty<object>(),
+                    Success = Array.Empty<object>(),
+                    Fail = Array.Empty<object>(),
+                },
+            },
+            [StorySubQuestId.Value] = new
+            {
+                _id = StorySubQuestId.Value,
+                QuestName = "",
+                name = $"{StorySubQuestId} name",
+                traderId = TraderStorytellerId.Value,
+                location = ShorelineBaseId.Value,
+                type = "Exploration",
+                side = "Pmc",
+                restartable = false,
+                instantComplete = false,
+                secretQuest = false,
+                isStoryQuest = true,
+                notDisplayedQuest = false,
+                inBufferZoneOnly = true,
+                gameModes = PveRegularModes,
+                notes = new
+                {
+                    Started = new[] { StoryNoteTourId.Value },
+                    Success = Array.Empty<string>(),
+                    Fail = Array.Empty<string>(),
+                },
+                localization = storyLocalization,
+                conditions = new
+                {
+                    AvailableForStart = Array.Empty<object>(),
+                    AvailableForFinish = regenerateRewardIds
+                        ? new object[]
+                        {
+                            new { id = storyFinishCond2, conditionType = "VisitPlace", target = "terminal_radio_zone", value = 1 },
+                            new { id = storyFinishCond1, conditionType = "VisitPlace", target = "shoreline_signal_tower", value = 1 },
+                        }
+                        : new object[]
+                        {
+                            new { id = storyFinishCond1, conditionType = "VisitPlace", target = "shoreline_signal_tower", value = 1 },
+                            new { id = storyFinishCond2, conditionType = "VisitPlace", target = "terminal_radio_zone", value = 1 },
+                        },
+                    Fail = Array.Empty<object>(),
+                    AutoStart = new object[]
+                    {
+                        new
+                        {
+                            id = storyAutoStartCond,
+                            conditionType = "CompletableItem",
+                            target = EncryptedCassetteItemId.Value,
+                            value = 1,
+                        },
+                    },
+                },
+                rewards = new
+                {
+                    Started = Array.Empty<object>(),
+                    Success = new object[]
+                    {
+                        new
+                        {
+                            id = regenerateRewardIds ? Id(0x720).Value : Id(0x820).Value,
+                            type = "LocationUnlock",
+                            target = TerminalBaseId.Value,
+                        },
+                        new
+                        {
+                            id = regenerateRewardIds ? Id(0x721).Value : Id(0x821).Value,
+                            type = "TraderDialogueUnlock",
+                            target = TraderStorytellerId.Value,
+                        },
+                    },
                     Fail = Array.Empty<object>(),
                 },
             },

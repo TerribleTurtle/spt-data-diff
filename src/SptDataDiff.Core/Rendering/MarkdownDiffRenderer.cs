@@ -424,6 +424,30 @@ public static class MarkdownDiffRenderer
 
                 AppendMongoIdSetDiffBullet(sb, "Base AccessKeys", baseDiff.AccessKeys);
                 AppendMongoIdSetDiffBullet(sb, "Base AccessKeysPvE", baseDiff.AccessKeysPvE);
+
+                foreach (var modeDiff in baseDiff.AccessRequirements)
+                {
+                    foreach (var a in modeDiff.Added)
+                    {
+                        Line(
+                            sb,
+                            $"- **Base AccessRequirements `{EscapeInlineCode(modeDiff.Mode)}` [Added]** {EscapeInlineText(a.DisplayName)} (`{a.ItemId.Value}`) x{IntStr(a.Count)}");
+                    }
+
+                    foreach (var r in modeDiff.Removed)
+                    {
+                        Line(
+                            sb,
+                            $"- **Base AccessRequirements `{EscapeInlineCode(modeDiff.Mode)}` [Removed]** {EscapeInlineText(r.DisplayName)} (`{r.ItemId.Value}`) x{IntStr(r.Count)}");
+                    }
+
+                    foreach (var m in modeDiff.Modified)
+                    {
+                        Line(
+                            sb,
+                            $"- **Base AccessRequirements `{EscapeInlineCode(modeDiff.Mode)}` [Modified]** {EscapeInlineText(m.DisplayName)} (`{m.ItemId.Value}`): count {IntStr(m.BeforeCount)} -> {IntStr(m.AfterCount)}");
+                    }
+                }
             }
 
             if (map.StaticLoot is { HasChanges: true } sl)
@@ -547,8 +571,391 @@ public static class MarkdownDiffRenderer
                     Line(sb, $"- **StaticForced** {EscapeInlineText(fd.ItemDisplayName)} (`{fd.Forced.ItemTpl.Value}`){containerLabel}: count {IntStr(fd.BeforeCount)} -> {IntStr(fd.AfterCount)}");
                 }
             }
+
+            if (map.BossSpawns is { HasChanges: true } bossDiff)
+            {
+                AppendBossSpawnsDiff(sb, bossDiff);
+            }
+
+            if (map.Extracts is { HasChanges: true } extDiff)
+            {
+                AppendExitListDiff(sb, "Exit", extDiff.Exits);
+                AppendSecretExitListDiff(sb, extDiff.SecretExits);
+                AppendExitListDiff(sb, "AllExtracts", extDiff.AllExtracts);
+            }
         }
     }
+
+    private static void AppendBossSpawnsDiff(StringBuilder sb, BossSpawnsDiff bossDiff)
+    {
+        foreach (var a in bossDiff.Added)
+        {
+            Line(
+                sb,
+                $"- **BossSpawn [Added]** `{EscapeInlineCode(a.BossName)}` ({FormatBossSpawnContext(a)}): chance={NumStr(a.BossChance)}%, escort=`{EscapeInlineCode(a.BossEscortType)}` x`{EscapeInlineCode(a.BossEscortAmount)}`, supports={IntStr(a.Supports.Count)}");
+        }
+
+        foreach (var r in bossDiff.Removed)
+        {
+            Line(
+                sb,
+                $"- **BossSpawn [Removed]** `{EscapeInlineCode(r.BossName)}` ({FormatBossSpawnContext(r)}): was chance={NumStr(r.BossChance)}%, escort=`{EscapeInlineCode(r.BossEscortType)}` x`{EscapeInlineCode(r.BossEscortAmount)}`, supports={IntStr(r.Supports.Count)}");
+        }
+
+        foreach (var m in bossDiff.Modified)
+        {
+            Line(
+                sb,
+                $"- **BossSpawn [Modified]** `{EscapeInlineCode(m.After.BossName)}` ({FormatBossSpawnContext(m.After)}): {FormatBossSpawnDeltaSummary(m.Before, m.After)}");
+        }
+    }
+
+    private static string FormatBossSpawnContext(BossSpawnEntry spawn)
+    {
+        var zone = string.IsNullOrEmpty(spawn.BossZone) ? "any" : EscapeInlineText(spawn.BossZone);
+        return string.IsNullOrEmpty(spawn.TriggerId)
+            ? $"zone={zone}"
+            : $"zone={zone}, trigger={EscapeInlineText(spawn.TriggerId)}";
+    }
+
+    private static string FormatBossSpawnDeltaSummary(BossSpawnEntry before, BossSpawnEntry after)
+    {
+        var parts = new List<string>();
+        if (Math.Abs(before.BossChance - after.BossChance) >= 1e-9)
+        {
+            parts.Add($"chance {NumStr(before.BossChance)}% -> {NumStr(after.BossChance)}%");
+        }
+
+        if (!string.Equals(before.BossDifficult, after.BossDifficult, StringComparison.Ordinal))
+        {
+            parts.Add($"difficulty `{EscapeInlineCode(before.BossDifficult)}` -> `{EscapeInlineCode(after.BossDifficult)}`");
+        }
+
+        if (!string.Equals(before.BossEscortType, after.BossEscortType, StringComparison.Ordinal)
+            || !string.Equals(before.BossEscortAmount, after.BossEscortAmount, StringComparison.Ordinal)
+            || !string.Equals(before.BossEscortDifficult, after.BossEscortDifficult, StringComparison.Ordinal))
+        {
+            parts.Add($"escort `{EscapeInlineCode(before.BossEscortType)}` x`{EscapeInlineCode(before.BossEscortAmount)}` -> `{EscapeInlineCode(after.BossEscortType)}` x`{EscapeInlineCode(after.BossEscortAmount)}`");
+        }
+
+        if (Math.Abs(before.Time - after.Time) >= 1e-9)
+        {
+            parts.Add($"time {NumStr(before.Time)} -> {NumStr(after.Time)}");
+        }
+
+        if (Math.Abs(before.Delay - after.Delay) >= 1e-9)
+        {
+            parts.Add($"delay {NumStr(before.Delay)} -> {NumStr(after.Delay)}");
+        }
+
+        if (before.ForceSpawn != after.ForceSpawn)
+        {
+            parts.Add($"forceSpawn {BoolStr(before.ForceSpawn)} -> {BoolStr(after.ForceSpawn)}");
+        }
+
+        if (before.IgnoreMaxBots != after.IgnoreMaxBots)
+        {
+            parts.Add($"ignoreMaxBots {BoolStr(before.IgnoreMaxBots)} -> {BoolStr(after.IgnoreMaxBots)}");
+        }
+
+        if (before.RandomTimeSpawn != after.RandomTimeSpawn)
+        {
+            parts.Add($"randomTimeSpawn {BoolStr(before.RandomTimeSpawn)} -> {BoolStr(after.RandomTimeSpawn)}");
+        }
+
+        if (before.DependKarma != after.DependKarma)
+        {
+            parts.Add($"dependKarma {BoolStr(before.DependKarma)} -> {BoolStr(after.DependKarma)}");
+        }
+
+        if (before.DependKarmaPvE != after.DependKarmaPvE)
+        {
+            parts.Add($"dependKarmaPvE {BoolStr(before.DependKarmaPvE)} -> {BoolStr(after.DependKarmaPvE)}");
+        }
+
+        if (!string.Equals(before.TriggerName, after.TriggerName, StringComparison.Ordinal))
+        {
+            parts.Add($"triggerName `{EscapeInlineCode(before.TriggerName)}` -> `{EscapeInlineCode(after.TriggerName)}`");
+        }
+
+        if (!before.SpawnModes.SequenceEqual(after.SpawnModes, StringComparer.Ordinal))
+        {
+            parts.Add($"modes [{string.Join(", ", before.SpawnModes)}] -> [{string.Join(", ", after.SpawnModes)}]");
+        }
+
+        if (!BossSupportsEqualForRender(before.Supports, after.Supports))
+        {
+            parts.Add($"supports {FormatBossSupports(before.Supports)} -> {FormatBossSupports(after.Supports)}");
+        }
+
+        return parts.Count > 0 ? string.Join(", ", parts) : "modified";
+    }
+
+    private static bool BossSupportsEqualForRender(IReadOnlyList<BossSupportEntry> left, IReadOnlyList<BossSupportEntry> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (!string.Equals(left[i].BossEscortType, right[i].BossEscortType, StringComparison.Ordinal)
+                || !string.Equals(left[i].BossEscortAmount, right[i].BossEscortAmount, StringComparison.Ordinal)
+                || !left[i].BossEscortDifficult.SequenceEqual(right[i].BossEscortDifficult, StringComparer.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string FormatBossSupports(IReadOnlyList<BossSupportEntry> supports) =>
+        supports.Count == 0
+            ? "[]"
+            : $"[{string.Join("; ", supports.Select(static s => $"{EscapeInlineText(s.BossEscortType)} x{EscapeInlineText(s.BossEscortAmount)} ({string.Join("/", s.BossEscortDifficult)})"))}]";
+
+    private static void AppendExitListDiff(StringBuilder sb, string label, LocationExitListDiff diff)
+    {
+        foreach (var a in diff.Added)
+        {
+            var sideTag = a.Exit.Side is { Length: > 0 } side ? $" [{EscapeInlineText(side)}]" : string.Empty;
+            var itemTag = FormatOptionalExitItemTag(a.Exit.RequiredItemId, a.RequiredItemDisplayName, a.Exit.Count);
+            Line(
+                sb,
+                $"- **{label} [Added]** `{EscapeInlineCode(a.Exit.Name)}`{sideTag}: chance={NumStr(a.Exit.Chance)}%, time={NumStr(a.Exit.ExfiltrationTime)}s{itemTag}");
+        }
+
+        foreach (var r in diff.Removed)
+        {
+            var sideTag = r.Exit.Side is { Length: > 0 } side ? $" [{EscapeInlineText(side)}]" : string.Empty;
+            var itemTag = FormatOptionalExitItemTag(r.Exit.RequiredItemId, r.RequiredItemDisplayName, r.Exit.Count);
+            Line(
+                sb,
+                $"- **{label} [Removed]** `{EscapeInlineCode(r.Exit.Name)}`{sideTag}: was chance={NumStr(r.Exit.Chance)}%, time={NumStr(r.Exit.ExfiltrationTime)}s{itemTag}");
+        }
+
+        foreach (var m in diff.Modified)
+        {
+            var sideTag = m.After.Side is { Length: > 0 } side ? $" [{EscapeInlineText(side)}]" : string.Empty;
+            Line(
+                sb,
+                $"- **{label} [Modified]** `{EscapeInlineCode(m.After.Name)}`{sideTag}: {FormatExitDeltaSummary(m)}");
+        }
+    }
+
+    private static string FormatOptionalExitItemTag(MongoId? itemId, string? displayName, int count)
+    {
+        if (itemId is not { } id)
+        {
+            return string.Empty;
+        }
+
+        var countSuffix = count > 0 ? $" x{IntStr(count)}" : string.Empty;
+        return $", item={EscapeInlineText(displayName ?? id.Value)} (`{id.Value}`){countSuffix}";
+    }
+
+    private static string FormatExitDeltaSummary(LocationExitModification mod)
+    {
+        var b = mod.Before;
+        var a = mod.After;
+        var parts = new List<string>();
+
+        if (Math.Abs(b.Chance - a.Chance) >= 1e-9)
+        {
+            parts.Add($"chance {NumStr(b.Chance)}% -> {NumStr(a.Chance)}%");
+        }
+
+        if (NullableDoublesDiffer(b.ChancePvE, a.ChancePvE))
+        {
+            parts.Add($"chancePvE `{FormatNullableDoubleRender(b.ChancePvE)}` -> `{FormatNullableDoubleRender(a.ChancePvE)}`");
+        }
+
+        if (Math.Abs(b.ExfiltrationTime - a.ExfiltrationTime) >= 1e-9)
+        {
+            parts.Add($"time {NumStr(b.ExfiltrationTime)}s -> {NumStr(a.ExfiltrationTime)}s");
+        }
+
+        if (NullableDoublesDiffer(b.ExfiltrationTimePvE, a.ExfiltrationTimePvE))
+        {
+            parts.Add($"timePvE `{FormatNullableDoubleRender(b.ExfiltrationTimePvE)}` -> `{FormatNullableDoubleRender(a.ExfiltrationTimePvE)}`");
+        }
+
+        if (Math.Abs(b.MinTime - a.MinTime) >= 1e-9 || Math.Abs(b.MaxTime - a.MaxTime) >= 1e-9)
+        {
+            parts.Add($"window {NumStr(b.MinTime)}-{NumStr(b.MaxTime)}s -> {NumStr(a.MinTime)}-{NumStr(a.MaxTime)}s");
+        }
+
+        if (NullableDoublesDiffer(b.MinTimePvE, a.MinTimePvE) || NullableDoublesDiffer(b.MaxTimePvE, a.MaxTimePvE))
+        {
+            parts.Add($"windowPvE `{FormatNullableDoubleRender(b.MinTimePvE)}`..`{FormatNullableDoubleRender(b.MaxTimePvE)}` -> `{FormatNullableDoubleRender(a.MinTimePvE)}`..`{FormatNullableDoubleRender(a.MaxTimePvE)}`");
+        }
+
+        if (b.RequiredItemId != a.RequiredItemId)
+        {
+            var bItem = b.RequiredItemId is { } bid ? $"{EscapeInlineText(mod.BeforeRequiredItemDisplayName ?? bid.Value)} (`{bid.Value}`)" : "`none`";
+            var aItem = a.RequiredItemId is { } aid ? $"{EscapeInlineText(mod.AfterRequiredItemDisplayName ?? aid.Value)} (`{aid.Value}`)" : "`none`";
+            parts.Add($"item {bItem} -> {aItem}");
+        }
+        else if (a.RequiredItemId is { } sameId && (b.Count != a.Count || b.CountPvE != a.CountPvE))
+        {
+            parts.Add($"item={EscapeInlineText(mod.AfterRequiredItemDisplayName ?? sameId.Value)} (`{sameId.Value}`)");
+        }
+
+        if (b.Count != a.Count)
+        {
+            parts.Add($"count {IntStr(b.Count)} -> {IntStr(a.Count)}");
+        }
+
+        if (b.CountPvE != a.CountPvE)
+        {
+            parts.Add($"countPvE `{FormatNullableIntRender(b.CountPvE)}` -> `{FormatNullableIntRender(a.CountPvE)}`");
+        }
+
+        if (!string.Equals(b.PassageRequirement, a.PassageRequirement, StringComparison.Ordinal))
+        {
+            parts.Add($"requirement `{EscapeInlineCode(b.PassageRequirement)}` -> `{EscapeInlineCode(a.PassageRequirement)}`");
+        }
+
+        if (!string.Equals(b.ExfiltrationType, a.ExfiltrationType, StringComparison.Ordinal))
+        {
+            parts.Add($"type `{EscapeInlineCode(b.ExfiltrationType)}` -> `{EscapeInlineCode(a.ExfiltrationType)}`");
+        }
+
+        if (!string.Equals(b.EntryPoints, a.EntryPoints, StringComparison.Ordinal))
+        {
+            parts.Add($"entryPoints `{EscapeInlineCode(b.EntryPoints)}` -> `{EscapeInlineCode(a.EntryPoints)}`");
+        }
+
+        if (!string.Equals(b.SptName, a.SptName, StringComparison.Ordinal))
+        {
+            parts.Add($"sptName `{FormatNullableScalar(b.SptName)}` -> `{FormatNullableScalar(a.SptName)}`");
+        }
+
+        if (!string.Equals(b.RequiredSlot, a.RequiredSlot, StringComparison.Ordinal))
+        {
+            parts.Add($"slot `{FormatNullableScalar(b.RequiredSlot)}` -> `{FormatNullableScalar(a.RequiredSlot)}`");
+        }
+
+        if (!string.Equals(b.RequirementTip, a.RequirementTip, StringComparison.Ordinal))
+        {
+            parts.Add($"tip `{EscapeInlineCode(b.RequirementTip)}` -> `{EscapeInlineCode(a.RequirementTip)}`");
+        }
+
+        if (b.PlayersCount != a.PlayersCount)
+        {
+            parts.Add($"players {IntStr(b.PlayersCount)} -> {IntStr(a.PlayersCount)}");
+        }
+
+        if (b.PlayersCountPvE != a.PlayersCountPvE)
+        {
+            parts.Add($"playersPvE `{FormatNullableIntRender(b.PlayersCountPvE)}` -> `{FormatNullableIntRender(a.PlayersCountPvE)}`");
+        }
+
+        if (b.EventAvailable != a.EventAvailable)
+        {
+            parts.Add($"eventAvailable {BoolStr(b.EventAvailable)} -> {BoolStr(a.EventAvailable)}");
+        }
+
+        return parts.Count > 0 ? string.Join(", ", parts) : "modified";
+    }
+
+    private static void AppendSecretExitListDiff(StringBuilder sb, SecretExitListDiff diff)
+    {
+        foreach (var a in diff.Added)
+        {
+            var itemTag = a.Exit.ItemId is { } id
+                ? $", item={EscapeInlineText(a.ItemDisplayName ?? id.Value)} (`{id.Value}`)"
+                : string.Empty;
+            Line(
+                sb,
+                $"- **SecretExit [Added]** `{EscapeInlineCode(a.Exit.Name)}`: time={NumStr(a.Exit.ExfiltrationTime)}s, pmc={BoolStr(a.Exit.EligibleForPmc)}, scav={BoolStr(a.Exit.EligibleForScav)}{itemTag}");
+        }
+
+        foreach (var r in diff.Removed)
+        {
+            var itemTag = r.Exit.ItemId is { } id
+                ? $", item={EscapeInlineText(r.ItemDisplayName ?? id.Value)} (`{id.Value}`)"
+                : string.Empty;
+            Line(
+                sb,
+                $"- **SecretExit [Removed]** `{EscapeInlineCode(r.Exit.Name)}`: was time={NumStr(r.Exit.ExfiltrationTime)}s{itemTag}");
+        }
+
+        foreach (var m in diff.Modified)
+        {
+            Line(
+                sb,
+                $"- **SecretExit [Modified]** `{EscapeInlineCode(m.After.Name)}`: {FormatSecretExitDeltaSummary(m)}");
+        }
+    }
+
+    private static string FormatSecretExitDeltaSummary(SecretExitModification mod)
+    {
+        var b = mod.Before;
+        var a = mod.After;
+        var parts = new List<string>();
+
+        if (b.ItemId != a.ItemId)
+        {
+            var bItem = b.ItemId is { } bid ? $"{EscapeInlineText(mod.BeforeItemDisplayName ?? bid.Value)} (`{bid.Value}`)" : "`none`";
+            var aItem = a.ItemId is { } aid ? $"{EscapeInlineText(mod.AfterItemDisplayName ?? aid.Value)} (`{aid.Value}`)" : "`none`";
+            parts.Add($"item {bItem} -> {aItem}");
+        }
+        else if (a.ItemId is { } sameId)
+        {
+            parts.Add($"item={EscapeInlineText(mod.AfterItemDisplayName ?? sameId.Value)} (`{sameId.Value}`)");
+        }
+
+        if (b.EligibleForPmc != a.EligibleForPmc)
+        {
+            parts.Add($"pmc {BoolStr(b.EligibleForPmc)} -> {BoolStr(a.EligibleForPmc)}");
+        }
+
+        if (b.EligibleForScav != a.EligibleForScav)
+        {
+            parts.Add($"scav {BoolStr(b.EligibleForScav)} -> {BoolStr(a.EligibleForScav)}");
+        }
+
+        if (Math.Abs(b.ExfiltrationTime - a.ExfiltrationTime) >= 1e-9)
+        {
+            parts.Add($"time {NumStr(b.ExfiltrationTime)}s -> {NumStr(a.ExfiltrationTime)}s");
+        }
+
+        if (NullableDoublesDiffer(b.ExfiltrationTimePvE, a.ExfiltrationTimePvE))
+        {
+            parts.Add($"timePvE `{FormatNullableDoubleRender(b.ExfiltrationTimePvE)}` -> `{FormatNullableDoubleRender(a.ExfiltrationTimePvE)}`");
+        }
+
+        if (b.EventAvailable != a.EventAvailable)
+        {
+            parts.Add($"eventAvailable {BoolStr(b.EventAvailable)} -> {BoolStr(a.EventAvailable)}");
+        }
+
+        return parts.Count > 0 ? string.Join(", ", parts) : "modified";
+    }
+
+    private static bool NullableDoublesDiffer(double? left, double? right)
+    {
+        if (left is null && right is null)
+        {
+            return false;
+        }
+
+        if (left is not { } lv || right is not { } rv)
+        {
+            return true;
+        }
+
+        return Math.Abs(lv - rv) >= 1e-9;
+    }
+
+    private static string FormatNullableDoubleRender(double? value) =>
+        value is { } v ? NumStr(v) : "null";
+
+    private static string FormatNullableIntRender(int? value) =>
+        value is { } v ? IntStr(v) : "null";
 
     private static void RenderQuestsSection(StringBuilder sb, QuestsDiffSection quests)
     {
@@ -561,7 +968,7 @@ public static class MarkdownDiffRenderer
             Line(sb);
             foreach (var q in quests.Added)
             {
-                Line(sb, $"- **{EscapeInlineText(q.DisplayName)}** (`{q.Id.Value}`) - {EscapeInlineText(q.TraderDisplayName)}, {EscapeInlineText(q.LocationDisplayName)} [{q.Type}]");
+                Line(sb, FormatQuestSummaryBullet(q));
             }
         }
 
@@ -572,7 +979,7 @@ public static class MarkdownDiffRenderer
             Line(sb);
             foreach (var q in quests.Removed)
             {
-                Line(sb, $"- **{EscapeInlineText(q.DisplayName)}** (`{q.Id.Value}`) - {EscapeInlineText(q.TraderDisplayName)}, {EscapeInlineText(q.LocationDisplayName)} [{q.Type}]");
+                Line(sb, FormatQuestSummaryBullet(q));
             }
         }
 
@@ -590,11 +997,21 @@ public static class MarkdownDiffRenderer
             AppendQuestConditionStage(sb, "AvailableForStart", mod.AvailableForStart);
             AppendQuestConditionStage(sb, "AvailableForFinish", mod.AvailableForFinish);
             AppendQuestConditionStage(sb, "FailConditions", mod.FailConditions);
+            AppendQuestConditionStage(sb, "AutoStart", mod.AutoStart);
 
             AppendQuestRewardStage(sb, "StartedRewards", mod.StartedRewards);
             AppendQuestRewardStage(sb, "SuccessRewards", mod.SuccessRewards);
             AppendQuestRewardStage(sb, "FailRewards", mod.FailRewards);
         }
+    }
+
+    private static string FormatQuestSummaryBullet(QuestSummaryEntry q)
+    {
+        var storyTag = q.IsStoryQuest ? ", story" : string.Empty;
+        var chapterTag = q.StoryChapterId is { } cid
+            ? $", chapter: {EscapeInlineText(q.StoryChapterDisplayName ?? cid.Value)} (`{cid.Value}`)"
+            : string.Empty;
+        return $"- **{EscapeInlineText(q.DisplayName)}** (`{q.Id.Value}`) - {EscapeInlineText(q.TraderDisplayName)}, {EscapeInlineText(q.LocationDisplayName)} [{q.Type}{storyTag}{chapterTag}]";
     }
 
     private static void RenderTradersSection(StringBuilder sb, TradersDiffSection traders)

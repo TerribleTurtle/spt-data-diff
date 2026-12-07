@@ -143,8 +143,123 @@ public static class SnapshotCodec
         {
             var validLoc = Require(loc, $"locations['{mapKey}']");
             var validBase = Require(validLoc.Base, $"locations['{mapKey}'].base");
-            _ = Require(validBase.AccessKeys, $"locations['{mapKey}'].base.accessKeys");
-            _ = Require(validBase.AccessKeysPvE, $"locations['{mapKey}'].base.accessKeysPvE");
+            var rawAccessKeys = Require(validBase.AccessKeys, $"locations['{mapKey}'].base.accessKeys");
+            var rawAccessKeysPvE = Require(validBase.AccessKeysPvE, $"locations['{mapKey}'].base.accessKeysPvE");
+            var rawAccessReqs = Require(validBase.AccessRequirements, $"locations['{mapKey}'].base.accessRequirements");
+
+            var accessRequirements = new SortedDictionary<string, IReadOnlyDictionary<MongoId, int>>(StringComparer.Ordinal);
+            foreach (var (modeKey, modeItems) in rawAccessReqs)
+            {
+                if (string.IsNullOrWhiteSpace(modeKey))
+                {
+                    continue;
+                }
+
+                var validModeItems = Require(modeItems, $"locations['{mapKey}'].base.accessRequirements['{modeKey}']");
+                var sortedModeItems = new SortedDictionary<MongoId, int>();
+                foreach (var (itemId, cnt) in validModeItems)
+                {
+                    if (cnt > 0)
+                    {
+                        sortedModeItems[itemId] = cnt;
+                    }
+                }
+
+                if (sortedModeItems.Count > 0)
+                {
+                    accessRequirements[modeKey.Trim()] = sortedModeItems;
+                }
+            }
+
+            var normalizedBase = validBase with
+            {
+                BaseId = Require(validBase.BaseId, $"locations['{mapKey}'].base.baseId"),
+                Id = Require(validBase.Id, $"locations['{mapKey}'].base.id"),
+                RawName = Require(validBase.RawName, $"locations['{mapKey}'].base.rawName"),
+                HighLevelLocationId = LocationReader.NormalizeBlankToNull(validBase.HighLevelLocationId),
+                GlobalLootChanceModifier = LocationReader.RoundNullableCanonical(validBase.GlobalLootChanceModifier),
+                GlobalLootChanceModifierPvE = LocationReader.RoundNullableCanonical(validBase.GlobalLootChanceModifierPvE),
+                GlobalContainerChanceModifier = LocationReader.RoundNullableCanonical(validBase.GlobalContainerChanceModifier),
+                AccessKeys = [.. new SortedSet<MongoId>(rawAccessKeys)],
+                AccessKeysPvE = [.. new SortedSet<MongoId>(rawAccessKeysPvE)],
+                AccessRequirements = accessRequirements,
+            };
+
+            var rawBossSpawns = Require(validLoc.BossSpawns, $"locations['{mapKey}'].bossSpawns");
+            var bossSpawns = new List<BossSpawnEntry>(rawBossSpawns.Count);
+            for (var bi = 0; bi < rawBossSpawns.Count; bi++)
+            {
+                var validBoss = Require(rawBossSpawns[bi], $"locations['{mapKey}'].bossSpawns[{bi}]");
+                var rawSpawnModes = Require(validBoss.SpawnModes, $"locations['{mapKey}'].bossSpawns[{bi}].spawnModes");
+                var rawSupports = Require(validBoss.Supports, $"locations['{mapKey}'].bossSpawns[{bi}].supports");
+
+                var sortedModes = new SortedSet<string>(StringComparer.Ordinal);
+                for (var mi = 0; mi < rawSpawnModes.Count; mi++)
+                {
+                    var m = Require(rawSpawnModes[mi], $"locations['{mapKey}'].bossSpawns[{bi}].spawnModes[{mi}]").Trim();
+                    if (m.Length > 0)
+                    {
+                        sortedModes.Add(m);
+                    }
+                }
+
+                var supports = new List<BossSupportEntry>(rawSupports.Count);
+                for (var si = 0; si < rawSupports.Count; si++)
+                {
+                    var validSup = Require(rawSupports[si], $"locations['{mapKey}'].bossSpawns[{bi}].supports[{si}]");
+                    var rawDiffs = Require(
+                        validSup.BossEscortDifficult,
+                        $"locations['{mapKey}'].bossSpawns[{bi}].supports[{si}].bossEscortDifficult");
+                    var sortedDiffs = new List<string>(rawDiffs.Count);
+                    for (var di = 0; di < rawDiffs.Count; di++)
+                    {
+                        var d = Require(
+                            rawDiffs[di],
+                            $"locations['{mapKey}'].bossSpawns[{bi}].supports[{si}].bossEscortDifficult[{di}]").Trim();
+                        if (d.Length > 0)
+                        {
+                            sortedDiffs.Add(d);
+                        }
+                    }
+
+                    sortedDiffs.Sort(StringComparer.Ordinal);
+                    supports.Add(new BossSupportEntry(
+                        BossEscortType: Require(validSup.BossEscortType, $"locations['{mapKey}'].bossSpawns[{bi}].supports[{si}].bossEscortType"),
+                        BossEscortDifficult: sortedDiffs,
+                        BossEscortAmount: Require(validSup.BossEscortAmount, $"locations['{mapKey}'].bossSpawns[{bi}].supports[{si}].bossEscortAmount")));
+                }
+
+                supports.Sort(BossSupportEntryComparer.Instance);
+                bossSpawns.Add(validBoss with
+                {
+                    BossName = Require(validBoss.BossName, $"locations['{mapKey}'].bossSpawns[{bi}].bossName"),
+                    BossChance = LoaderJsonHelpers.RoundCanonical(validBoss.BossChance),
+                    BossDifficult = Require(validBoss.BossDifficult, $"locations['{mapKey}'].bossSpawns[{bi}].bossDifficult"),
+                    BossEscortType = Require(validBoss.BossEscortType, $"locations['{mapKey}'].bossSpawns[{bi}].bossEscortType"),
+                    BossEscortDifficult = Require(validBoss.BossEscortDifficult, $"locations['{mapKey}'].bossSpawns[{bi}].bossEscortDifficult"),
+                    BossEscortAmount = Require(validBoss.BossEscortAmount, $"locations['{mapKey}'].bossSpawns[{bi}].bossEscortAmount"),
+                    BossZone = Require(validBoss.BossZone, $"locations['{mapKey}'].bossSpawns[{bi}].bossZone"),
+                    Time = LoaderJsonHelpers.RoundCanonical(validBoss.Time),
+                    Delay = LoaderJsonHelpers.RoundCanonical(validBoss.Delay),
+                    TriggerId = Require(validBoss.TriggerId, $"locations['{mapKey}'].bossSpawns[{bi}].triggerId"),
+                    TriggerName = Require(validBoss.TriggerName, $"locations['{mapKey}'].bossSpawns[{bi}].triggerName"),
+                    SpawnModes = [.. sortedModes],
+                    Supports = supports,
+                });
+            }
+
+            bossSpawns.Sort(BossSpawnEntryComparer.Instance);
+
+            var rawExtracts = Require(validLoc.Extracts, $"locations['{mapKey}'].extracts");
+            var normalizedExits = NormalizeExitList(
+                Require(rawExtracts.Exits, $"locations['{mapKey}'].extracts.exits"),
+                $"locations['{mapKey}'].extracts.exits");
+            var normalizedSecretExits = NormalizeSecretExitList(
+                Require(rawExtracts.SecretExits, $"locations['{mapKey}'].extracts.secretExits"),
+                $"locations['{mapKey}'].extracts.secretExits");
+            var normalizedAllExtracts = NormalizeExitList(
+                Require(rawExtracts.AllExtracts, $"locations['{mapKey}'].extracts.allExtracts"),
+                $"locations['{mapKey}'].extracts.allExtracts");
 
             var rawStaticLoot = Require(validLoc.StaticLoot, $"locations['{mapKey}'].staticLoot");
             var staticLoot = new SortedDictionary<MongoId, StaticContainerPool>();
@@ -181,10 +296,13 @@ public static class SnapshotCodec
 
             locations[mapKey] = validLoc with
             {
+                Base = normalizedBase,
                 StaticLoot = staticLoot,
                 StaticAmmo = staticAmmo,
                 LooseLoot = new LooseLootSummary(looseSp, looseForced),
                 StaticContainers = rawStaticContainers with { ContainersByTpl = containersByTpl },
+                BossSpawns = bossSpawns,
+                Extracts = new LocationExtractsSummary(normalizedExits, normalizedSecretExits, normalizedAllExtracts),
             };
         }
 
@@ -198,6 +316,7 @@ public static class SnapshotCodec
             _ = Require(validConditions.AvailableForStart, $"quests['{qid}'].conditions.availableForStart");
             _ = Require(validConditions.AvailableForFinish, $"quests['{qid}'].conditions.availableForFinish");
             _ = Require(validConditions.Fail, $"quests['{qid}'].conditions.fail");
+            _ = Require(validConditions.AutoStart, $"quests['{qid}'].conditions.autoStart");
             var validRewards = Require(validQuest.Rewards, $"quests['{qid}'].rewards");
             _ = Require(validRewards.Started, $"quests['{qid}'].rewards.started");
             _ = Require(validRewards.Success, $"quests['{qid}'].rewards.success");
@@ -248,5 +367,54 @@ public static class SnapshotCodec
             Hideout: hideout,
             Globals: globals,
             Bots: bots);
+    }
+
+    private static List<LocationExitEntry> NormalizeExitList(IReadOnlyList<LocationExitEntry> rawList, string fieldPath)
+    {
+        var list = new List<LocationExitEntry>(rawList.Count);
+        for (var i = 0; i < rawList.Count; i++)
+        {
+            var e = Require(rawList[i], $"{fieldPath}[{i}]");
+            list.Add(e with
+            {
+                Name = Require(e.Name, $"{fieldPath}[{i}].name"),
+                Side = LocationReader.NormalizeBlankToNull(e.Side),
+                SptName = LocationReader.NormalizeBlankToNull(e.SptName),
+                EntryPoints = Require(e.EntryPoints, $"{fieldPath}[{i}].entryPoints"),
+                Chance = LoaderJsonHelpers.RoundCanonical(e.Chance),
+                ChancePvE = LocationReader.RoundNullableCanonical(e.ChancePvE),
+                MinTime = LoaderJsonHelpers.RoundCanonical(e.MinTime),
+                MinTimePvE = LocationReader.RoundNullableCanonical(e.MinTimePvE),
+                MaxTime = LoaderJsonHelpers.RoundCanonical(e.MaxTime),
+                MaxTimePvE = LocationReader.RoundNullableCanonical(e.MaxTimePvE),
+                ExfiltrationTime = LoaderJsonHelpers.RoundCanonical(e.ExfiltrationTime),
+                ExfiltrationTimePvE = LocationReader.RoundNullableCanonical(e.ExfiltrationTimePvE),
+                ExfiltrationType = Require(e.ExfiltrationType, $"{fieldPath}[{i}].exfiltrationType"),
+                PassageRequirement = Require(e.PassageRequirement, $"{fieldPath}[{i}].passageRequirement"),
+                RequirementTip = Require(e.RequirementTip, $"{fieldPath}[{i}].requirementTip"),
+                RequiredSlot = LocationReader.NormalizeBlankToNull(e.RequiredSlot),
+            });
+        }
+
+        list.Sort(LocationExitEntryComparer.Instance);
+        return list;
+    }
+
+    private static List<SecretExitEntry> NormalizeSecretExitList(IReadOnlyList<SecretExitEntry> rawList, string fieldPath)
+    {
+        var list = new List<SecretExitEntry>(rawList.Count);
+        for (var i = 0; i < rawList.Count; i++)
+        {
+            var s = Require(rawList[i], $"{fieldPath}[{i}]");
+            list.Add(s with
+            {
+                Name = Require(s.Name, $"{fieldPath}[{i}].name"),
+                ExfiltrationTime = LoaderJsonHelpers.RoundCanonical(s.ExfiltrationTime),
+                ExfiltrationTimePvE = LocationReader.RoundNullableCanonical(s.ExfiltrationTimePvE),
+            });
+        }
+
+        list.Sort(SecretExitEntryComparer.Instance);
+        return list;
     }
 }
