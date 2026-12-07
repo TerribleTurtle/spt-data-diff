@@ -27,7 +27,7 @@
       }
     },
     "excludeDirs": {
-      "description": "Directory name or relative path wildcard patterns to skip during scanning. Omit or set to null to use defaults (.*, bin, obj, dist, node_modules, schemas, tools, tests, *Tests*); providing an array replaces the default list.",
+      "description": "Directory name or relative path wildcard patterns to skip during scanning. Omit or set to null to use defaults (.*, bin, obj, dist, build, out, artifacts, node_modules, schemas, tools, tests, *Tests*); providing an array replaces the default list.",
       "anyOf": [
         {
           "type": "array",
