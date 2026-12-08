@@ -15,7 +15,7 @@ body:
     attributes:
       label: spt-data-diff Version
       description: Output of `spt-data-diff --version`.
-      placeholder: "0.5.0 (schemaVersion: 2)"
+      placeholder: "0.6.0 (schemaVersion: 2)"
     validations:
       required: true
 

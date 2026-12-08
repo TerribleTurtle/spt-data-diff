@@ -2,7 +2,9 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-08
+
+SARIF 2.1.0 and GitHub Actions CI annotations (`--format sarif|github`, single-pass `--sarif <file>`), `--fail-on <action|review|any>` alert-tier gating, fail-closed `QuestTpl.*` and category-gated `ItemTpl.*` symbolic resolution, C#/TS self-ID `BrokenId` suppression, `.mts`/`.cts`/`.mjs`/`.cjs`/`.toml`/`.ini` and C# global-using scanner polish, single-scan `init --detect --from` with commented `ignoredIds` candidates, and `HideoutDiffEngine` `--parent` leak fixes (`schemaVersion: 2`).
 
 ### Added
 

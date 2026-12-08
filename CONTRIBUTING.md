@@ -58,8 +58,8 @@ To cut a release (maintainers):
 3. Push an annotated tag matching `Directory.Build.props`:
 
 ```powershell
-git tag -a v0.5.0 -m "Release v0.5.0"
-git push origin v0.5.0
+git tag -a v0.6.0 -m "Release v0.6.0"
+git push origin v0.6.0
 ```
 
 The release workflow validates tag parity against `Directory.Build.props`, runs tests on Ubuntu and Windows, publishes single-file zips (`win-x64`, `linux-x64`, `osx-arm64`) and `SptDataDiff.Cli.<version>.nupkg`, generates `checksums.txt` and build provenance attestations, creates the GitHub Release from `CHANGELOG.md`, pushes `SptDataDiff.Cli.<version>.nupkg` to NuGet.org via OIDC Trusted Publishing (`NUGET_USER`, or `NUGET_API_KEY` fallback), and scans release archives on VirusTotal (when `VT_API_KEY` is configured). If a GitHub Release already exists, running the `Release` workflow manually from `main` with `overwrite` unchecked retries only the NuGet.org push.

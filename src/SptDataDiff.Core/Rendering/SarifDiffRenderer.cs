@@ -708,7 +708,7 @@ public static class SarifDiffRenderer
     {
         var raw = typeof(SarifDiffRenderer).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-            ?.InformationalVersion ?? "0.5.0";
+            ?.InformationalVersion ?? "0.6.0";
         var plusIdx = raw.IndexOf('+');
         var semVer = plusIdx > 0 ? raw[..plusIdx] : raw;
         return (raw, semVer);
