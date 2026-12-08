@@ -378,6 +378,48 @@ public sealed class LiveSptSmokeTests
             var (smartChkExit, smartChkJson, smartChkErr) = RunCli(
                 "check", tempSnap416, tempSnap50, tempSmartInitDir, "-f", "json", "--exit-code");
             Assert.True(smartChkExit == 1, $"Expected live 4.1.6->5.0 smart-init check to surface alerts (exit 1), got {smartChkExit}: {smartChkErr}\n{smartChkJson}");
+
+            // 8. Live Wave 4 `init --detect --from <tempSnap50> --force` seeds QuestTpl + ItemTpl watchedIds,
+            //    comments unrecognized non-ModDeclaredIds hex candidates under ignoredIds (0 active), and prints Detected summary
+            File.WriteAllText(
+                Path.Combine(tempSmartInitDir, "src", "SmartMod.cs"),
+                """
+                using SPTarkov.Server.Core.Models.Spt.Config;
+                namespace SmartSmokeMod;
+                public sealed class SmartMod(RagfairConfig ragfair)
+                {
+                    public string NewId { get; init; } = "10000000000000000000cafe";
+                    public const string CustomTagId = "10000000000000000000dead";
+
+                    public void Load()
+                    {
+                        _ = Traders.FENCE;
+                        _ = HideoutAreas.WaterCloset;
+                        _ = QuestTpl.DEBUT;
+                        _ = ItemTpl.MONEY_ROUBLES;
+                        _ = BaseClasses.AMMO_BOX;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (wave4InitExit, wave4InitOut, wave4InitErr) = RunCli("init", tempSmartInitDir, "--detect", "--from", tempSnap50, "--force");
+            Assert.True(wave4InitExit == 0, $"Live Wave 4 smart init failed (exit {wave4InitExit}): {wave4InitErr}");
+            Assert.Contains("Detected:", wave4InitOut, StringComparison.Ordinal);
+            Assert.Contains("4 watchedId(s)", wave4InitOut, StringComparison.Ordinal);
+            Assert.Contains("1 commented ignoredIds candidate(s)", wave4InitOut, StringComparison.Ordinal);
+
+            var wave4WatchText = File.ReadAllText(smartWatchPath, Encoding.UTF8);
+            Assert.Contains("// Fence\n", wave4WatchText, StringComparison.Ordinal);
+            Assert.Contains("// Lavatory\n", wave4WatchText, StringComparison.Ordinal);
+            Assert.Contains("// Debut\n", wave4WatchText, StringComparison.Ordinal);
+            Assert.Contains("// Roubles\n", wave4WatchText, StringComparison.Ordinal);
+            Assert.Contains("    // \"10000000000000000000dead\" // ", wave4WatchText, StringComparison.Ordinal);
+            Assert.DoesNotContain("10000000000000000000cafe", wave4WatchText, StringComparison.Ordinal);
+
+            var loadedWave4Watch = SptDataDiff.Core.Impact.WatchProfileLoader.Load(smartWatchPath);
+            Assert.Equal(4, loadedWave4Watch.WatchedIds.Count);
+            Assert.Empty(loadedWave4Watch.IgnoredIds ?? []);
         }
         finally
         {

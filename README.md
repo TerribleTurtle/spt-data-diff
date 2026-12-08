@@ -67,7 +67,7 @@ If your mod defines custom 24-hex IDs outside standard `NewId`/`CustomId`/`_id` 
 ```powershell
 cd C:\Dev\MyMod
 spt-data-diff init
-# Or scan your mod to pre-populate scanDirs, watchedParents, watchedConfigs, and commented watchedIds:
+# Or scan your mod to pre-populate scanDirs, watchedParents, watchedConfigs, commented watchedIds, and commented ignoredIds candidates:
 spt-data-diff init --detect --from "C:\SPT_500" --force
 spt-data-diff check "C:\SPT_500" "C:\SPT_500" --exit-code
 ```
@@ -118,7 +118,7 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
 
 ## Watch Profiles (`mod.watch.jsonc`)
 
-`spt-data-diff init` generates a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) (`schemaVersion: 2`; `schemaVersion: 1` profiles remain supported). Pass `--detect` to pre-populate `scanDirs` (narrowing to `1`–`4` active subdirectories when the mod root contains only tooling manifests, while keeping `["."]` on mixed-root or wide layouts), `watchedParents` (from `BaseClasses.*`, excluding root `Item`), and `watchedConfigs` (from `ConfigTypes.*` and gated C# `<Stem>Config` DI types); add `--from <spt-dir|snap.json.gz>` alongside `--detect` to also resolve scanned `Traders.*` and `HideoutAreas.*` into `watchedIds` with `// <DisplayName>` comments:
+`spt-data-diff init` generates a commented [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) (`schemaVersion: 2`; `schemaVersion: 1` profiles remain supported). Pass `--detect` to pre-populate `scanDirs` in a single scan (narrowing to `1`–`4` active subdirectories when the mod root contains only tooling manifests without references, while keeping `["."]` on mixed-root or wide layouts), `watchedParents` (from `BaseClasses.*`, excluding root `Item`), and `watchedConfigs` (from `ConfigTypes.*` and gated C# `<Stem>Config` DI types) while printing a `Detected:` terminal summary; add `--from <spt-dir|snap.json.gz>` alongside `--detect` to also seed scanned `Traders.*`, `HideoutAreas.*`, unambiguous `QuestTpl.*`, and category-gated `ItemTpl.*` into `watchedIds` with `// <DisplayName>` comments and emit unrecognized non-self-ID 24-hex literals as commented `// "<id>" // ...` candidate lines under `ignoredIds` (`0` active):
 
 ```jsonc
 {

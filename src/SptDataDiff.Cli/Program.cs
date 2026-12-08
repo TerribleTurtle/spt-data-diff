@@ -58,9 +58,17 @@ public static class Program
         "build.json",
         "build.jsonc",
         "build.js",
+        "build.mjs",
+        "build.cjs",
         "build.ts",
+        "build.mts",
+        "build.cts",
         "packageBuild.ts",
+        "packageBuild.mts",
+        "packageBuild.cts",
         "packageBuild.js",
+        "packageBuild.mjs",
+        "packageBuild.cjs",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static int Main(string[] args) => Run(args, Console.Out, Console.Error);
@@ -183,41 +191,57 @@ public static class Program
         // Path.GetRelativePath returns fullModDir unchanged when outDir and fullModDir are on different roots/drives;
         // WatchProfileLoader resolves both relative and rooted scanDirs entries cleanly.
         var scanDirEntry = Path.GetRelativePath(outDir, fullModDir).Replace('\\', '/');
-        string rendered;
         if (!cmd.Detect)
         {
-            rendered = RenderStarterWatchProfile(scanDirEntry);
+            var starterRendered = RenderStarterWatchProfile(scanDirEntry);
+            Directory.CreateDirectory(outDir);
+            File.WriteAllText(fullOutPath, starterRendered, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            stdout.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Created watch profile (schemaVersion: {SchemaConstants.CurrentSchemaVersion}) at '{fullOutPath}'."));
+            return 0;
         }
-        else
+
+        var fromSnapshot = fullFromPath is not null
+            ? InputSourceResolver.Resolve(fullFromPath)
+            : null;
+        var fullScan = ModDirectoryScanner.ScanDirectories([fullModDir], excludeFiles: [fullOutPath]);
+        var canonicalModDir = ResolveCanonicalDirectoryPath(fullModDir);
+        var detectedScanDirs = ResolveDetectedScanDirs(fullModDir, canonicalModDir, outDir, scanDirEntry, fullScan);
+        var detectedParents = ResolveDetectedWatchedParents(fullScan);
+        var detectedWatchedIds = ResolveDetectedWatchedIds(fullScan, fromSnapshot);
+        var detectedIgnoredIdCandidates = ResolveDetectedIgnoredIdCandidates(fullScan, fromSnapshot, canonicalModDir);
+
+        if (fullScan.ScannedFileCount == 0 && fullScan.SkippedDllCount > 0)
         {
-            var fromSnapshot = fullFromPath is not null
-                ? InputSourceResolver.Resolve(fullFromPath)
-                : null;
-            var fullScan = ModDirectoryScanner.ScanDirectories([fullModDir], excludeFiles: [fullOutPath]);
-            var detectedScanDirs = ResolveDetectedScanDirs(fullModDir, fullOutPath, outDir, scanDirEntry, fullScan);
-            var detectedParents = ResolveDetectedWatchedParents(fullScan);
-            var detectedWatchedIds = ResolveDetectedWatchedIds(fullScan, fromSnapshot);
-
-            if (fullScan.ScannedFileCount == 0 && fullScan.SkippedDllCount > 0)
-            {
-                stderr.WriteLine(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Warning: Scanned 0 source or config files (skipped {fullScan.SkippedDllCount} compiled .dll binary file(s)). Compiled .dll binaries cannot be scanned for MongoIds; point at your mod's source directory instead."));
-            }
-
-            rendered = RenderDetectedWatchProfile(
-                detectedScanDirs,
-                detectedParents,
-                detectedWatchedIds,
-                fullScan.SymbolicConfigFiles);
+            stderr.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Warning: Scanned 0 source or config files (skipped {fullScan.SkippedDllCount} compiled .dll binary file(s)). Compiled .dll binaries cannot be scanned for MongoIds; point at your mod's source directory instead."));
         }
+
+        var detectedRendered = RenderDetectedWatchProfile(
+            detectedScanDirs,
+            detectedParents,
+            detectedWatchedIds,
+            detectedIgnoredIdCandidates,
+            fullScan.SymbolicConfigFiles);
 
         Directory.CreateDirectory(outDir);
-        File.WriteAllText(fullOutPath, rendered, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        File.WriteAllText(fullOutPath, detectedRendered, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
         stdout.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"Created watch profile (schemaVersion: {SchemaConstants.CurrentSchemaVersion}) at '{fullOutPath}'."));
+        WriteDetectedInitSummary(
+            stdout,
+            fullOutPath,
+            fullScan,
+            detectedScanDirs,
+            detectedParents,
+            detectedWatchedIds,
+            detectedIgnoredIdCandidates,
+            hasFromSnapshot: fromSnapshot is not null);
         return 0;
     }
 
@@ -249,9 +273,10 @@ public static class Program
         string[] scanDirs,
         string[] watchedParents,
         List<(string Id, string Comment)> watchedIds,
+        List<(string Id, string Comment)> ignoredIdCandidates,
         IReadOnlyList<string> watchedConfigs)
     {
-        var sb = new StringBuilder(768);
+        var sb = new StringBuilder(896);
         sb.Append("{\n");
         sb.Append("  \"$schema\": \"").Append(WatchProfileSchemaUrl).Append("\",\n");
         sb.Append(CultureInfo.InvariantCulture, $"  \"schemaVersion\": {SchemaConstants.CurrentSchemaVersion},\n");
@@ -261,32 +286,66 @@ public static class Program
         sb.Append("  // Item category names (template _name) or 24-hex parent IDs whose item trees are watched (e.g. [\"Key\", \"ArmorPlate\"]).\n");
         sb.Append("  \"watchedParents\": ").Append(FormatJsonStringArray(watchedParents)).Append(",\n");
         sb.Append("  // Extra 24-hex MongoIds to verify and monitor alongside scanned references.\n");
-        if (watchedIds.Count == 0)
-        {
-            sb.Append("  \"watchedIds\": [],\n");
-        }
-        else
-        {
-            sb.Append("  \"watchedIds\": [\n");
-            for (var i = 0; i < watchedIds.Count; i++)
-            {
-                var (id, comment) = watchedIds[i];
-                var comma = i < watchedIds.Count - 1 ? "," : string.Empty;
-                var commentSuffix = comment.Length > 0 ? $" // {comment}" : string.Empty;
-                sb.Append("    \"").Append(id).Append('"').Append(comma).Append(commentSuffix).Append('\n');
-            }
-
-            sb.Append("  ],\n");
-        }
-
+        AppendDetectedIdArray(sb, "watchedIds", watchedIds, commentOutElements: false);
         sb.Append("  // Custom mod-defined 24-hex MongoIds suppressed from BrokenId, Reparented, and change alerts.\n");
-        sb.Append("  \"ignoredIds\": [],\n");
+        AppendDetectedIdArray(sb, "ignoredIds", ignoredIdCandidates, commentOutElements: true);
         sb.Append("  // Item top-level or _props fields monitored on watched items (e.g. [\"Weight\", \"MaximumNumberOfUsage\"]).\n");
         sb.Append("  \"watchedProps\": [],\n");
         sb.Append("  // SPT config files or JSON paths monitored for changes (e.g. [\"item.json:blacklist\", \"globals.json:RagFair.minUserLevel\", \"bots/core.json\"]).\n");
         sb.Append("  \"watchedConfigs\": ").Append(FormatJsonStringArray(watchedConfigs)).Append('\n');
         sb.Append("}\n");
         return sb.ToString();
+    }
+
+    private static void AppendDetectedIdArray(
+        StringBuilder sb,
+        string propertyName,
+        List<(string Id, string Comment)> entries,
+        bool commentOutElements)
+    {
+        if (entries.Count == 0)
+        {
+            sb.Append("  \"").Append(propertyName).Append("\": [],\n");
+            return;
+        }
+
+        var elementPrefix = commentOutElements ? "    // \"" : "    \"";
+        sb.Append("  \"").Append(propertyName).Append("\": [\n");
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var (id, comment) = entries[i];
+            var comma = i < entries.Count - 1 ? "," : string.Empty;
+            var commentSuffix = comment.Length > 0 ? $" // {comment}" : string.Empty;
+            sb.Append(elementPrefix).Append(id).Append('"').Append(comma).Append(commentSuffix).Append('\n');
+        }
+
+        sb.Append("  ],\n");
+    }
+
+    private static void WriteDetectedInitSummary(
+        TextWriter stdout,
+        string fullOutPath,
+        ModScanResult fullScan,
+        string[] detectedScanDirs,
+        string[] detectedParents,
+        List<(string Id, string Comment)> detectedWatchedIds,
+        List<(string Id, string Comment)> detectedIgnoredIdCandidates,
+        bool hasFromSnapshot)
+    {
+        var scanDirsPreview = string.Join(", ", detectedScanDirs);
+        var ignoredClause = hasFromSnapshot
+            ? string.Create(CultureInfo.InvariantCulture, $", {detectedIgnoredIdCandidates.Count} commented ignoredIds candidate(s)")
+            : string.Empty;
+
+        stdout.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Detected: {fullScan.ScannedFileCount} file(s) scanned, {detectedScanDirs.Length} scanDir(s) ({scanDirsPreview}), {detectedParents.Length} watchedParent(s), {detectedWatchedIds.Count} watchedId(s), {fullScan.SymbolicConfigFiles.Count} watchedConfig(s){ignoredClause}."));
+
+        if (detectedIgnoredIdCandidates.Count > 0)
+        {
+            stdout.WriteLine(
+                $"  Note: Review commented 'ignoredIds' candidate(s) in '{fullOutPath}' and uncomment only custom mod-defined IDs.");
+        }
     }
 
     private static string FormatJsonStringArray(IReadOnlyList<string> items)
@@ -314,86 +373,179 @@ public static class Program
 
     private static string[] ResolveDetectedScanDirs(
         string fullModDir,
-        string fullOutPath,
+        string canonicalModDir,
         string outDir,
         string defaultScanDirEntry,
         ModScanResult fullScan)
     {
-        if (fullScan.ScannedFileCount == 0)
+        if (fullScan.ScannedFileCount == 0 || fullScan.ScannedFiles.Count == 0)
         {
             return [defaultScanDirEntry];
         }
 
-        var candidateSubDirs = Directory.EnumerateDirectories(fullModDir)
-            .OrderBy(static d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)
-            .ThenBy(static d => Path.GetFileName(d), StringComparer.Ordinal);
+        var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var canonicalRootPrefix = canonicalModDir.EndsWith(Path.DirectorySeparatorChar)
+            || canonicalModDir.EndsWith(Path.AltDirectorySeparatorChar)
+            ? canonicalModDir
+            : canonicalModDir + Path.DirectorySeparatorChar;
 
-        var activeSubDirs = new List<string>(MaxDetectedNarrowedSubDirs);
-        foreach (var subDir in candidateSubDirs)
+        var activeSubDirNames = new HashSet<string>(pathComparer);
+        var rootManifestFiles = new HashSet<string>(pathComparer);
+
+        foreach (var scannedFile in fullScan.ScannedFiles)
         {
-            if (new DirectoryInfo(subDir).LinkTarget is not null)
-            {
-                continue;
-            }
-
-            var dirName = Path.GetFileName(subDir);
-            if (IsDefaultExcludedInitSubDir(dirName))
-            {
-                continue;
-            }
-
-            var subScan = ModDirectoryScanner.ScanDirectories([subDir], excludeFiles: [fullOutPath]);
-            if (subScan.ScannedFileCount == 0)
-            {
-                continue;
-            }
-
-            if (activeSubDirs.Count >= MaxDetectedNarrowedSubDirs)
+            if (!scannedFile.StartsWith(canonicalRootPrefix, pathComparison))
             {
                 return [defaultScanDirEntry];
             }
 
-            activeSubDirs.Add(subDir);
-        }
-
-        if (activeSubDirs.Count == 0)
-        {
-            return [defaultScanDirEntry];
-        }
-
-        var subDirsCombined = ModDirectoryScanner.ScanDirectories(activeSubDirs, excludeFiles: [fullOutPath]);
-        if (CountReferenceOccurrences(fullScan.ReferencesById) != CountReferenceOccurrences(subDirsCombined.ReferencesById)
-            || fullScan.SymbolicReferences.Count != subDirsCombined.SymbolicReferences.Count)
-        {
-            return [defaultScanDirEntry];
-        }
-
-        if (fullScan.ScannedFileCount > subDirsCombined.ScannedFileCount)
-        {
-            var manifestExcludes = new List<string> { fullOutPath };
-            foreach (var rootFile in Directory.EnumerateFiles(fullModDir))
+            var relativePath = scannedFile[canonicalRootPrefix.Length..];
+            var sepIdx = relativePath.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+            if (sepIdx < 0)
             {
-                if (IsRootToolingManifestFile(Path.GetFileName(rootFile)))
+                if (!IsRootToolingManifestFile(relativePath))
                 {
-                    manifestExcludes.Add(rootFile);
+                    return [defaultScanDirEntry];
+                }
+
+                rootManifestFiles.Add(scannedFile);
+                continue;
+            }
+
+            if (sepIdx == 0)
+            {
+                return [defaultScanDirEntry];
+            }
+
+            var topSubDirName = relativePath[..sepIdx];
+            if (!activeSubDirNames.Contains(topSubDirName))
+            {
+                if (IsDefaultExcludedInitSubDir(topSubDirName)
+                    || new DirectoryInfo(Path.Combine(canonicalModDir, topSubDirName)).LinkTarget is not null)
+                {
+                    return [defaultScanDirEntry];
+                }
+
+                if (activeSubDirNames.Count >= MaxDetectedNarrowedSubDirs)
+                {
+                    return [defaultScanDirEntry];
+                }
+
+                activeSubDirNames.Add(topSubDirName);
+            }
+        }
+
+        if (activeSubDirNames.Count == 0)
+        {
+            return [defaultScanDirEntry];
+        }
+
+        if (rootManifestFiles.Count > 0)
+        {
+            foreach (var locations in fullScan.ReferencesById.Values)
+            {
+                foreach (var loc in locations)
+                {
+                    if (rootManifestFiles.Contains(loc.Source))
+                    {
+                        return [defaultScanDirEntry];
+                    }
                 }
             }
 
-            if (manifestExcludes.Count == 1)
+            foreach (var sym in fullScan.SymbolicReferences)
             {
-                return [defaultScanDirEntry];
-            }
-
-            var withoutManifests = ModDirectoryScanner.ScanDirectories([fullModDir], excludeFiles: manifestExcludes);
-            if (withoutManifests.ScannedFileCount != subDirsCombined.ScannedFileCount)
-            {
-                return [defaultScanDirEntry];
+                if (rootManifestFiles.Contains(sym.Provenance.Source))
+                {
+                    return [defaultScanDirEntry];
+                }
             }
         }
 
-        return activeSubDirs
-            .Select(subDir => Path.GetRelativePath(outDir, subDir).Replace('\\', '/'))
+        return activeSubDirNames
+            .OrderBy(static name => name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static name => name, StringComparer.Ordinal)
+            .Select(name => Path.GetRelativePath(outDir, Path.Combine(fullModDir, name)).Replace('\\', '/'))
             .ToArray();
+    }
+
+    private static string ResolveCanonicalDirectoryPath(string dirPath)
+    {
+        var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var currentPath = NormalizeDirectoryPathPreservingRoot(Path.GetFullPath(dirPath));
+
+        for (var hop = 0; hop < 16; hop++)
+        {
+            var tailSegments = new List<string>();
+            var probe = new DirectoryInfo(currentPath);
+            string? rewritten = null;
+
+            while (probe is not null)
+            {
+                if (probe.Exists && probe.LinkTarget is not null)
+                {
+                    try
+                    {
+                        var target = probe.ResolveLinkTarget(returnFinalTarget: true);
+                        if (target is not null && Directory.Exists(target.FullName))
+                        {
+                            var resolvedBase = target.FullName;
+                            for (var i = tailSegments.Count - 1; i >= 0; i--)
+                            {
+                                resolvedBase = Path.Combine(resolvedBase, tailSegments[i]);
+                            }
+
+                            rewritten = NormalizeDirectoryPathPreservingRoot(Path.GetFullPath(resolvedBase));
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        // Broken or cyclic link target; fall back to normalized full path.
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // Insufficient permissions to resolve link target; fall back to normalized full path.
+                    }
+
+                    break;
+                }
+
+                if (probe.Parent is null)
+                {
+                    break;
+                }
+
+                tailSegments.Add(probe.Name);
+                probe = probe.Parent;
+            }
+
+            if (rewritten is null || pathComparer.Equals(rewritten, currentPath))
+            {
+                break;
+            }
+
+            currentPath = rewritten;
+        }
+
+        return currentPath;
+    }
+
+    private static string NormalizeDirectoryPathPreservingRoot(string fullPath)
+    {
+        var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var root = Path.GetPathRoot(fullPath);
+        return pathComparer.Equals(fullPath, root)
+            ? fullPath
+            : fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
     private static bool IsDefaultExcludedInitSubDir(string dirName) =>
@@ -410,18 +562,11 @@ public static class Program
         || (fileName.StartsWith("jsconfig.", StringComparison.OrdinalIgnoreCase)
             && fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
         || fileName.EndsWith(".config.js", StringComparison.OrdinalIgnoreCase)
-        || fileName.EndsWith(".config.ts", StringComparison.OrdinalIgnoreCase);
-
-    private static int CountReferenceOccurrences(IReadOnlyDictionary<MongoId, IReadOnlyList<SourceProvenance>> refsById)
-    {
-        var total = 0;
-        foreach (var locations in refsById.Values)
-        {
-            total += locations.Count;
-        }
-
-        return total;
-    }
+        || fileName.EndsWith(".config.mjs", StringComparison.OrdinalIgnoreCase)
+        || fileName.EndsWith(".config.cjs", StringComparison.OrdinalIgnoreCase)
+        || fileName.EndsWith(".config.ts", StringComparison.OrdinalIgnoreCase)
+        || fileName.EndsWith(".config.mts", StringComparison.OrdinalIgnoreCase)
+        || fileName.EndsWith(".config.cts", StringComparison.OrdinalIgnoreCase);
 
     private static string[] ResolveDetectedWatchedParents(ModScanResult fullScan)
     {
@@ -448,7 +593,13 @@ public static class Program
             return watchedIds;
         }
 
-        var resolution = SymbolicSnapshotResolver.Resolve(fullScan, snapshot, snapshot, profile: null);
+        var combinedHierarchy = TemplateHierarchy.FromSnapshots(snapshot, snapshot);
+        var resolution = SymbolicSnapshotResolver.Resolve(
+            fullScan,
+            snapshot,
+            snapshot,
+            profile: null,
+            combinedHierarchy: combinedHierarchy);
         if (resolution.ResolvedEntityProvenance.Count == 0)
         {
             return watchedIds;
@@ -464,6 +615,70 @@ public static class Program
         return watchedIds;
     }
 
+    private static List<(string Id, string Comment)> ResolveDetectedIgnoredIdCandidates(
+        ModScanResult fullScan,
+        SptSnapshot? snapshot,
+        string canonicalModDir)
+    {
+        var candidates = new List<(string Id, string Comment)>();
+        if (snapshot is null || fullScan.ReferencesById.Count == 0)
+        {
+            return candidates;
+        }
+
+        var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var canonicalRootPrefix = canonicalModDir.EndsWith(Path.DirectorySeparatorChar)
+            || canonicalModDir.EndsWith(Path.AltDirectorySeparatorChar)
+            ? canonicalModDir
+            : canonicalModDir + Path.DirectorySeparatorChar;
+
+        foreach (var (id, provenances) in fullScan.ReferencesById.OrderBy(static kvp => kvp.Key))
+        {
+            if (fullScan.ModDeclaredIds.Contains(id)
+                || ImpactAnalyzer.ContainsSnapshotCatalogId(snapshot, id))
+            {
+                continue;
+            }
+
+            var locationNote = FormatDetectedCandidateProvenance(
+                provenances,
+                canonicalModDir,
+                canonicalRootPrefix,
+                pathComparison);
+            var rawComment = locationNote.Length > 0
+                ? $"not in --from snapshot ({locationNote}); uncomment only if custom mod ID"
+                : "not in --from snapshot; uncomment only if custom mod ID";
+            candidates.Add((id.Value, SanitizeJsoncLineComment(rawComment)));
+        }
+
+        return candidates;
+    }
+
+    private static string FormatDetectedCandidateProvenance(
+        IReadOnlyList<SourceProvenance> provenances,
+        string canonicalModDir,
+        string canonicalRootPrefix,
+        StringComparison pathComparison)
+    {
+        if (provenances.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var first = provenances[0];
+        var relPath = first.Source.StartsWith(canonicalRootPrefix, pathComparison)
+            ? Path.GetRelativePath(canonicalModDir, first.Source).Replace('\\', '/')
+            : Path.GetFileName(first.Source);
+        var primary = first.Line is { } line
+            ? string.Create(CultureInfo.InvariantCulture, $"{relPath}:{line}")
+            : relPath;
+        return provenances.Count > 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{primary} (+{provenances.Count - 1} more)")
+            : primary;
+    }
+
     private static string ResolveDetectedEntityDisplayName(
         SptSnapshot snapshot,
         SptNameResolver nameResolver,
@@ -477,6 +692,11 @@ public static class Program
         if (snapshot.Hideout.Areas.TryGetValue(id, out var area))
         {
             return nameResolver.GetHideoutAreaName(area.Type);
+        }
+
+        if (snapshot.Quests.ContainsKey(id))
+        {
+            return nameResolver.GetQuestName(id);
         }
 
         return nameResolver.GetItemName(id);
@@ -1330,10 +1550,10 @@ public static class Program
         writer.WriteLine("  spt-data-diff init [mod-dir] [--out <file>] [--force] [--detect [--from <source>]]");
         writer.WriteLine();
         writer.WriteLine("Init options:");
-        writer.WriteLine("  -o, --out <file>                  Output watch profile path (default: <mod-dir>/mod.watch.jsonc)");
+        writer.WriteLine("  -o, --out <file>                  Output watch profile path (default: <mod-dir>/mod.watch.jsonc; [mod-dir] defaults to '.')");
         writer.WriteLine("      --force                       Overwrite existing watch profile file");
-        writer.WriteLine("      --detect                      Pre-populate scanDirs, watchedParents, and watchedConfigs from mod files");
-        writer.WriteLine("      --from <spt-dir|snap.json.gz> Resolve scanned Traders.* and HideoutAreas.* into commented watchedIds (requires --detect)");
+        writer.WriteLine("      --detect                      Pre-populate scanDirs, watchedParents, and watchedConfigs in a single scan and print a summary");
+        writer.WriteLine("      --from <spt-dir|snap.json.gz> Seed commented watchedIds (Traders.*, HideoutAreas.*, QuestTpl.*, ItemTpl.*) and comment unrecognized hex IDs under ignoredIds (requires --detect)");
     }
 
     private static void WriteDiffUsage(TextWriter writer)
