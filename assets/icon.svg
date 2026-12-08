@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-label="SPT Data Diff">
+  <title>SPT Data Diff</title>
+  <defs>
+    <clipPath id="sdd-left">
+      <rect x="0" y="0" width="64" height="128" />
+    </clipPath>
+    <clipPath id="sdd-right">
+      <rect x="64" y="0" width="64" height="128" />
+    </clipPath>
+  </defs>
+  <rect x="20" y="10" width="88" height="108" rx="22" fill="#23282E" clip-path="url(#sdd-left)" />
+  <rect x="20" y="10" width="88" height="108" rx="22" fill="#1B2822" clip-path="url(#sdd-right)" />
+  <rect x="26" y="16" width="76" height="96" rx="17" stroke="#39424B" stroke-width="1.5" />
+  <rect x="20" y="10" width="88" height="108" rx="22" stroke="#D8A748" stroke-width="5" />
+  <circle cx="64" cy="24" r="5.5" fill="#111518" stroke="#D8A748" stroke-width="3.4" />
+  <rect x="62" y="40" width="4" height="14" rx="2" fill="#111518" />
+  <rect x="62" y="61" width="4" height="14" rx="2" fill="#111518" />
+  <rect x="62" y="82" width="4" height="14" rx="2" fill="#111518" />
+  <path d="M33 68 H51" stroke="#FF6B63" stroke-width="7.5" stroke-linecap="round" />
+  <path d="M77 68 H95 M86 59 V77" stroke="#4CE066" stroke-width="7.5" stroke-linecap="round" />
+</svg>

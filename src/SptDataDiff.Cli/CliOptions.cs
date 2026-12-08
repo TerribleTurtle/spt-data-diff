@@ -7,6 +7,8 @@ public enum OutputFormat
 {
     Markdown,
     Json,
+    Sarif,
+    GitHub,
 }
 
 internal enum DiffExitGate
@@ -52,7 +54,9 @@ internal sealed record DiffCommand(
     string AfterPath,
     OutputFormat Format,
     string? OutputPath,
+    string? SarifOutputPath,
     DiffExitGate ExitGate,
+    AlertFailThreshold FailThreshold,
     DiffOptions Options) : ParsedCommand;
 
 internal sealed record CheckCommand(
@@ -61,7 +65,9 @@ internal sealed record CheckCommand(
     string? ModDirectory,
     OutputFormat Format,
     string? OutputPath,
+    string? SarifOutputPath,
     bool ExitOnAlerts,
+    AlertFailThreshold FailThreshold,
     DiffOptions Options) : ParsedCommand;
 
 internal static class CliOptionsParser
@@ -307,6 +313,7 @@ internal static class CliOptionsParser
         var format = OutputFormat.Markdown;
         var formatSpecified = false;
         string? outputPath = null;
+        string? sarifOutputPath = null;
         var sections = new HashSet<DiffSectionKind>();
         var sawImpactSection = false;
         bool? explicitImpactOnly = null;
@@ -319,6 +326,7 @@ internal static class CliOptionsParser
         string? watchProfilePath = null;
         bool? exitCodeFlag = null;
         bool? exitOnAlertsFlag = null;
+        AlertFailThreshold? failOnThreshold = null;
         var endOfOptions = false;
 
         for (var i = 1; i < args.Count; i++)
@@ -363,6 +371,17 @@ internal static class CliOptionsParser
                         }
 
                         outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        break;
+                    }
+
+                    case "--sarif":
+                    {
+                        if (sarifOutputPath is not null)
+                        {
+                            throw new CliUsageException("Duplicate '--sarif' option.", topic);
+                        }
+
+                        sarifOutputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
                         break;
                     }
 
@@ -435,6 +454,18 @@ internal static class CliOptionsParser
                         exitOnAlertsFlag = ParseFlagBool(optName, inlineVal, topic);
                         break;
 
+                    case "--fail-on":
+                    {
+                        if (failOnThreshold.HasValue)
+                        {
+                            throw new CliUsageException("Duplicate '--fail-on' option.", topic);
+                        }
+
+                        var rawFailOn = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        failOnThreshold = ParseFailThreshold(rawFailOn, topic);
+                        break;
+                    }
+
                     case "--scan-dir":
                         throw new CliUsageException(
                             "Pass '[mod-dir]' positionally to 'check' (e.g. 'spt-data-diff check <before> <after> <mod-dir>'), or use 'spt-data-diff diff --scan-dir <dir>'.",
@@ -488,7 +519,15 @@ internal static class CliOptionsParser
             throw new CliUsageException("Conflicting values for '--exit-code' and '--exit-on-alerts' on 'check'.", topic);
         }
 
-        var exitOnAlerts = (exitCodeFlag ?? false) || (exitOnAlertsFlag ?? false);
+        if (failOnThreshold.HasValue && (exitCodeFlag == false || exitOnAlertsFlag == false))
+        {
+            throw new CliUsageException(
+                "Cannot combine '--fail-on' with '--exit-code=false' or '--exit-on-alerts=false' on 'check'.",
+                topic);
+        }
+
+        var exitOnAlerts = failOnThreshold.HasValue || (exitCodeFlag ?? false) || (exitOnAlertsFlag ?? false);
+        var effectiveFailThreshold = failOnThreshold ?? AlertFailThreshold.Any;
 
         var options = new DiffOptions
         {
@@ -509,7 +548,9 @@ internal static class CliOptionsParser
             ModDirectory: modDirectory,
             Format: format,
             OutputPath: outputPath,
+            SarifOutputPath: sarifOutputPath,
             ExitOnAlerts: exitOnAlerts,
+            FailThreshold: effectiveFailThreshold,
             Options: options);
     }
 
@@ -520,6 +561,7 @@ internal static class CliOptionsParser
         var format = OutputFormat.Markdown;
         var formatSpecified = false;
         string? outputPath = null;
+        string? sarifOutputPath = null;
         var sections = new HashSet<DiffSectionKind>();
         var sawImpactSection = false;
         bool? explicitImpactOnly = null;
@@ -533,6 +575,7 @@ internal static class CliOptionsParser
         string? watchProfilePath = null;
         bool? exitCodeFlag = null;
         bool? exitOnAlertsFlag = null;
+        AlertFailThreshold? failOnThreshold = null;
         var endOfOptions = false;
 
         for (var i = 1; i < args.Count; i++)
@@ -577,6 +620,17 @@ internal static class CliOptionsParser
                         }
 
                         outputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        break;
+                    }
+
+                    case "--sarif":
+                    {
+                        if (sarifOutputPath is not null)
+                        {
+                            throw new CliUsageException("Duplicate '--sarif' option.", topic);
+                        }
+
+                        sarifOutputPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
                         break;
                     }
 
@@ -656,6 +710,18 @@ internal static class CliOptionsParser
                         exitOnAlertsFlag = ParseFlagBool(optName, inlineVal, topic);
                         break;
 
+                    case "--fail-on":
+                    {
+                        if (failOnThreshold.HasValue)
+                        {
+                            throw new CliUsageException("Duplicate '--fail-on' option.", topic);
+                        }
+
+                        var rawFailOn = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        failOnThreshold = ParseFailThreshold(rawFailOn, topic);
+                        break;
+                    }
+
                     default:
                         throw new CliUsageException($"Unknown option '{optName}' for 'diff'.", topic);
                 }
@@ -703,6 +769,35 @@ internal static class CliOptionsParser
                 topic);
         }
 
+        if (format is OutputFormat.Sarif or OutputFormat.GitHub && !hasImpactTarget)
+        {
+            var fmtName = format == OutputFormat.Sarif ? "sarif" : "github";
+            throw new CliUsageException(
+                $"Format '{fmtName}' on 'diff' requires '--watch' or '--scan-dir' (or use 'spt-data-diff check <before> <after> [mod-dir] -f {fmtName}').",
+                topic);
+        }
+
+        if (sarifOutputPath is not null && !hasImpactTarget)
+        {
+            throw new CliUsageException(
+                "Option '--sarif' on 'diff' requires '--watch' or '--scan-dir' (or use 'spt-data-diff check <before> <after> [mod-dir] --sarif <file>').",
+                topic);
+        }
+
+        if (failOnThreshold.HasValue && !hasImpactTarget)
+        {
+            throw new CliUsageException(
+                "Option '--fail-on' on 'diff' requires '--watch' or '--scan-dir' (or use 'spt-data-diff check <before> <after> [mod-dir] --fail-on <action|review|any>').",
+                topic);
+        }
+
+        if (failOnThreshold.HasValue && exitOnAlertsFlag == false)
+        {
+            throw new CliUsageException(
+                "Cannot combine '--fail-on' with '--exit-on-alerts=false' on 'diff'.",
+                topic);
+        }
+
         if (exitCodeFlag == true && exitOnAlertsFlag == true)
         {
             throw new CliUsageException(
@@ -710,11 +805,19 @@ internal static class CliOptionsParser
                 topic);
         }
 
-        var exitGate = exitOnAlertsFlag == true
+        if (exitCodeFlag == true && failOnThreshold.HasValue)
+        {
+            throw new CliUsageException(
+                "Cannot combine '--exit-code' and '--fail-on' on 'diff'; choose '--exit-code' (any diff or alert) or '--fail-on' (mod alerts at threshold).",
+                topic);
+        }
+
+        var exitGate = exitOnAlertsFlag == true || failOnThreshold.HasValue
             ? DiffExitGate.AlertsOnly
             : exitCodeFlag == true
                 ? DiffExitGate.AnyChangeOrAlert
                 : DiffExitGate.None;
+        var effectiveFailThreshold = failOnThreshold ?? AlertFailThreshold.Any;
 
         var options = new DiffOptions
         {
@@ -735,7 +838,9 @@ internal static class CliOptionsParser
             AfterPath: positionals[1],
             Format: format,
             OutputPath: outputPath,
+            SarifOutputPath: sarifOutputPath,
             ExitGate: exitGate,
+            FailThreshold: effectiveFailThreshold,
             Options: options);
     }
 
@@ -844,8 +949,21 @@ internal static class CliOptionsParser
         {
             "markdown" or "md" => OutputFormat.Markdown,
             "json" => OutputFormat.Json,
+            "sarif" => OutputFormat.Sarif,
+            "github" => OutputFormat.GitHub,
             _ => throw new CliUsageException(
-                $"Unsupported format '{raw}'. Expected 'markdown' (or 'md') or 'json'.",
+                $"Unsupported format '{raw}'. Expected 'markdown' (or 'md'), 'json', 'sarif', or 'github'.",
+                topic),
+        };
+
+    private static AlertFailThreshold ParseFailThreshold(string raw, string topic) =>
+        raw.Trim().ToLowerInvariant() switch
+        {
+            "action" => AlertFailThreshold.Action,
+            "review" => AlertFailThreshold.Review,
+            "any" => AlertFailThreshold.Any,
+            _ => throw new CliUsageException(
+                $"Invalid value '{raw}' for '--fail-on'. Expected 'action', 'review', or 'any'.",
                 topic),
         };
 

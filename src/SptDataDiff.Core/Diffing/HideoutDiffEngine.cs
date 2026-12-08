@@ -62,14 +62,27 @@ public static class HideoutDiffEngine
         var bObj = before.ValueKind == JsonValueKind.Object ? before : HideoutSection.Empty.Settings;
         var aObj = after.ValueKind == JsonValueKind.Object ? after : HideoutSection.Empty.Settings;
 
-        if (filter.IsActive
-            && !ConfigsDiffEngine.ContainsAnyAllowedId(bObj, filter)
-            && !ConfigsDiffEngine.ContainsAnyAllowedId(aObj, filter))
+        JsonElement effectiveBefore;
+        JsonElement effectiveAfter;
+        if (filter.IsActive)
         {
-            return [];
+            var hasB = ConfigsDiffEngine.TrySliceConfigElement(bObj, path: string.Empty, parentProp: string.Empty, filter, out var slicedB);
+            var hasA = ConfigsDiffEngine.TrySliceConfigElement(aObj, path: string.Empty, parentProp: string.Empty, filter, out var slicedA);
+            if (!hasB && !hasA)
+            {
+                return [];
+            }
+
+            effectiveBefore = hasB ? slicedB : HideoutSection.Empty.Settings;
+            effectiveAfter = hasA ? slicedA : HideoutSection.Empty.Settings;
+        }
+        else
+        {
+            effectiveBefore = bObj;
+            effectiveAfter = aObj;
         }
 
-        return JsonElementDiffer.DiffConfigElements(bObj, aObj);
+        return JsonElementDiffer.DiffConfigElements(effectiveBefore, effectiveAfter);
     }
 
     private static (
@@ -143,50 +156,53 @@ public static class HideoutDiffEngine
         DiffNameResolver names)
     {
         var scalarChanges = new List<ScalarFieldChange>();
-        if (before.Type != after.Type)
+        if (!filter.IsActive)
         {
-            scalarChanges.Add(new ScalarFieldChange("Type", IntStr(before.Type), IntStr(after.Type)));
-        }
+            if (before.Type != after.Type)
+            {
+                scalarChanges.Add(new ScalarFieldChange("Type", IntStr(before.Type), IntStr(after.Type)));
+            }
 
-        if (before.Enabled != after.Enabled)
-        {
-            scalarChanges.Add(new ScalarFieldChange("Enabled", BoolStr(before.Enabled), BoolStr(after.Enabled)));
-        }
+            if (before.Enabled != after.Enabled)
+            {
+                scalarChanges.Add(new ScalarFieldChange("Enabled", BoolStr(before.Enabled), BoolStr(after.Enabled)));
+            }
 
-        if (before.NeedsFuel != after.NeedsFuel)
-        {
-            scalarChanges.Add(new ScalarFieldChange("NeedsFuel", BoolStr(before.NeedsFuel), BoolStr(after.NeedsFuel)));
-        }
+            if (before.NeedsFuel != after.NeedsFuel)
+            {
+                scalarChanges.Add(new ScalarFieldChange("NeedsFuel", BoolStr(before.NeedsFuel), BoolStr(after.NeedsFuel)));
+            }
 
-        if (before.TakeFromSlotLocked != after.TakeFromSlotLocked)
-        {
-            scalarChanges.Add(new ScalarFieldChange(
-                "TakeFromSlotLocked",
-                BoolStr(before.TakeFromSlotLocked),
-                BoolStr(after.TakeFromSlotLocked)));
-        }
+            if (before.TakeFromSlotLocked != after.TakeFromSlotLocked)
+            {
+                scalarChanges.Add(new ScalarFieldChange(
+                    "TakeFromSlotLocked",
+                    BoolStr(before.TakeFromSlotLocked),
+                    BoolStr(after.TakeFromSlotLocked)));
+            }
 
-        if (before.CraftGivesExp != after.CraftGivesExp)
-        {
-            scalarChanges.Add(new ScalarFieldChange("CraftGivesExp", BoolStr(before.CraftGivesExp), BoolStr(after.CraftGivesExp)));
-        }
+            if (before.CraftGivesExp != after.CraftGivesExp)
+            {
+                scalarChanges.Add(new ScalarFieldChange("CraftGivesExp", BoolStr(before.CraftGivesExp), BoolStr(after.CraftGivesExp)));
+            }
 
-        if (before.DisplayLevel != after.DisplayLevel)
-        {
-            scalarChanges.Add(new ScalarFieldChange("DisplayLevel", BoolStr(before.DisplayLevel), BoolStr(after.DisplayLevel)));
-        }
+            if (before.DisplayLevel != after.DisplayLevel)
+            {
+                scalarChanges.Add(new ScalarFieldChange("DisplayLevel", BoolStr(before.DisplayLevel), BoolStr(after.DisplayLevel)));
+            }
 
-        if (before.EnableAreaRequirements != after.EnableAreaRequirements)
-        {
-            scalarChanges.Add(new ScalarFieldChange(
-                "EnableAreaRequirements",
-                BoolStr(before.EnableAreaRequirements),
-                BoolStr(after.EnableAreaRequirements)));
-        }
+            if (before.EnableAreaRequirements != after.EnableAreaRequirements)
+            {
+                scalarChanges.Add(new ScalarFieldChange(
+                    "EnableAreaRequirements",
+                    BoolStr(before.EnableAreaRequirements),
+                    BoolStr(after.EnableAreaRequirements)));
+            }
 
-        if (before.ParentArea != after.ParentArea)
-        {
-            scalarChanges.Add(new ScalarFieldChange("ParentArea", before.ParentArea?.Value, after.ParentArea?.Value));
+            if (before.ParentArea != after.ParentArea)
+            {
+                scalarChanges.Add(new ScalarFieldChange("ParentArea", before.ParentArea?.Value, after.ParentArea?.Value));
+            }
         }
 
         var bReqs = filter.IsActive
@@ -262,24 +278,27 @@ public static class HideoutDiffEngine
         TemplateSubtreeFilter filter)
     {
         var scalars = new List<ScalarFieldChange>();
-        if (!NumericDiffMath.FloatsEqual(before.ConstructionTime, after.ConstructionTime))
+        if (!filter.IsActive)
         {
-            scalars.Add(new ScalarFieldChange("ConstructionTime", NumStr(before.ConstructionTime), NumStr(after.ConstructionTime)));
-        }
+            if (!NumericDiffMath.FloatsEqual(before.ConstructionTime, after.ConstructionTime))
+            {
+                scalars.Add(new ScalarFieldChange("ConstructionTime", NumStr(before.ConstructionTime), NumStr(after.ConstructionTime)));
+            }
 
-        if (before.Slots != after.Slots)
-        {
-            scalars.Add(new ScalarFieldChange("Slots", IntStr(before.Slots), IntStr(after.Slots)));
-        }
+            if (before.Slots != after.Slots)
+            {
+                scalars.Add(new ScalarFieldChange("Slots", IntStr(before.Slots), IntStr(after.Slots)));
+            }
 
-        if (before.AutoUpgrade != after.AutoUpgrade)
-        {
-            scalars.Add(new ScalarFieldChange("AutoUpgrade", BoolStr(before.AutoUpgrade), BoolStr(after.AutoUpgrade)));
-        }
+            if (before.AutoUpgrade != after.AutoUpgrade)
+            {
+                scalars.Add(new ScalarFieldChange("AutoUpgrade", BoolStr(before.AutoUpgrade), BoolStr(after.AutoUpgrade)));
+            }
 
-        if (before.DisplayInterface != after.DisplayInterface)
-        {
-            scalars.Add(new ScalarFieldChange("DisplayInterface", BoolStr(before.DisplayInterface), BoolStr(after.DisplayInterface)));
+            if (before.DisplayInterface != after.DisplayInterface)
+            {
+                scalars.Add(new ScalarFieldChange("DisplayInterface", BoolStr(before.DisplayInterface), BoolStr(after.DisplayInterface)));
+            }
         }
 
         if (before.Container != after.Container
@@ -290,7 +309,7 @@ public static class HideoutDiffEngine
             scalars.Add(new ScalarFieldChange("Container", before.Container?.Value, after.Container?.Value));
         }
 
-        if (!string.Equals(before.GlobalCounterId, after.GlobalCounterId, StringComparison.Ordinal))
+        if (!filter.IsActive && !string.Equals(before.GlobalCounterId, after.GlobalCounterId, StringComparison.Ordinal))
         {
             scalars.Add(new ScalarFieldChange("GlobalCounterId", before.GlobalCounterId, after.GlobalCounterId));
         }
@@ -306,20 +325,20 @@ public static class HideoutDiffEngine
             aReqs.Select(static r => HideoutReader.CanonicalElementText(r)));
 
         var bBonuses = filter.IsActive
-            ? before.Bonuses.Where(b => BonusMatchesFilter(b, filter))
+            ? before.Bonuses.Where(b => BonusMatchesFilter(b, filter)).Select(b => ProjectBonusForFilter(b, filter))
             : before.Bonuses;
         var aBonuses = filter.IsActive
-            ? after.Bonuses.Where(b => BonusMatchesFilter(b, filter))
+            ? after.Bonuses.Where(b => BonusMatchesFilter(b, filter)).Select(b => ProjectBonusForFilter(b, filter))
             : after.Bonuses;
         var (addedBonuses, removedBonuses) = CountMultisetDelta(
             bBonuses.Select(HideoutReader.FormatBonusSortKey),
             aBonuses.Select(HideoutReader.FormatBonusSortKey));
 
         var bImps = filter.IsActive
-            ? before.Improvements.Where(i => ImprovementMatchesFilter(i, filter))
+            ? before.Improvements.Where(i => ImprovementMatchesFilter(i, filter)).Select(i => ProjectImprovementForFilter(i, filter))
             : before.Improvements;
         var aImps = filter.IsActive
-            ? after.Improvements.Where(i => ImprovementMatchesFilter(i, filter))
+            ? after.Improvements.Where(i => ImprovementMatchesFilter(i, filter)).Select(i => ProjectImprovementForFilter(i, filter))
             : after.Improvements;
         var (addedImps, removedImps) = CountMultisetDelta(
             bImps.Select(HideoutReader.FormatImprovementSortKey),
@@ -381,7 +400,7 @@ public static class HideoutDiffEngine
                     continue;
                 }
 
-                var mod = DiffSingleRecipe(bRec!, aRec!, names);
+                var mod = DiffSingleRecipe(bRec!, aRec!, filter, names);
                 if (mod.HasChanges)
                 {
                     modified.Add(mod);
@@ -406,74 +425,87 @@ public static class HideoutDiffEngine
     private static HideoutRecipeModification DiffSingleRecipe(
         HideoutRecipeEntry before,
         HideoutRecipeEntry after,
+        TemplateSubtreeFilter filter,
         DiffNameResolver names)
     {
         var scalars = new List<ScalarFieldChange>();
-        if (before.AreaType != after.AreaType)
+        var retainScalars = !filter.IsActive
+            || filter.Contains(before.EndProduct)
+            || filter.Contains(after.EndProduct);
+        if (retainScalars)
         {
-            scalars.Add(new ScalarFieldChange(
-                "AreaType",
-                $"{names.GetHideoutAreaName(before.AreaType)} ({IntStr(before.AreaType)})",
-                $"{names.GetHideoutAreaName(after.AreaType)} ({IntStr(after.AreaType)})"));
+            if (before.AreaType != after.AreaType)
+            {
+                scalars.Add(new ScalarFieldChange(
+                    "AreaType",
+                    $"{names.GetHideoutAreaName(before.AreaType)} ({IntStr(before.AreaType)})",
+                    $"{names.GetHideoutAreaName(after.AreaType)} ({IntStr(after.AreaType)})"));
+            }
+
+            if (before.EndProduct != after.EndProduct)
+            {
+                scalars.Add(new ScalarFieldChange(
+                    "EndProduct",
+                    $"{names.GetItemName(before.EndProduct)} ({before.EndProduct.Value})",
+                    $"{names.GetItemName(after.EndProduct)} ({after.EndProduct.Value})"));
+            }
+
+            if (before.Count != after.Count)
+            {
+                scalars.Add(new ScalarFieldChange("Count", IntStr(before.Count), IntStr(after.Count)));
+            }
+
+            if (!NumericDiffMath.FloatsEqual(before.ProductionTime, after.ProductionTime))
+            {
+                scalars.Add(new ScalarFieldChange("ProductionTime", NumStr(before.ProductionTime), NumStr(after.ProductionTime)));
+            }
+
+            if (before.ProductionLimitCount != after.ProductionLimitCount)
+            {
+                scalars.Add(new ScalarFieldChange(
+                    "ProductionLimitCount",
+                    IntStr(before.ProductionLimitCount),
+                    IntStr(after.ProductionLimitCount)));
+            }
+
+            if (before.Continuous != after.Continuous)
+            {
+                scalars.Add(new ScalarFieldChange("Continuous", BoolStr(before.Continuous), BoolStr(after.Continuous)));
+            }
+
+            if (before.Locked != after.Locked)
+            {
+                scalars.Add(new ScalarFieldChange("Locked", BoolStr(before.Locked), BoolStr(after.Locked)));
+            }
+
+            if (before.NeedFuelForAllProductionTime != after.NeedFuelForAllProductionTime)
+            {
+                scalars.Add(new ScalarFieldChange(
+                    "NeedFuelForAllProductionTime",
+                    BoolStr(before.NeedFuelForAllProductionTime),
+                    BoolStr(after.NeedFuelForAllProductionTime)));
+            }
+
+            if (before.IsEncoded != after.IsEncoded)
+            {
+                scalars.Add(new ScalarFieldChange("IsEncoded", BoolStr(before.IsEncoded), BoolStr(after.IsEncoded)));
+            }
+
+            if (before.IsCodeProduction != after.IsCodeProduction)
+            {
+                scalars.Add(new ScalarFieldChange("IsCodeProduction", BoolStr(before.IsCodeProduction), BoolStr(after.IsCodeProduction)));
+            }
         }
 
-        if (before.EndProduct != after.EndProduct)
-        {
-            scalars.Add(new ScalarFieldChange(
-                "EndProduct",
-                $"{names.GetItemName(before.EndProduct)} ({before.EndProduct.Value})",
-                $"{names.GetItemName(after.EndProduct)} ({after.EndProduct.Value})"));
-        }
-
-        if (before.Count != after.Count)
-        {
-            scalars.Add(new ScalarFieldChange("Count", IntStr(before.Count), IntStr(after.Count)));
-        }
-
-        if (!NumericDiffMath.FloatsEqual(before.ProductionTime, after.ProductionTime))
-        {
-            scalars.Add(new ScalarFieldChange("ProductionTime", NumStr(before.ProductionTime), NumStr(after.ProductionTime)));
-        }
-
-        if (before.ProductionLimitCount != after.ProductionLimitCount)
-        {
-            scalars.Add(new ScalarFieldChange(
-                "ProductionLimitCount",
-                IntStr(before.ProductionLimitCount),
-                IntStr(after.ProductionLimitCount)));
-        }
-
-        if (before.Continuous != after.Continuous)
-        {
-            scalars.Add(new ScalarFieldChange("Continuous", BoolStr(before.Continuous), BoolStr(after.Continuous)));
-        }
-
-        if (before.Locked != after.Locked)
-        {
-            scalars.Add(new ScalarFieldChange("Locked", BoolStr(before.Locked), BoolStr(after.Locked)));
-        }
-
-        if (before.NeedFuelForAllProductionTime != after.NeedFuelForAllProductionTime)
-        {
-            scalars.Add(new ScalarFieldChange(
-                "NeedFuelForAllProductionTime",
-                BoolStr(before.NeedFuelForAllProductionTime),
-                BoolStr(after.NeedFuelForAllProductionTime)));
-        }
-
-        if (before.IsEncoded != after.IsEncoded)
-        {
-            scalars.Add(new ScalarFieldChange("IsEncoded", BoolStr(before.IsEncoded), BoolStr(after.IsEncoded)));
-        }
-
-        if (before.IsCodeProduction != after.IsCodeProduction)
-        {
-            scalars.Add(new ScalarFieldChange("IsCodeProduction", BoolStr(before.IsCodeProduction), BoolStr(after.IsCodeProduction)));
-        }
-
+        var bReqs = filter.IsActive
+            ? before.Requirements.Where(r => ConfigsDiffEngine.ContainsAnyAllowedId(r, filter))
+            : before.Requirements;
+        var aReqs = filter.IsActive
+            ? after.Requirements.Where(r => ConfigsDiffEngine.ContainsAnyAllowedId(r, filter))
+            : after.Requirements;
         var (addedReqs, removedReqs) = CountMultisetDelta(
-            before.Requirements.Select(static r => HideoutReader.CanonicalElementText(r)),
-            after.Requirements.Select(static r => HideoutReader.CanonicalElementText(r)));
+            bReqs.Select(static r => HideoutReader.CanonicalElementText(r)),
+            aReqs.Select(static r => HideoutReader.CanonicalElementText(r)));
 
         return new HideoutRecipeModification(
             Id: after.Id,
@@ -525,39 +557,50 @@ public static class HideoutDiffEngine
             }
             else if (inB && inA)
             {
-                if (filter.IsActive && !ScavRecipeMatchesFilter(bScav!, filter) && !ScavRecipeMatchesFilter(aScav!, filter))
+                var bMatches = !filter.IsActive || ScavRecipeMatchesFilter(bScav!, filter);
+                var aMatches = !filter.IsActive || ScavRecipeMatchesFilter(aScav!, filter);
+                if (!bMatches && !aMatches)
                 {
                     continue;
                 }
 
                 var scalars = new List<ScalarFieldChange>();
-                if (!NumericDiffMath.FloatsEqual(bScav!.ProductionTime, aScav!.ProductionTime))
+                if (bMatches && aMatches)
                 {
-                    scalars.Add(new ScalarFieldChange("ProductionTime", NumStr(bScav.ProductionTime), NumStr(aScav.ProductionTime)));
-                }
-
-                var rarities = new SortedSet<string>(bScav.EndProducts.Keys, StringComparer.Ordinal);
-                foreach (var k in aScav.EndProducts.Keys)
-                {
-                    rarities.Add(k);
-                }
-
-                foreach (var rarity in rarities)
-                {
-                    var hasBRange = bScav.EndProducts.TryGetValue(rarity, out var bRange);
-                    var hasARange = aScav.EndProducts.TryGetValue(rarity, out var aRange);
-                    if (!hasBRange || !hasARange || bRange != aRange)
+                    if (!NumericDiffMath.FloatsEqual(bScav!.ProductionTime, aScav!.ProductionTime))
                     {
-                        scalars.Add(new ScalarFieldChange(
-                            $"EndProducts.{rarity}",
-                            hasBRange ? $"{IntStr(bRange!.Min)}..{IntStr(bRange.Max)}" : null,
-                            hasARange ? $"{IntStr(aRange!.Min)}..{IntStr(aRange.Max)}" : null));
+                        scalars.Add(new ScalarFieldChange("ProductionTime", NumStr(bScav.ProductionTime), NumStr(aScav.ProductionTime)));
+                    }
+
+                    var rarities = new SortedSet<string>(bScav.EndProducts.Keys, StringComparer.Ordinal);
+                    foreach (var k in aScav.EndProducts.Keys)
+                    {
+                        rarities.Add(k);
+                    }
+
+                    foreach (var rarity in rarities)
+                    {
+                        var hasBRange = bScav.EndProducts.TryGetValue(rarity, out var bRange);
+                        var hasARange = aScav.EndProducts.TryGetValue(rarity, out var aRange);
+                        if (!hasBRange || !hasARange || bRange != aRange)
+                        {
+                            scalars.Add(new ScalarFieldChange(
+                                $"EndProducts.{rarity}",
+                                hasBRange ? $"{IntStr(bRange!.Min)}..{IntStr(bRange.Max)}" : null,
+                                hasARange ? $"{IntStr(aRange!.Min)}..{IntStr(aRange.Max)}" : null));
+                        }
                     }
                 }
 
+                var bReqs = filter.IsActive
+                    ? bScav!.Requirements.Where(r => ConfigsDiffEngine.ContainsAnyAllowedId(r, filter))
+                    : bScav!.Requirements;
+                var aReqs = filter.IsActive
+                    ? aScav!.Requirements.Where(r => ConfigsDiffEngine.ContainsAnyAllowedId(r, filter))
+                    : aScav!.Requirements;
                 var (addedReqs, removedReqs) = CountMultisetDelta(
-                    bScav.Requirements.Select(static r => HideoutReader.CanonicalElementText(r)),
-                    aScav.Requirements.Select(static r => HideoutReader.CanonicalElementText(r)));
+                    bReqs.Select(static r => HideoutReader.CanonicalElementText(r)),
+                    aReqs.Select(static r => HideoutReader.CanonicalElementText(r)));
 
                 var mod = new HideoutScavRecipeModification(id, scalars, addedReqs, removedReqs);
                 if (mod.HasChanges)
@@ -619,38 +662,50 @@ public static class HideoutDiffEngine
                     continue;
                 }
 
+                var retainGlobalScalars = !filter.IsActive
+                    || (bG!.ItemId is { } bItemId && filter.Contains(bItemId))
+                    || (aG!.ItemId is { } aItemId && filter.Contains(aItemId));
                 var scalars = new List<ScalarFieldChange>();
-                if (!string.Equals(bG!.Type, aG!.Type, StringComparison.Ordinal))
+                if (retainGlobalScalars)
                 {
-                    scalars.Add(new ScalarFieldChange("Type", bG.Type, aG.Type));
+                    if (!string.Equals(bG!.Type, aG!.Type, StringComparison.Ordinal))
+                    {
+                        scalars.Add(new ScalarFieldChange("Type", bG.Type, aG.Type));
+                    }
+
+                    if (!string.Equals(bG.SystemName, aG.SystemName, StringComparison.Ordinal))
+                    {
+                        scalars.Add(new ScalarFieldChange("SystemName", bG.SystemName, aG.SystemName));
+                    }
+
+                    if (bG.Index != aG.Index)
+                    {
+                        scalars.Add(new ScalarFieldChange("Index", IntStr(bG.Index), IntStr(aG.Index)));
+                    }
+
+                    if (bG.IsEnabled != aG.IsEnabled)
+                    {
+                        scalars.Add(new ScalarFieldChange("IsEnabled", BoolStr(bG.IsEnabled), BoolStr(aG.IsEnabled)));
+                    }
+
+                    if (bG.ItemId != aG.ItemId)
+                    {
+                        scalars.Add(new ScalarFieldChange(
+                            "ItemId",
+                            bG.ItemId is { } bi ? $"{names.GetItemName(bi)} ({bi.Value})" : null,
+                            aG.ItemId is { } ai ? $"{names.GetItemName(ai)} ({ai.Value})" : null));
+                    }
                 }
 
-                if (!string.Equals(bG.SystemName, aG.SystemName, StringComparison.Ordinal))
-                {
-                    scalars.Add(new ScalarFieldChange("SystemName", bG.SystemName, aG.SystemName));
-                }
-
-                if (bG.Index != aG.Index)
-                {
-                    scalars.Add(new ScalarFieldChange("Index", IntStr(bG.Index), IntStr(aG.Index)));
-                }
-
-                if (bG.IsEnabled != aG.IsEnabled)
-                {
-                    scalars.Add(new ScalarFieldChange("IsEnabled", BoolStr(bG.IsEnabled), BoolStr(aG.IsEnabled)));
-                }
-
-                if (bG.ItemId != aG.ItemId)
-                {
-                    scalars.Add(new ScalarFieldChange(
-                        "ItemId",
-                        bG.ItemId is { } bi ? $"{names.GetItemName(bi)} ({bi.Value})" : null,
-                        aG.ItemId is { } ai ? $"{names.GetItemName(ai)} ({ai.Value})" : null));
-                }
-
+                var bConds = filter.IsActive
+                    ? bG!.Conditions.Where(c => ConfigsDiffEngine.ContainsAnyAllowedId(c, filter))
+                    : bG!.Conditions;
+                var aConds = filter.IsActive
+                    ? aG!.Conditions.Where(c => ConfigsDiffEngine.ContainsAnyAllowedId(c, filter))
+                    : aG!.Conditions;
                 var (addedConds, removedConds) = CountMultisetDelta(
-                    bG.Conditions.Select(static c => HideoutReader.CanonicalElementText(c)),
-                    aG.Conditions.Select(static c => HideoutReader.CanonicalElementText(c)));
+                    bConds.Select(static c => HideoutReader.CanonicalElementText(c)),
+                    aConds.Select(static c => HideoutReader.CanonicalElementText(c)));
 
                 var mod = new HideoutCustomisationModification(
                     Id: id,
@@ -703,42 +758,51 @@ public static class HideoutDiffEngine
                 }
 
                 var scalars = new List<ScalarFieldChange>();
-                if (!string.Equals(bS!.Type, aS!.Type, StringComparison.Ordinal))
+                if (!filter.IsActive)
                 {
-                    scalars.Add(new ScalarFieldChange("Type", bS.Type, aS.Type));
+                    if (!string.Equals(bS!.Type, aS!.Type, StringComparison.Ordinal))
+                    {
+                        scalars.Add(new ScalarFieldChange("Type", bS.Type, aS.Type));
+                    }
+
+                    if (!string.Equals(bS.SystemName, aS.SystemName, StringComparison.Ordinal))
+                    {
+                        scalars.Add(new ScalarFieldChange("SystemName", bS.SystemName, aS.SystemName));
+                    }
+
+                    if (!string.Equals(bS.SlotId, aS.SlotId, StringComparison.Ordinal))
+                    {
+                        scalars.Add(new ScalarFieldChange("SlotId", bS.SlotId, aS.SlotId));
+                    }
+
+                    if (bS.AreaTypeId != aS.AreaTypeId)
+                    {
+                        scalars.Add(new ScalarFieldChange(
+                            "AreaTypeId",
+                            $"{names.GetHideoutAreaName(bS.AreaTypeId)} ({IntStr(bS.AreaTypeId)})",
+                            $"{names.GetHideoutAreaName(aS.AreaTypeId)} ({IntStr(aS.AreaTypeId)})"));
+                    }
+
+                    if (bS.Index != aS.Index)
+                    {
+                        scalars.Add(new ScalarFieldChange("Index", IntStr(bS.Index), IntStr(aS.Index)));
+                    }
+
+                    if (bS.IsEnabled != aS.IsEnabled)
+                    {
+                        scalars.Add(new ScalarFieldChange("IsEnabled", BoolStr(bS.IsEnabled), BoolStr(aS.IsEnabled)));
+                    }
                 }
 
-                if (!string.Equals(bS.SystemName, aS.SystemName, StringComparison.Ordinal))
-                {
-                    scalars.Add(new ScalarFieldChange("SystemName", bS.SystemName, aS.SystemName));
-                }
-
-                if (!string.Equals(bS.SlotId, aS.SlotId, StringComparison.Ordinal))
-                {
-                    scalars.Add(new ScalarFieldChange("SlotId", bS.SlotId, aS.SlotId));
-                }
-
-                if (bS.AreaTypeId != aS.AreaTypeId)
-                {
-                    scalars.Add(new ScalarFieldChange(
-                        "AreaTypeId",
-                        $"{names.GetHideoutAreaName(bS.AreaTypeId)} ({IntStr(bS.AreaTypeId)})",
-                        $"{names.GetHideoutAreaName(aS.AreaTypeId)} ({IntStr(aS.AreaTypeId)})"));
-                }
-
-                if (bS.Index != aS.Index)
-                {
-                    scalars.Add(new ScalarFieldChange("Index", IntStr(bS.Index), IntStr(aS.Index)));
-                }
-
-                if (bS.IsEnabled != aS.IsEnabled)
-                {
-                    scalars.Add(new ScalarFieldChange("IsEnabled", BoolStr(bS.IsEnabled), BoolStr(aS.IsEnabled)));
-                }
-
+                var bConds = filter.IsActive
+                    ? bS!.Conditions.Where(c => ConfigsDiffEngine.ContainsAnyAllowedId(c, filter))
+                    : bS!.Conditions;
+                var aConds = filter.IsActive
+                    ? aS!.Conditions.Where(c => ConfigsDiffEngine.ContainsAnyAllowedId(c, filter))
+                    : aS!.Conditions;
                 var (addedConds, removedConds) = CountMultisetDelta(
-                    bS.Conditions.Select(static c => HideoutReader.CanonicalElementText(c)),
-                    aS.Conditions.Select(static c => HideoutReader.CanonicalElementText(c)));
+                    bConds.Select(static c => HideoutReader.CanonicalElementText(c)),
+                    aConds.Select(static c => HideoutReader.CanonicalElementText(c)));
 
                 var mod = new HideoutCustomisationModification(
                     Id: id,
@@ -796,6 +860,26 @@ public static class HideoutDiffEngine
         || stage.Requirements.Any(r => ConfigsDiffEngine.ContainsAnyAllowedId(r, filter))
         || stage.Bonuses.Any(b => BonusMatchesFilter(b, filter))
         || stage.Improvements.Any(i => ImprovementMatchesFilter(i, filter));
+
+    private static HideoutBonus ProjectBonusForFilter(HideoutBonus bonus, TemplateSubtreeFilter filter) =>
+        bonus with
+        {
+            TemplateId = bonus.TemplateId is { } tid && filter.Contains(tid) ? tid : null,
+            Filter = bonus.Filter.Count == 0
+                ? []
+                : bonus.Filter.Where(filter.Contains).Distinct().Order().ToArray(),
+        };
+
+    private static HideoutImprovement ProjectImprovementForFilter(HideoutImprovement imp, TemplateSubtreeFilter filter) =>
+        new(
+            ImprovementTime: 0,
+            Requirements: HideoutReader.NormalizeCanonicalElementMultiset(
+                imp.Requirements.Where(r => ConfigsDiffEngine.ContainsAnyAllowedId(r, filter)),
+                stripIdProperty: true),
+            Bonuses: HideoutReader.SortBonuses(
+                imp.Bonuses
+                    .Where(b => BonusMatchesFilter(b, filter))
+                    .Select(b => ProjectBonusForFilter(b, filter))));
 
     private static bool BonusMatchesFilter(HideoutBonus bonus, TemplateSubtreeFilter filter) =>
         (bonus.TemplateId is { } tid && filter.Contains(tid))

@@ -136,6 +136,8 @@ public static class ImpactAnalyzer
             combinedRefs.Remove(ignoredId);
         }
 
+        var watchProfileWarning = BuildWatchProfileOverlapWarning(profile, profileWatchedIds, ignoredSet);
+
         var beforeCatalog = BuildEntityCatalog(unslicedState.Before, unslicedState.Names.Before);
         var afterCatalog = BuildEntityCatalog(unslicedState.After, unslicedState.Names.After);
         var unslicedMutations = BuildUnslicedMutationIndex(unslicedState);
@@ -310,7 +312,65 @@ public static class ImpactAnalyzer
             SuppressedModDeclaredIdCount = suppressedModDeclaredIdCount,
             ResolvedSymbolicSummary = symbolicResolution.ResolvedSymbolicSummary,
             SymbolicReferenceHint = symbolicResolution.UnresolvedSymbolicHint,
+            WatchProfileWarning = watchProfileWarning,
         };
+    }
+
+    public static bool ContainsSnapshotCatalogId(SptSnapshot snapshot, MongoId id)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        return snapshot.Items.ContainsKey(id)
+            || snapshot.Customization.ContainsKey(id)
+            || snapshot.Quests.ContainsKey(id)
+            || snapshot.Traders.ContainsKey(id)
+            || snapshot.Economy.HandbookCategories.ContainsKey(id)
+            || snapshot.Hideout.Areas.ContainsKey(id)
+            || snapshot.Hideout.Recipes.ContainsKey(id)
+            || snapshot.Hideout.ScavRecipes.ContainsKey(id)
+            || snapshot.Hideout.CustomisationGlobals.ContainsKey(id)
+            || snapshot.Hideout.CustomisationSlots.ContainsKey(id)
+            || snapshot.Globals.ItemPresets.ContainsKey(id)
+            || HasLocationBaseId(snapshot, id)
+            || HasTraderSuitId(snapshot, id)
+            || HasStoryChapterId(snapshot, id)
+            || HasQuestConditionId(snapshot, id)
+            || HasItemSlotId(snapshot, id)
+            || HasItemPrototypeId(snapshot, id)
+            || HasConfigCatalogId(snapshot, id);
+    }
+
+    private static string? BuildWatchProfileOverlapWarning(
+        WatchProfile? profile,
+        HashSet<MongoId> profileWatchedIds,
+        HashSet<MongoId> ignoredSet)
+    {
+        if (profile is null || profileWatchedIds.Count == 0 || ignoredSet.Count == 0)
+        {
+            return null;
+        }
+
+        var overlaps = profileWatchedIds
+            .Where(ignoredSet.Contains)
+            .Order()
+            .ToArray();
+        if (overlaps.Length == 0)
+        {
+            return null;
+        }
+
+        const int PreviewCap = 5;
+        var listed = string.Join(", ", overlaps.Take(PreviewCap).Select(static id => id.Value));
+        var remainder = overlaps.Length > PreviewCap
+            ? string.Create(CultureInfo.InvariantCulture, $" (+{overlaps.Length - PreviewCap} more)")
+            : string.Empty;
+        var sourceClause = !string.IsNullOrWhiteSpace(profile.SourcePath)
+            ? $" in '{profile.SourcePath}'"
+            : string.Empty;
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"Watch profile{sourceClause} lists {overlaps.Length} MongoId(s) in both 'watchedIds' and 'ignoredIds' ({listed}{remainder}); 'ignoredIds' takes precedence and suppresses alerts for overlapping ID(s).");
     }
 
     private static void EvaluateAutoDetectedConfigs(
@@ -1691,9 +1751,8 @@ public static class ImpactAnalyzer
             "StoryChapter" => HasStoryChapterId(snapshot, id),
             "Trader" => snapshot.Traders.ContainsKey(id),
             "HandbookCategory" => snapshot.Economy.HandbookCategories.ContainsKey(id),
-            "Location" => snapshot.Locations.Values.Any(l => MongoId.TryParse(l.Base.BaseId, out var lid) && lid == id),
-            "Suit" => snapshot.Traders.Values.SelectMany(static t => t.Suits)
-                .Any(s => s.SuiteId == id || (MongoId.TryParse(s.Id, out var sid) && sid == id))
+            "Location" => HasLocationBaseId(snapshot, id),
+            "Suit" => HasTraderSuitId(snapshot, id)
                 || snapshot.Customization.ContainsKey(id),
             "HideoutArea" => snapshot.Hideout.Areas.ContainsKey(id),
             "HideoutRecipe" => snapshot.Hideout.Recipes.ContainsKey(id) || snapshot.Hideout.ScavRecipes.ContainsKey(id),
@@ -1742,6 +1801,88 @@ public static class ImpactAnalyzer
 
                 break;
             }
+        }
+    }
+
+    private static bool HasLocationBaseId(SptSnapshot snapshot, MongoId id)
+    {
+        foreach (var loc in snapshot.Locations.Values)
+        {
+            if (MongoId.TryParse(loc.Base.BaseId, out var locId) && locId == id)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasTraderSuitId(SptSnapshot snapshot, MongoId id)
+    {
+        foreach (var trader in snapshot.Traders.Values)
+        {
+            foreach (var suit in trader.Suits)
+            {
+                if (suit.SuiteId == id || (MongoId.TryParse(suit.Id, out var offerSuitId) && offerSuitId == id))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasConfigCatalogId(SptSnapshot snapshot, MongoId id)
+    {
+        foreach (var (cfgName, rawCfg) in snapshot.Configs)
+        {
+            var canonicalCfg = ConfigsDiffEngine.CanonicalizeConfig(cfgName, rawCfg);
+            if (ElementContainsConfigCatalogId(canonicalCfg, id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ElementContainsConfigCatalogId(JsonElement element, MongoId id)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if ((prop.Name.Length == MongoId.HexLength
+                            && MongoId.TryParse(prop.Name, out var keyId)
+                            && keyId == id)
+                        || ElementContainsConfigCatalogId(prop.Value, id))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case JsonValueKind.Array:
+                foreach (var child in element.EnumerateArray())
+                {
+                    if (ElementContainsConfigCatalogId(child, id))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case JsonValueKind.String:
+                return element.GetString() is { Length: MongoId.HexLength } raw
+                    && MongoId.TryParse(raw, out var valId)
+                    && valId == id;
+
+            default:
+                return false;
         }
     }
 
