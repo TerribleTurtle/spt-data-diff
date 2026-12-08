@@ -3099,4 +3099,484 @@ public sealed class ImpactAnalyzerTests
             Directory.Delete(modRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void ModDirectoryScanner_And_SymbolicSnapshotResolver_Capture_FileLine_Provenance_Gated_CSharp_Configs_PascalCase_HideoutAreas_And_Resolve_Snapshots()
+    {
+        var modRoot = Path.Combine(Path.GetTempPath(), $"spt_wave1_sym_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(modRoot, "src"));
+        try
+        {
+            var tsPath = Path.Combine(modRoot, "src", "mod.ts");
+            File.WriteAllText(
+                tsPath,
+                """
+                // Line 1 comment: ConfigTypes.WEATHER and Traders.FENCE must be ignored
+                export function runTs() {
+                    const btrCfg = ConfigTypes.BTR;
+                    const keeper = Traders.LIGHTHOUSEKEEPER;
+                    const driver = Traders.BTR;
+                    const ubgl = BaseClasses.UBGL;
+                    const rootItem = BaseClasses.ITEM;
+                    const tree = HideoutAreas.CHRISTMAS_TREE;
+                    const none = HideoutAreas.NOTSET;
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var csImportedPath = Path.Combine(modRoot, "src", "EditMod.cs");
+            File.WriteAllText(
+                csImportedPath,
+                """
+                using SPTarkov.Server.Core.Models.Enums;
+                using SPTarkov.Server.Core.Models.Enums.Hideout;
+                using SPTarkov.Server.Core.Models.Spt.Config;
+
+                namespace MyMod;
+
+                public sealed class ModConfig
+                {
+                    public object? TraderConfig { get; init; }
+                    public bool HasTrader => TraderConfig is not null;
+                }
+
+                public sealed class EditMod(RagfairConfig ragfairConfig, SeasonalEventConfig eventConfig, ModConfig modCfg)
+                {
+                    public void Run()
+                    {
+                        // Non-matches: mod-defined classes, plain + interpolated string literals, method calls, and camelCase property chains
+                        const string logMsg = "Skipping WeatherConfig and BtrDeliveryConfig";
+                        var interpMsg = $"Skipping WeatherConfig today for {modCfg.HasTrader}";
+                        _ = modCfg.TraderConfig;
+                        _ = modCfg.Traders.Fence;
+                        _ = modCfg.HideoutAreas.WaterCloset;
+                        _ = HideoutAreas.FirstOrDefault;
+                        var area = HideoutAreas.WaterCloset;
+                        var inactive = HideoutAreas.ChristmasIllumination;
+                        var sentinel = HideoutAreas.NotSet;
+                        var refTrader = Traders.REF;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var csUngatedPath = Path.Combine(modRoot, "src", "NoUsing.cs");
+            File.WriteAllText(
+                csUngatedPath,
+                """
+                // using SPTarkov.Server.Core.Models.Spt.Config;
+                namespace OtherMod;
+
+                public sealed class NoUsing(RagfairConfig localModel, SVMConfig svm)
+                {
+                    public SPTarkov.Server.Core.Models.Spt.Config.BtrDeliveryConfig? ExplicitBtr { get; init; }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var scan = ModDirectoryScanner.ScanDirectories([modRoot]);
+            Assert.Equal(3, scan.ScannedFileCount);
+
+            // Config files: ConfigTypes.BTR -> btrdelivery.json, RagfairConfig -> ragfair.json, SeasonalEventConfig -> seasonalevents.json,
+            // plus fully-qualified SPTarkov.Server.Core.Models.Spt.Config.BtrDeliveryConfig in NoUsing.cs;
+            // excludes ModConfig, SVMConfig, modCfg.TraderConfig, commented WeatherConfig, string-literal WeatherConfig, and ungated RagfairConfig!
+            Assert.Equal(["btrdelivery.json", "ragfair.json", "seasonalevents.json"], scan.SymbolicConfigFiles);
+
+            var canonicalTs = scan.SymbolicReferences.First(r => r.Member == "BTR" && r.Family == "ConfigTypes").Provenance.Source;
+            var canonicalCs = scan.SymbolicReferences.First(r => r.Member == "RagfairConfig").Provenance.Source;
+            var canonicalNoUsing = scan.SymbolicReferences.First(r => r.Member == "BtrDeliveryConfig").Provenance.Source;
+
+            Assert.Equal(
+                [new SourceProvenance(canonicalNoUsing, 6), new SourceProvenance(canonicalTs, 3)],
+                scan.SymbolicConfigProvenance["btrdelivery.json"]);
+            Assert.Equal([new SourceProvenance(canonicalCs, 13)], scan.SymbolicConfigProvenance["ragfair.json"]);
+            Assert.Equal([new SourceProvenance(canonicalCs, 13)], scan.SymbolicConfigProvenance["seasonalevents.json"]);
+
+            // PascalCase HideoutAreas.WaterCloset/ChristmasIllumination/NotSet captured with exact lines;
+            // modCfg.HideoutAreas.WaterCloset, HideoutAreas.FirstOrDefault, and modCfg.Traders.Fence excluded!
+            Assert.Contains(scan.SymbolicReferences, r => r.Family == "HideoutAreas" && r.Member == "WaterCloset" && r.Provenance.Line == 24);
+            Assert.Contains(scan.SymbolicReferences, r => r.Family == "HideoutAreas" && r.Member == "ChristmasIllumination" && r.Provenance.Line == 25);
+            Assert.Contains(scan.SymbolicReferences, r => r.Family == "HideoutAreas" && r.Member == "NotSet" && r.Provenance.Line == 26);
+            Assert.DoesNotContain(scan.SymbolicReferences, r => r.Member == "FirstOrDefault");
+            Assert.DoesNotContain(scan.SymbolicReferences, r => r.Family == "Traders" && r.Member == "Fence");
+            Assert.Equal(3, scan.SymbolicEnumCounts["Traders"]); // LIGHTHOUSEKEEPER, BTR, REF
+
+            // BaseClasses -> canonical Node._name (7 name aliases + 5 compound-word casing aliases, skipping root ITEM)
+            Assert.False(SymbolicSnapshotResolver.TryMapBaseClassNodeName("ITEM", out _));
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("UBGL", out var ubglNode));
+            Assert.Equal("Launcher", ubglNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("COMPOUND", out var compoundNode));
+            Assert.Equal("CompoundItem", compoundNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("RAIL_COVER", out var railNode));
+            Assert.Equal("RailCovers", railNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("THROW_WEAPON", out var throwNode));
+            Assert.Equal("ThrowWeap", throwNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("LIGHT_LASER_DESIGNATOR", out var laserNode));
+            Assert.Equal("LightLaser", laserNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("CHARGING_HANDLE", out var chargeNode));
+            Assert.Equal("Charge", chargeNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("COMB_MUZZLE_DEVICE", out var muzzleNode));
+            Assert.Equal("MuzzleCombo", muzzleNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("FACECOVER", out var faceNode));
+            Assert.Equal("FaceCover", faceNode);
+            Assert.True(SymbolicSnapshotResolver.TryMapBaseClassNodeName("KEY_MECHANICAL", out var mechKeyNode));
+            Assert.Equal("KeyMechanical", mechKeyNode);
+
+            // Snapshot-backed resolution across 4.1.6 -> 5.0 trader nickname shifts + HideoutArea.Type = 2 (Lavatory / WaterCloset),
+            // silently skipping sentinel (-1) and absent Christmas Tree (21)
+            using var builder = new TestSptDataBuilder();
+            var snapBefore = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+            var lightkeeperId = FakeId(0x8601);
+            var btrTraderId = FakeId(0x8602);
+            var refTraderId = FakeId(0x8603);
+            var lavatoryAreaId = FakeId(0x8610);
+
+            TraderEntry MakeMinimalTrader(MongoId id, string baseNickname) =>
+                new(
+                    id,
+                    new TraderBaseInfo(
+                        baseNickname,
+                        "RUB",
+                        false,
+                        true,
+                        true,
+                        new TraderItemFilter([], []),
+                        new TraderItemFilter([], []),
+                        [],
+                        null,
+                        null),
+                    [],
+                    [],
+                    []);
+
+            var tradersBefore = new SortedDictionary<MongoId, TraderEntry>(snapBefore.Traders.ToDictionary())
+            {
+                [lightkeeperId] = MakeMinimalTrader(lightkeeperId, "caretaker"),
+                [btrTraderId] = MakeMinimalTrader(btrTraderId, "\u0411\u0422\u0420"),
+                [refTraderId] = MakeMinimalTrader(refTraderId, "Arena"),
+            };
+            var tradersAfter = new SortedDictionary<MongoId, TraderEntry>(snapBefore.Traders.ToDictionary())
+            {
+                [lightkeeperId] = MakeMinimalTrader(lightkeeperId, "lightkeeper"),
+                [btrTraderId] = MakeMinimalTrader(btrTraderId, "trader_btr"),
+                [refTraderId] = MakeMinimalTrader(refTraderId, "ref"),
+            };
+            var locales = new Dictionary<string, string>(snapBefore.Locales, StringComparer.Ordinal)
+            {
+                [$"{lightkeeperId} Nickname"] = "Lightkeeper",
+                [$"{btrTraderId} Nickname"] = "BTR Driver",
+                [$"{refTraderId} Nickname"] = "Ref",
+                ["hideout_area_2_name"] = "Lavatory",
+            };
+            var areas = new SortedDictionary<MongoId, HideoutAreaEntry>(snapBefore.Hideout.Areas.ToDictionary())
+            {
+                [lavatoryAreaId] = snapBefore.Hideout.Areas[TestSptDataBuilder.HideoutAreaWorkbenchId] with
+                {
+                    Id = lavatoryAreaId,
+                    Type = 2,
+                },
+            };
+
+            using var emptyCfgDoc = JsonDocument.Parse("{}");
+            var configs = new Dictionary<string, JsonElement>(snapBefore.Configs, StringComparer.Ordinal)
+            {
+                ["btrdelivery.json"] = emptyCfgDoc.RootElement.Clone(),
+                ["ragfair.json"] = emptyCfgDoc.RootElement.Clone(),
+                ["seasonalevents.json"] = emptyCfgDoc.RootElement.Clone(),
+            };
+
+            var before416 = snapBefore with
+            {
+                Locales = locales,
+                Traders = tradersBefore,
+                Hideout = snapBefore.Hideout with { Areas = areas },
+                Configs = configs,
+            };
+            var after50 = before416 with { Traders = tradersAfter };
+
+            var resolution = SymbolicSnapshotResolver.Resolve(scan, before416, after50, profile: null);
+
+            Assert.Equal([new SourceProvenance(canonicalTs, 4)], resolution.ResolvedEntityProvenance[lightkeeperId]);
+            Assert.Equal([new SourceProvenance(canonicalTs, 5)], resolution.ResolvedEntityProvenance[btrTraderId]);
+            Assert.Equal([new SourceProvenance(canonicalCs, 27)], resolution.ResolvedEntityProvenance[refTraderId]);
+            Assert.Equal([new SourceProvenance(canonicalCs, 24)], resolution.ResolvedEntityProvenance[lavatoryAreaId]);
+            Assert.Equal(4, resolution.ResolvedEntityProvenance.Count);
+
+            Assert.Equal(["btrdelivery.json", "ragfair.json", "seasonalevents.json"], resolution.AutoEvaluatedConfigs.Keys.Order(StringComparer.Ordinal));
+            Assert.NotNull(resolution.ResolvedSymbolicSummary);
+            Assert.NotNull(resolution.UnresolvedSymbolicHint);
+            Assert.Contains("BaseClasses: 2", resolution.UnresolvedSymbolicHint!, StringComparison.Ordinal);
+            Assert.Contains("watchedParents (Launcher)", resolution.UnresolvedSymbolicHint!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(modRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Resolves_Symbolic_Traders_HideoutAreas_And_ProfileFree_Configs_Respects_IgnoredIds_WatchProfile_OptOut_And_DirSnap_Parity()
+    {
+        using var builder = new TestSptDataBuilder();
+        var baseDir = builder.BuildDefaultDataset();
+        var snapBefore = SptDataLoader.LoadFromDirectory(baseDir);
+
+        var lightkeeperId = FakeId(0x8701);
+        var btrId = FakeId(0x8702);
+        var lavatoryAreaId = FakeId(0x8710);
+
+        TraderEntry MakeMinimalTrader(MongoId id, string baseNickname) =>
+            new(
+                id,
+                new TraderBaseInfo(
+                    baseNickname,
+                    "RUB",
+                    false,
+                    true,
+                    true,
+                    new TraderItemFilter([], []),
+                    new TraderItemFilter([], []),
+                    [],
+                    null,
+                    null),
+                [],
+                [],
+                []);
+
+        var locales = new Dictionary<string, string>(snapBefore.Locales, StringComparer.Ordinal)
+        {
+            [$"{lightkeeperId} Nickname"] = "Lightkeeper",
+            [$"{btrId} Nickname"] = "BTR Driver",
+            ["hideout_area_2_name"] = "Lavatory",
+        };
+
+        var tradersBefore = new SortedDictionary<MongoId, TraderEntry>(snapBefore.Traders.ToDictionary())
+        {
+            [lightkeeperId] = MakeMinimalTrader(lightkeeperId, "caretaker"),
+            [btrId] = MakeMinimalTrader(btrId, "\u0411\u0422\u0420"),
+        };
+        var tradersAfter = new SortedDictionary<MongoId, TraderEntry>(snapBefore.Traders.ToDictionary())
+        {
+            [TestSptDataBuilder.TraderPraporId] = snapBefore.Traders[TestSptDataBuilder.TraderPraporId] with
+            {
+                Base = snapBefore.Traders[TestSptDataBuilder.TraderPraporId].Base with { Currency = "USD" },
+            },
+            [lightkeeperId] = MakeMinimalTrader(lightkeeperId, "lightkeeper"),
+            [btrId] = MakeMinimalTrader(btrId, "trader_btr"),
+        };
+
+        var workbench = snapBefore.Hideout.Areas[TestSptDataBuilder.HideoutAreaWorkbenchId];
+        var lavatoryBefore = workbench with { Id = lavatoryAreaId, Type = 2 };
+        var lavatoryStage1After = workbench.Stages["1"] with { ConstructionTime = 60 };
+        var lavatoryAfter = lavatoryBefore with
+        {
+            Stages = new SortedDictionary<string, HideoutStage>(StringComparer.Ordinal)
+            {
+                ["1"] = lavatoryStage1After,
+            },
+        };
+
+        var areasBefore = new SortedDictionary<MongoId, HideoutAreaEntry>(snapBefore.Hideout.Areas.ToDictionary())
+        {
+            [lavatoryAreaId] = lavatoryBefore,
+        };
+        var areasAfter = new SortedDictionary<MongoId, HideoutAreaEntry>(snapBefore.Hideout.Areas.ToDictionary())
+        {
+            [lavatoryAreaId] = lavatoryAfter,
+        };
+
+        using var ragfairBeforeDoc = JsonDocument.Parse("""{ "minUserLevel": 15 }""");
+        using var ragfairAfterDoc = JsonDocument.Parse("""{ "minUserLevel": 10 }""");
+        using var inraidBeforeDoc = JsonDocument.Parse("""{ "saveLoot": true }""");
+
+        var configsBefore = new Dictionary<string, JsonElement>(snapBefore.Configs, StringComparer.Ordinal)
+        {
+            ["ragfair.json"] = ragfairBeforeDoc.RootElement.Clone(),
+            ["inraid.json"] = inraidBeforeDoc.RootElement.Clone(),
+        };
+        var configsAfter = new Dictionary<string, JsonElement>(snapBefore.Configs, StringComparer.Ordinal)
+        {
+            ["ragfair.json"] = ragfairAfterDoc.RootElement.Clone(),
+            // inraid.json intentionally removed in after!
+        };
+
+        var before = snapBefore with
+        {
+            Locales = locales,
+            Traders = tradersBefore,
+            Hideout = snapBefore.Hideout with { Areas = areasBefore },
+            Configs = configsBefore,
+        };
+        var after = before with
+        {
+            Traders = tradersAfter,
+            Hideout = snapBefore.Hideout with { Areas = areasAfter },
+            Configs = configsAfter,
+        };
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_wave1_e2e_{Guid.NewGuid():N}");
+        var modRoot = Path.Combine(tempRoot, "mod");
+        Directory.CreateDirectory(Path.Combine(modRoot, "src"));
+        try
+        {
+            var tsFile = Path.Combine(modRoot, "src", "index.ts");
+            File.WriteAllText(
+                tsFile,
+                """
+                export function preSptLoad() {
+                    _ = ConfigTypes.IN_RAID;
+                    _ = Traders.LIGHTHOUSEKEEPER;
+                    _ = Traders.BTR;
+                    _ = HideoutAreas.WORKBENCH;
+                    _ = HideoutAreas.CHRISTMAS_TREE;
+                    _ = HideoutAreas.NOTSET;
+                    _ = BaseClasses.UBGL;
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var csFile = Path.Combine(modRoot, "src", "ServerMod.cs");
+            File.WriteAllText(
+                csFile,
+                """
+                using SPTarkov.Server.Core.Models.Enums;
+                using SPTarkov.Server.Core.Models.Enums.Hideout;
+                using SPTarkov.Server.Core.Models.Spt.Config;
+
+                namespace TestMod;
+
+                public sealed class SVMConfig { }
+
+                public sealed class ServerMod(RagfairConfig ragfairConfig, SVMConfig svmcfg)
+                {
+                    public void OnLoad()
+                    {
+                        _ = Traders.PRAPOR;
+                        _ = HideoutAreas.WaterCloset;
+                        _ = HideoutAreas.ChristmasIllumination;
+                        _ = HideoutAreas.NotSet;
+                        _ = ItemTpl.MONEY_ROUBLES;
+                        _ = QuestTpl.DEBUT;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 1. Profile-free run (profile is null): auto-evaluates ragfair.json + inraid.json and resolves Traders + HideoutAreas
+            var freeOptions = new DiffOptions
+            {
+                ScanDirs = [modRoot],
+                ImpactOnly = true,
+            };
+            var freeReport = SptDiffEngine.Diff(before, after, freeOptions);
+            Assert.NotNull(freeReport.Impact);
+            var freeImpact = freeReport.Impact!;
+
+            // 5 distinct resolved entity IDs: Prapor, Lightkeeper, BTR, Workbench, Lavatory (0 BrokenIds!)
+            Assert.Equal(5, freeImpact.DistinctReferencedIdCount);
+            Assert.Equal(5, freeImpact.VerifiedIdCount);
+            Assert.DoesNotContain(freeImpact.Alerts, static a => a.Kind == ImpactAlertKind.BrokenId);
+
+            var lightkeeperVerified = Assert.Single(freeImpact.VerifiedIds, v => v.Id == lightkeeperId);
+            Assert.Equal("Trader", lightkeeperVerified.EntityKind);
+            Assert.Equal("Lightkeeper", lightkeeperVerified.DisplayName);
+            Assert.Equal(3, Assert.Single(lightkeeperVerified.Provenance).Line);
+
+            var praporAlert = Assert.Single(freeImpact.Alerts, a => a.Target == TestSptDataBuilder.TraderPraporId.Value);
+            Assert.Equal(ImpactAlertKind.Modified, praporAlert.Kind);
+            Assert.Equal("Trader", praporAlert.EntityKind);
+            Assert.Equal(13, Assert.Single(praporAlert.Provenance).Line);
+
+            var lavatoryAlert = Assert.Single(freeImpact.Alerts, a => a.Target == lavatoryAreaId.Value);
+            Assert.Equal(ImpactAlertKind.Modified, lavatoryAlert.Kind);
+            Assert.Equal("HideoutArea", lavatoryAlert.EntityKind);
+            Assert.Equal("Lavatory", lavatoryAlert.DisplayName);
+            Assert.Equal(14, Assert.Single(lavatoryAlert.Provenance).Line);
+
+            var ragfairAlert = Assert.Single(freeImpact.Alerts, a => a.Target == "ragfair.json");
+            Assert.Equal(ImpactAlertKind.Modified, ragfairAlert.Kind);
+            Assert.Equal("Config", ragfairAlert.EntityKind);
+            Assert.Equal(9, Assert.Single(ragfairAlert.Provenance).Line);
+
+            var inraidAlert = Assert.Single(freeImpact.Alerts, a => a.Target == "inraid.json");
+            Assert.Equal(ImpactAlertKind.Removed, inraidAlert.Kind);
+            Assert.Equal("Config", inraidAlert.EntityKind);
+            Assert.Equal(2, Assert.Single(inraidAlert.Provenance).Line);
+
+            // ResolvedSymbolicSummary reports resolved Traders/HideoutAreas/ConfigTypes/SptConfig;
+            // SymbolicReferenceHint reports ONLY remaining unresolved ItemTpl/BaseClasses/QuestTpl (0 em-dashes!)
+            Assert.NotNull(freeImpact.ResolvedSymbolicSummary);
+            Assert.DoesNotContain("\u2014", freeImpact.ResolvedSymbolicSummary!, StringComparison.Ordinal);
+            Assert.Contains("Traders: 3", freeImpact.ResolvedSymbolicSummary!, StringComparison.Ordinal);
+            Assert.Contains("HideoutAreas: 2", freeImpact.ResolvedSymbolicSummary!, StringComparison.Ordinal);
+            Assert.Contains("inraid.json", freeImpact.ResolvedSymbolicSummary!, StringComparison.Ordinal);
+            Assert.Contains("ragfair.json", freeImpact.ResolvedSymbolicSummary!, StringComparison.Ordinal);
+
+            Assert.NotNull(freeImpact.SymbolicReferenceHint);
+            Assert.DoesNotContain("\u2014", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("ItemTpl: 1", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("BaseClasses: 1", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("QuestTpl: 1", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("watchedParents (Launcher)", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.DoesNotContain("Traders:", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.DoesNotContain("HideoutAreas:", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.DoesNotContain("ConfigTypes:", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.DoesNotContain("SptConfig:", freeImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+
+            // Snapshot round-trip parity (snap <-> snap matches in-memory loaded snapshots byte-for-byte)
+            var beforeSnapPath = Path.Combine(tempRoot, "before.v2.json.gz");
+            var afterSnapPath = Path.Combine(tempRoot, "after.v2.json.gz");
+            SptDataDiff.Core.Serialization.SnapshotCodec.Save(before, beforeSnapPath);
+            SptDataDiff.Core.Serialization.SnapshotCodec.Save(after, afterSnapPath);
+            var reloadedReport = SptDiffEngine.Diff(
+                SptDataDiff.Core.Serialization.SnapshotCodec.Load(beforeSnapPath),
+                SptDataDiff.Core.Serialization.SnapshotCodec.Load(afterSnapPath),
+                freeOptions);
+            Assert.Equal(JsonDiffRenderer.Render(freeReport), JsonDiffRenderer.Render(reloadedReport));
+            Assert.Equal(MarkdownDiffRenderer.Render(freeReport), MarkdownDiffRenderer.Render(reloadedReport));
+
+            // 2. WatchProfile run (profile is not null):
+            // - IgnoredIds suppresses resolved BTR trader and Lavatory hideout area
+            // - WatchedConfigs: [] disables profile-free auto-config alerts (WatchProfile is sole source of truth!)
+            var profile = new WatchProfile(
+                SchemaVersion: 2,
+                ScanDirs: [modRoot],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [],
+                WatchedProps: [],
+                WatchedConfigs: [],
+                IgnoredIds: [btrId.Value, lavatoryAreaId.Value]);
+
+            var profileReport = SptDiffEngine.Diff(before, after, new DiffOptions
+            {
+                WatchProfile = profile,
+                ImpactOnly = true,
+            });
+            var profileImpact = profileReport.Impact!;
+
+            Assert.Equal(3, profileImpact.DistinctReferencedIdCount); // Prapor, Lightkeeper, Workbench
+            Assert.Equal(3, profileImpact.VerifiedIdCount);
+            Assert.DoesNotContain(profileImpact.VerifiedIds, v => v.Id == btrId || v.Id == lavatoryAreaId);
+            Assert.DoesNotContain(profileImpact.Alerts, a => a.Target == lavatoryAreaId.Value);
+            Assert.DoesNotContain(profileImpact.Alerts, a => a.Target is "ragfair.json" or "inraid.json");
+            Assert.Single(profileImpact.Alerts, a => a.Target == TestSptDataBuilder.TraderPraporId.Value);
+
+            Assert.NotNull(profileImpact.SymbolicReferenceHint);
+            Assert.Contains("inraid.json", profileImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+            Assert.Contains("ragfair.json", profileImpact.SymbolicReferenceHint!, StringComparison.Ordinal);
+
+            // JSON schema purity: zero leaked [JsonIgnore] keys
+            var json = JsonDiffRenderer.Render(freeReport);
+            Assert.DoesNotContain("resolvedSymbolicSummary", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("symbolicReferenceHint", json, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

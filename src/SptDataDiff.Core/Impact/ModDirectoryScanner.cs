@@ -9,6 +9,11 @@ using SptDataDiff.Core.Models;
 
 namespace SptDataDiff.Core.Impact;
 
+public sealed record SymbolicReference(
+    string Family,
+    string Member,
+    SourceProvenance Provenance);
+
 public sealed record ModScanResult(
     int ScannedFileCount,
     IReadOnlyDictionary<MongoId, IReadOnlyList<SourceProvenance>> ReferencesById)
@@ -22,6 +27,11 @@ public sealed record ModScanResult(
     public IReadOnlyDictionary<string, int> SymbolicEnumCounts { get; init; } = FrozenDictionary<string, int>.Empty;
 
     public IReadOnlyList<string> SymbolicConfigFiles { get; init; } = [];
+
+    public IReadOnlyList<SymbolicReference> SymbolicReferences { get; init; } = [];
+
+    public IReadOnlyDictionary<string, IReadOnlyList<SourceProvenance>> SymbolicConfigProvenance { get; init; } =
+        FrozenDictionary<string, IReadOnlyList<SourceProvenance>>.Empty;
 }
 
 public static partial class ModDirectoryScanner
@@ -187,6 +197,8 @@ public static partial class ModDirectoryScanner
         var modDeclaredIds = new HashSet<MongoId>();
         var symbolicEnumCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var symbolicConfigFiles = new SortedSet<string>(StringComparer.Ordinal);
+        var symbolicConfigProvenance = new SortedDictionary<string, HashSet<(string File, int Line)>>(StringComparer.Ordinal);
+        var symbolicReferences = new List<SymbolicReference>();
         var scannedFileCount = 0;
         var skippedGeneratedCount = 0;
 
@@ -223,6 +235,8 @@ public static partial class ModDirectoryScanner
                 modDeclaredIds,
                 symbolicEnumCounts,
                 symbolicConfigFiles,
+                symbolicConfigProvenance,
+                symbolicReferences,
                 ref scannedFileCount,
                 ref skippedGeneratedCount);
         }
@@ -237,6 +251,21 @@ public static partial class ModDirectoryScanner
                 .ToArray();
         }
 
+        var frozenConfigProv = new SortedDictionary<string, IReadOnlyList<SourceProvenance>>(StringComparer.Ordinal);
+        foreach (var (cfgFile, locations) in symbolicConfigProvenance)
+        {
+            frozenConfigProv[cfgFile] = locations
+                .OrderBy(static x => x.File, StringComparer.Ordinal)
+                .ThenBy(static x => x.Line)
+                .Select(static x => new SourceProvenance(x.File, x.Line))
+                .ToArray();
+        }
+
+        var orderedSymbolicRefs = symbolicReferences
+            .OrderBy(static r => r.Provenance.Source, StringComparer.Ordinal)
+            .ThenBy(static r => r.Provenance.Line ?? 0)
+            .ToArray();
+
         return new ModScanResult(scannedFileCount, frozenRefs)
         {
             SkippedDllCount = visitedDlls.Count,
@@ -244,6 +273,8 @@ public static partial class ModDirectoryScanner
             ModDeclaredIds = modDeclaredIds.Count > 0 ? modDeclaredIds.ToFrozenSet() : FrozenSet<MongoId>.Empty,
             SymbolicEnumCounts = symbolicEnumCounts,
             SymbolicConfigFiles = [.. symbolicConfigFiles],
+            SymbolicReferences = orderedSymbolicRefs,
+            SymbolicConfigProvenance = frozenConfigProv,
         };
     }
 
@@ -261,6 +292,8 @@ public static partial class ModDirectoryScanner
         HashSet<MongoId> modDeclaredIds,
         SortedDictionary<string, int> symbolicEnumCounts,
         SortedSet<string> symbolicConfigFiles,
+        SortedDictionary<string, HashSet<(string File, int Line)>> symbolicConfigProvenance,
+        List<SymbolicReference> symbolicReferences,
         ref int scannedFileCount,
         ref int skippedGeneratedCount)
     {
@@ -295,7 +328,15 @@ public static partial class ModDirectoryScanner
                 continue;
             }
 
-            if (ScanSingleFile(canonicalFile, ext, refsById, modDeclaredIds, symbolicEnumCounts, symbolicConfigFiles))
+            if (ScanSingleFile(
+                    canonicalFile,
+                    ext,
+                    refsById,
+                    modDeclaredIds,
+                    symbolicEnumCounts,
+                    symbolicConfigFiles,
+                    symbolicConfigProvenance,
+                    symbolicReferences))
             {
                 scannedFileCount++;
             }
@@ -351,6 +392,8 @@ public static partial class ModDirectoryScanner
                 modDeclaredIds,
                 symbolicEnumCounts,
                 symbolicConfigFiles,
+                symbolicConfigProvenance,
+                symbolicReferences,
                 ref scannedFileCount,
                 ref skippedGeneratedCount);
         }
@@ -531,7 +574,9 @@ public static partial class ModDirectoryScanner
         SortedDictionary<MongoId, HashSet<(string File, int Line)>> refsById,
         HashSet<MongoId> modDeclaredIds,
         SortedDictionary<string, int> symbolicEnumCounts,
-        SortedSet<string> symbolicConfigFiles)
+        SortedSet<string> symbolicConfigFiles,
+        SortedDictionary<string, HashSet<(string File, int Line)>> symbolicConfigProvenance,
+        List<SymbolicReference> symbolicReferences)
     {
         var rawText = File.ReadAllText(fullFilePath, Encoding.UTF8);
         if (IsJsonExtension(extension) && InspectJsonFile(rawText, modDeclaredIds))
@@ -549,7 +594,14 @@ public static partial class ModDirectoryScanner
         var stripped = StripCommentsPreservingLines(rawText, extension);
         if (scanSymbols)
         {
-            CollectSymbolicReferences(stripped, symbolicEnumCounts, symbolicConfigFiles);
+            CollectSymbolicReferences(
+                fullFilePath,
+                extension,
+                stripped,
+                symbolicEnumCounts,
+                symbolicConfigFiles,
+                symbolicConfigProvenance,
+                symbolicReferences);
         }
 
         if (stripped.Length < MongoId.HexLength)
@@ -741,34 +793,720 @@ public static partial class ModDirectoryScanner
     }
 
     private static void CollectSymbolicReferences(
+        string fullFilePath,
+        string extension,
         string commentStrippedSource,
         SortedDictionary<string, int> symbolicEnumCounts,
-        SortedSet<string> symbolicConfigFiles)
+        SortedSet<string> symbolicConfigFiles,
+        SortedDictionary<string, HashSet<(string File, int Line)>> symbolicConfigProvenance,
+        List<SymbolicReference> symbolicReferences)
     {
-        foreach (Match match in SymbolicEnumRegex().Matches(commentStrippedSource))
+        var isCSharp = string.Equals(extension, ".cs", StringComparison.OrdinalIgnoreCase);
+        var fileHits = new List<(int Offset, int Line, string Family, string Member, string? ConfigFile)>();
+
+        var line = 1;
+        var cursor = 0;
+        foreach (Match match in SymbolicEnumCandidateRegex().Matches(commentStrippedSource))
         {
-            var enumName = match.Groups[1].Value;
-            symbolicEnumCounts[enumName] = symbolicEnumCounts.TryGetValue(enumName, out var existing)
+            AdvanceLineCursor(commentStrippedSource, ref cursor, match.Index, ref line);
+
+            var family = match.Groups[1].Value;
+            var member = match.Groups[2].Value;
+            if (!IsUpperSnakeCase(member))
+            {
+                if (!isCSharp
+                    || !string.Equals(family, "HideoutAreas", StringComparison.Ordinal)
+                    || !SymbolicSnapshotResolver.TryMapHideoutAreaType(member, out _)
+                    || !HasValidCSharpHideoutAreasContext(commentStrippedSource, match.Index, match.Index + match.Length))
+                {
+                    continue;
+                }
+            }
+
+            var cfgFile = string.Equals(family, "ConfigTypes", StringComparison.Ordinal)
+                ? SymbolicSnapshotResolver.MapConfigTypeFileName(member)
+                : null;
+            fileHits.Add((match.Index, line, family, member, cfgFile));
+        }
+
+        if (isCSharp)
+        {
+            var csCodeOnly = BlankPlainStringLiteralsPreservingLines(commentStrippedSource);
+            var hasSptConfigUsing = CSharpSptConfigUsingRegex().IsMatch(csCodeOnly);
+
+            var cfgLine = 1;
+            var cfgCursor = 0;
+            foreach (Match match in CSharpConfigTokenRegex().Matches(csCodeOnly))
+            {
+                AdvanceLineCursor(csCodeOnly, ref cfgCursor, match.Index, ref cfgLine);
+
+                var typeName = match.Groups[1].Value;
+                if (!SymbolicSnapshotResolver.TryMapCSharpConfigTypeFileName(typeName, out var cfgFile))
+                {
+                    continue;
+                }
+
+                var matchEnd = match.Index + match.Length;
+                if (IsFullyQualifiedSptConfigPrefix(csCodeOnly, match.Index)
+                    || (hasSptConfigUsing
+                        && IsValidUnqualifiedSptConfigReference(csCodeOnly, match.Index)
+                        && IsCSharpTypeUsageContext(csCodeOnly, match.Index, matchEnd)))
+                {
+                    fileHits.Add((match.Index, cfgLine, "SptConfig", typeName, cfgFile));
+                }
+            }
+        }
+
+        if (fileHits.Count == 0)
+        {
+            return;
+        }
+
+        fileHits.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
+
+        foreach (var hit in fileHits)
+        {
+            symbolicEnumCounts[hit.Family] = symbolicEnumCounts.TryGetValue(hit.Family, out var existing)
                 ? existing + 1
                 : 1;
+            symbolicReferences.Add(new SymbolicReference(hit.Family, hit.Member, new SourceProvenance(fullFilePath, hit.Line)));
 
-            if (string.Equals(enumName, "ConfigTypes", StringComparison.Ordinal))
+            if (hit.ConfigFile is { Length: > 0 } cfgFile)
             {
-                symbolicConfigFiles.Add(MapConfigTypeFileName(match.Groups[2].Value));
+                symbolicConfigFiles.Add(cfgFile);
+                if (!symbolicConfigProvenance.TryGetValue(cfgFile, out var provSet))
+                {
+                    provSet = [];
+                    symbolicConfigProvenance[cfgFile] = provSet;
+                }
+
+                provSet.Add((fullFilePath, hit.Line));
             }
         }
     }
 
-    private static string MapConfigTypeFileName(string member) =>
-        member switch
+    private static void AdvanceLineCursor(string source, ref int cursor, int targetIndex, ref int line)
+    {
+        for (var k = cursor; k < targetIndex; k++)
         {
-            "BTR" => "btrdelivery.json",
-            "SEASONAL_EVENT" => "seasonalevents.json",
-            _ => string.Concat(member.Replace("_", string.Empty, StringComparison.Ordinal).ToLowerInvariant(), ".json"),
-        };
+            if (source[k] == '\n')
+            {
+                line++;
+            }
+        }
 
-    [GeneratedRegex(@"\b(ItemTpl|BaseClasses|Traders|QuestTpl|HideoutAreas|ConfigTypes)\.([A-Z][A-Z0-9_]+)\b", RegexOptions.CultureInvariant)]
-    private static partial Regex SymbolicEnumRegex();
+        cursor = targetIndex;
+    }
+
+    private static bool IsUpperSnakeCase(string token)
+    {
+        if (token.Length < 2 || token[0] is < 'A' or > 'Z')
+        {
+            return false;
+        }
+
+        foreach (var ch in token)
+        {
+            if (ch is not ((>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static readonly FrozenSet<string> CSharpPostExpressionKeywords = new[]
+    {
+        "is",
+        "as",
+        "in",
+        "switch",
+        "with",
+        "and",
+        "or",
+        "when",
+        "where",
+        "select",
+        "group",
+        "into",
+        "orderby",
+        "join",
+        "let",
+        "equals",
+        "by",
+        "on",
+        "from",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static bool HasValidCSharpHideoutAreasContext(string source, int matchIndex, int matchEnd)
+    {
+        var nextNonWs = SkipForwardWhitespace(source, matchEnd);
+        if (nextNonWs < source.Length
+            && source[nextNonWs] == '='
+            && (nextNonWs + 1 >= source.Length || source[nextNonWs + 1] is not ('=' or '>')))
+        {
+            return false;
+        }
+
+        var idx = SkipBackwardWhitespace(source, matchIndex - 1);
+        if (idx < 0 || source[idx] != '.')
+        {
+            return true;
+        }
+
+        var prevToken = ReadBackwardIdentifier(source, SkipBackwardWhitespace(source, idx - 1));
+        return prevToken is "Hideout" or "Enums";
+    }
+
+    private static bool IsFullyQualifiedSptConfigPrefix(string source, int matchIndex)
+    {
+        const string NamespacePrefix = "SPTarkov.Server.Core.Models.Spt.Config.";
+        if (matchIndex < NamespacePrefix.Length)
+        {
+            return false;
+        }
+
+        var spanStart = matchIndex - NamespacePrefix.Length;
+        if (!source.AsSpan(spanStart, NamespacePrefix.Length).Equals(NamespacePrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return spanStart == 0 || !IsWordBoundaryBlocker(source[spanStart - 1]);
+    }
+
+    private static bool IsValidUnqualifiedSptConfigReference(string source, int matchIndex)
+    {
+        var prevNonWs = SkipBackwardWhitespace(source, matchIndex - 1);
+        if (prevNonWs < 0)
+        {
+            return true;
+        }
+
+        if (source[prevNonWs] == '.')
+        {
+            return false;
+        }
+
+        var prevKeyword = ReadBackwardIdentifier(source, prevNonWs);
+        return prevKeyword is not ("class" or "record" or "struct" or "interface" or "enum");
+    }
+
+    private static bool IsCSharpTypeUsageContext(string source, int matchIndex, int matchEnd)
+    {
+        var prevNonWs = SkipBackwardWhitespace(source, matchIndex - 1);
+        var nextNonWs = SkipForwardWhitespace(source, matchEnd);
+
+        // Optional nullable '?' or array '[]' suffix on a type reference (e.g. BtrDeliveryConfig? ExplicitBtr, BotConfig[] configs)
+        var afterTypeSuffix = nextNonWs;
+        if (afterTypeSuffix < source.Length && source[afterTypeSuffix] == '?')
+        {
+            afterTypeSuffix = SkipForwardWhitespace(source, afterTypeSuffix + 1);
+        }
+
+        while (afterTypeSuffix < source.Length && source[afterTypeSuffix] == '[')
+        {
+            var closeBracket = SkipForwardWhitespace(source, afterTypeSuffix + 1);
+            if (closeBracket >= source.Length || source[closeBracket] != ']')
+            {
+                break;
+            }
+
+            afterTypeSuffix = SkipForwardWhitespace(source, closeBracket + 1);
+        }
+
+        // 1. Followed by variable, parameter, field, property, or method identifier: RagfairConfig ragfairConfig
+        // Reject C# binary/query keywords that can follow an expression (e.g. "if (TraderConfig is not null)").
+        if (afterTypeSuffix < source.Length && IsIdentifierStart(source[afterTypeSuffix]))
+        {
+            var nextIdent = ReadForwardIdentifier(source, afterTypeSuffix);
+            if (!CSharpPostExpressionKeywords.Contains(nextIdent))
+            {
+                return true;
+            }
+        }
+
+        // 2. Generic type argument: GetConfig<RagfairConfig>() or Dictionary<string, RagfairConfig?>
+        if (prevNonWs >= 0
+            && source[prevNonWs] is '<' or ','
+            && afterTypeSuffix < source.Length
+            && source[afterTypeSuffix] is '>' or ',')
+        {
+            return true;
+        }
+
+        // 3. Parenthesized type expression: typeof(RagfairConfig), nameof(RagfairConfig), or (RagfairConfig)value
+        if (prevNonWs >= 0
+            && source[prevNonWs] == '('
+            && afterTypeSuffix < source.Length
+            && source[afterTypeSuffix] == ')')
+        {
+            return true;
+        }
+
+        // 4. Keyword or base-type context: new RagfairConfig(...), obj is RagfairConfig, obj as RagfairConfig, : RagfairConfig
+        if (prevNonWs >= 0)
+        {
+            if (source[prevNonWs] == ':')
+            {
+                return true;
+            }
+
+            var prevWord = ReadBackwardIdentifier(source, prevNonWs);
+            if (prevWord is "new" or "is" or "as")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int SkipForwardWhitespace(string source, int startIndex)
+    {
+        var i = startIndex;
+        while (i < source.Length && char.IsWhiteSpace(source[i]))
+        {
+            i++;
+        }
+
+        return i;
+    }
+
+    private static bool IsIdentifierStart(char ch) =>
+        char.IsAsciiLetter(ch) || ch is '_' or '@';
+
+    private static int SkipBackwardWhitespace(string source, int startIndex)
+    {
+        var i = startIndex;
+        while (i >= 0 && char.IsWhiteSpace(source[i]))
+        {
+            i--;
+        }
+
+        return i;
+    }
+
+    private static string ReadBackwardIdentifier(string source, int endIndex)
+    {
+        if (endIndex < 0 || !IsWordBoundaryBlocker(source[endIndex]))
+        {
+            return string.Empty;
+        }
+
+        var start = endIndex;
+        while (start > 0 && IsWordBoundaryBlocker(source[start - 1]))
+        {
+            start--;
+        }
+
+        return source[start..(endIndex + 1)];
+    }
+
+    private static string ReadForwardIdentifier(string source, int startIndex)
+    {
+        if (startIndex >= source.Length || !IsIdentifierStart(source[startIndex]))
+        {
+            return string.Empty;
+        }
+
+        var end = startIndex + 1;
+        while (end < source.Length && IsWordBoundaryBlocker(source[end]))
+        {
+            end++;
+        }
+
+        return source[startIndex..end];
+    }
+
+    private static string BlankPlainStringLiteralsPreservingLines(string commentStrippedCSharp)
+    {
+        var chars = commentStrippedCSharp.ToCharArray();
+        var len = chars.Length;
+        var i = 0;
+
+        while (i < len)
+        {
+            var c = chars[i];
+
+            // 1. Raw string literal """ ... """ or interpolated $$$""" ... """
+            if (c == '"' && i + 2 < len && chars[i + 1] == '"' && chars[i + 2] == '"')
+            {
+                var dollarCount = CountPrecedingDollars(chars, i);
+                var quoteCount = 3;
+                while (i + quoteCount < len && chars[i + quoteCount] == '"')
+                {
+                    quoteCount++;
+                }
+
+                if (dollarCount == 0)
+                {
+                    var start = i;
+                    i += quoteCount;
+                    while (i < len)
+                    {
+                        if (chars[i] == '"')
+                        {
+                            var closeCount = 1;
+                            while (i + closeCount < len && chars[i + closeCount] == '"')
+                            {
+                                closeCount++;
+                            }
+
+                            i += closeCount;
+                            if (closeCount >= quoteCount)
+                            {
+                                break;
+                            }
+
+                            continue;
+                        }
+
+                        i++;
+                    }
+
+                    BlankRangePreservingLines(chars, start, i);
+                }
+                else
+                {
+                    BlankRangePreservingLines(chars, i - dollarCount, i + quoteCount);
+                    i += quoteCount;
+                    var braceDepth = 0;
+                    while (i < len)
+                    {
+                        if (braceDepth == 0)
+                        {
+                            if (chars[i] == '"')
+                            {
+                                var closeCount = 1;
+                                while (i + closeCount < len && chars[i + closeCount] == '"')
+                                {
+                                    closeCount++;
+                                }
+
+                                BlankRangePreservingLines(chars, i, i + closeCount);
+                                i += closeCount;
+                                if (closeCount >= quoteCount)
+                                {
+                                    break;
+                                }
+
+                                continue;
+                            }
+
+                            if (chars[i] == '{')
+                            {
+                                var openBraces = 1;
+                                while (i + openBraces < len && chars[i + openBraces] == '{')
+                                {
+                                    openBraces++;
+                                }
+
+                                if (openBraces >= dollarCount)
+                                {
+                                    // Keep the hole opener brace; blank any literal prefix braces
+                                    BlankRangePreservingLines(chars, i, i + openBraces - dollarCount);
+                                    i += openBraces;
+                                    braceDepth = 1;
+                                    continue;
+                                }
+
+                                BlankRangePreservingLines(chars, i, i + openBraces);
+                                i += openBraces;
+                                continue;
+                            }
+
+                            BlankCharPreservingNewline(chars, i);
+                            i++;
+                        }
+                        else
+                        {
+                            if (chars[i] == '{')
+                            {
+                                braceDepth++;
+                            }
+                            else if (chars[i] == '}')
+                            {
+                                braceDepth--;
+                            }
+
+                            i++;
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            // 2. Verbatim @"..." or interpolated-verbatim @$"..." / $@"..."
+            if (c == '@'
+                && ((i + 1 < len && chars[i + 1] == '"')
+                    || (i + 2 < len && chars[i + 1] == '$' && chars[i + 2] == '"')))
+            {
+                var hasTrailingDollar = chars[i + 1] == '$';
+                var hasLeadingDollar = i > 0 && chars[i - 1] == '$';
+                var isInterpolated = hasTrailingDollar || hasLeadingDollar;
+                var prefixStart = hasLeadingDollar ? i - 1 : i;
+                var bodyStart = i + (hasTrailingDollar ? 3 : 2);
+
+                if (!isInterpolated)
+                {
+                    i = bodyStart;
+                    while (i < len)
+                    {
+                        if (chars[i] == '"')
+                        {
+                            if (i + 1 < len && chars[i + 1] == '"')
+                            {
+                                i += 2;
+                                continue;
+                            }
+
+                            i++;
+                            break;
+                        }
+
+                        i++;
+                    }
+
+                    BlankRangePreservingLines(chars, prefixStart, i);
+                }
+                else
+                {
+                    BlankRangePreservingLines(chars, prefixStart, bodyStart);
+                    i = bodyStart;
+                    var braceDepth = 0;
+                    while (i < len)
+                    {
+                        if (braceDepth == 0)
+                        {
+                            if (chars[i] == '"')
+                            {
+                                if (i + 1 < len && chars[i + 1] == '"')
+                                {
+                                    chars[i] = ' ';
+                                    chars[i + 1] = ' ';
+                                    i += 2;
+                                    continue;
+                                }
+
+                                chars[i] = ' ';
+                                i++;
+                                break;
+                            }
+
+                            if (chars[i] == '{')
+                            {
+                                if (i + 1 < len && chars[i + 1] == '{')
+                                {
+                                    chars[i] = ' ';
+                                    chars[i + 1] = ' ';
+                                    i += 2;
+                                    continue;
+                                }
+
+                                braceDepth = 1;
+                                i++;
+                                continue;
+                            }
+
+                            BlankCharPreservingNewline(chars, i);
+                            i++;
+                        }
+                        else
+                        {
+                            if (chars[i] == '{')
+                            {
+                                braceDepth++;
+                            }
+                            else if (chars[i] == '}')
+                            {
+                                braceDepth--;
+                            }
+
+                            i++;
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            // 3. Regular "..." or '...' or interpolated $"..."
+            if (c is '"' or '\'')
+            {
+                var isInterpolated = c == '"' && i > 0 && chars[i - 1] == '$';
+                var quote = c;
+                if (!isInterpolated)
+                {
+                    var start = i;
+                    i++;
+                    while (i < len)
+                    {
+                        if (chars[i] == '\\' && i + 1 < len)
+                        {
+                            i += 2;
+                            continue;
+                        }
+
+                        if (chars[i] == quote || chars[i] == '\n')
+                        {
+                            if (chars[i] == quote)
+                            {
+                                i++;
+                            }
+
+                            break;
+                        }
+
+                        i++;
+                    }
+
+                    BlankRangePreservingLines(chars, start, i);
+                }
+                else
+                {
+                    chars[i - 1] = ' ';
+                    chars[i] = ' ';
+                    i++;
+                    var braceDepth = 0;
+                    while (i < len)
+                    {
+                        if (braceDepth == 0)
+                        {
+                            if (chars[i] == '\\' && i + 1 < len)
+                            {
+                                BlankCharPreservingNewline(chars, i);
+                                BlankCharPreservingNewline(chars, i + 1);
+                                i += 2;
+                                continue;
+                            }
+
+                            if (chars[i] == '{')
+                            {
+                                if (i + 1 < len && chars[i + 1] == '{')
+                                {
+                                    chars[i] = ' ';
+                                    chars[i + 1] = ' ';
+                                    i += 2;
+                                    continue;
+                                }
+
+                                braceDepth = 1;
+                                i++;
+                                continue;
+                            }
+
+                            if (chars[i] == '"' || chars[i] == '\n')
+                            {
+                                if (chars[i] == '"')
+                                {
+                                    chars[i] = ' ';
+                                    i++;
+                                }
+
+                                break;
+                            }
+
+                            BlankCharPreservingNewline(chars, i);
+                            i++;
+                        }
+                        else
+                        {
+                            if (chars[i] == '"')
+                            {
+                                // Skip nested string literal inside interpolation hole (e.g. $"{(ok ? "WeatherConfig" : "none")}")
+                                var nestedStart = i;
+                                i++;
+                                while (i < len)
+                                {
+                                    if (chars[i] == '\\' && i + 1 < len)
+                                    {
+                                        i += 2;
+                                        continue;
+                                    }
+
+                                    if (chars[i] == '"' || chars[i] == '\n')
+                                    {
+                                        if (chars[i] == '"')
+                                        {
+                                            i++;
+                                        }
+
+                                        break;
+                                    }
+
+                                    i++;
+                                }
+
+                                BlankRangePreservingLines(chars, nestedStart, i);
+                                continue;
+                            }
+
+                            if (chars[i] == '{')
+                            {
+                                braceDepth++;
+                            }
+                            else if (chars[i] == '}')
+                            {
+                                braceDepth--;
+                            }
+
+                            i++;
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            i++;
+        }
+
+        return new string(chars);
+    }
+
+    private static int CountPrecedingDollars(char[] chars, int quoteIndex)
+    {
+        var count = 0;
+        var k = quoteIndex - 1;
+        while (k >= 0 && chars[k] == '$')
+        {
+            count++;
+            k--;
+        }
+
+        return count;
+    }
+
+    private static void BlankCharPreservingNewline(char[] chars, int index)
+    {
+        if (chars[index] != '\n' && chars[index] != '\r')
+        {
+            chars[index] = ' ';
+        }
+    }
+
+    private static void BlankRangePreservingLines(char[] chars, int start, int endExclusive)
+    {
+        for (var k = start; k < endExclusive; k++)
+        {
+            if (chars[k] != '\n' && chars[k] != '\r')
+            {
+                chars[k] = ' ';
+            }
+        }
+    }
+
+    [GeneratedRegex(@"\b(ItemTpl|BaseClasses|Traders|QuestTpl|HideoutAreas|ConfigTypes)\.([A-Z][A-Za-z0-9_]+)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex SymbolicEnumCandidateRegex();
+
+    [GeneratedRegex(@"(?:^|[;{}])\s*(?:global\s+)?using\s+(?:static\s+)?SPTarkov\.Server\.Core\.Models\.Spt\.Config\s*;", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex CSharpSptConfigUsingRegex();
+
+    [GeneratedRegex(@"\b([A-Z][A-Za-z0-9]*Config)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex CSharpConfigTokenRegex();
 
     private static bool AllPropertiesAllowed(JsonElement root, FrozenSet<string> allowed)
     {

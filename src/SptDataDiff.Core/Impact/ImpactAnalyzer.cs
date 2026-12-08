@@ -20,16 +20,6 @@ public static class ImpactAnalyzer
         "Cartridges",
     ];
 
-    private static readonly string[] CanonicalSymbolicEnumOrder =
-    [
-        "ItemTpl",
-        "BaseClasses",
-        "Traders",
-        "QuestTpl",
-        "HideoutAreas",
-        "ConfigTypes",
-    ];
-
     public static ImpactReport Analyze(
         UnslicedDiffState unslicedState,
         DiffOptions options)
@@ -92,11 +82,30 @@ public static class ImpactAnalyzer
             excludeDirsOverride: profile?.ExcludeDirs,
             excludeFiles: excludeFiles);
 
-        // Merge scanned IDs + WatchProfile.WatchedIds
+        var symbolicResolution = SymbolicSnapshotResolver.Resolve(
+            scanResult,
+            unslicedState.Before,
+            unslicedState.After,
+            profile,
+            ignoredSet,
+            unslicedState.CombinedHierarchy);
+
+        // Merge scanned IDs + resolved symbolic Trader/HideoutArea IDs + WatchProfile.WatchedIds
         var combinedRefs = new SortedDictionary<MongoId, List<SourceProvenance>>();
         foreach (var (id, provs) in scanResult.ReferencesById)
         {
             combinedRefs[id] = [.. provs];
+        }
+
+        foreach (var (id, provs) in symbolicResolution.ResolvedEntityProvenance)
+        {
+            if (!combinedRefs.TryGetValue(id, out var list))
+            {
+                list = [];
+                combinedRefs[id] = list;
+            }
+
+            list.AddRange(provs);
         }
 
         var profileProvenanceSource = profile?.SourcePath is { Length: > 0 } sp
@@ -262,6 +271,13 @@ public static class ImpactAnalyzer
                 watchProv,
                 alerts);
         }
+        else if (symbolicResolution.AutoEvaluatedConfigs.Count > 0)
+        {
+            EvaluateAutoDetectedConfigs(
+                unslicedState,
+                symbolicResolution.AutoEvaluatedConfigs,
+                alerts);
+        }
 
         foreach (var (reparentedId, rep) in reparentedById)
         {
@@ -292,51 +308,65 @@ public static class ImpactAnalyzer
             SkippedDllCount = scanResult.SkippedDllCount,
             SkippedGeneratedFileCount = scanResult.SkippedGeneratedFileCount,
             SuppressedModDeclaredIdCount = suppressedModDeclaredIdCount,
-            SymbolicReferenceHint = FormatSymbolicReferenceHint(scanResult.SymbolicEnumCounts, scanResult.SymbolicConfigFiles),
+            ResolvedSymbolicSummary = symbolicResolution.ResolvedSymbolicSummary,
+            SymbolicReferenceHint = symbolicResolution.UnresolvedSymbolicHint,
         };
     }
 
-    private static string? FormatSymbolicReferenceHint(
-        IReadOnlyDictionary<string, int> symbolicEnumCounts,
-        IReadOnlyList<string> symbolicConfigFiles)
+    private static void EvaluateAutoDetectedConfigs(
+        UnslicedDiffState state,
+        IReadOnlyDictionary<string, IReadOnlyList<SourceProvenance>> autoConfigs,
+        List<ImpactAlert> alerts)
     {
-        if (symbolicEnumCounts.Count == 0)
+        foreach (var (configFileName, rawProvenance) in autoConfigs)
         {
-            return null;
-        }
-
-        var total = 0;
-        var parts = new List<string>(symbolicEnumCounts.Count);
-        foreach (var enumName in CanonicalSymbolicEnumOrder)
-        {
-            if (symbolicEnumCounts.TryGetValue(enumName, out var count) && count > 0)
+            var inBeforeFile = TryFindConfig(state.Before.Configs, configFileName, out var beforeFileName, out _);
+            var inAfterFile = TryFindConfig(state.After.Configs, configFileName, out var afterFileName, out _);
+            if (!inBeforeFile && !inAfterFile)
             {
-                total += count;
-                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{enumName}: {count}"));
+                continue;
+            }
+
+            var provenance = NormalizeProvenance(rawProvenance);
+            if (inBeforeFile && !inAfterFile)
+            {
+                alerts.Add(new ImpactAlert(
+                    Kind: ImpactAlertKind.Removed,
+                    Target: beforeFileName,
+                    EntityKind: "Config",
+                    DisplayName: beforeFileName,
+                    Provenance: provenance,
+                    Details: [$"Watched config file '{beforeFileName}' was removed."]));
+                continue;
+            }
+
+            var resolvedFileName = afterFileName;
+            if (state.Configs.AddedFiles.Contains(resolvedFileName, StringComparer.Ordinal))
+            {
+                alerts.Add(new ImpactAlert(
+                    Kind: ImpactAlertKind.Modified,
+                    Target: resolvedFileName,
+                    EntityKind: "Config",
+                    DisplayName: resolvedFileName,
+                    Provenance: provenance,
+                    Details: [$"Watched config file '{resolvedFileName}' was added."]));
+            }
+            else
+            {
+                var fileDiff = state.Configs.ModifiedFiles.FirstOrDefault(
+                    f => string.Equals(f.FileName, resolvedFileName, StringComparison.Ordinal));
+                if (fileDiff is not null)
+                {
+                    alerts.Add(new ImpactAlert(
+                        Kind: ImpactAlertKind.Modified,
+                        Target: resolvedFileName,
+                        EntityKind: "Config",
+                        DisplayName: resolvedFileName,
+                        Provenance: provenance,
+                        Details: FormatCappedJsonChanges($"configs ({resolvedFileName})", fileDiff.Changes)));
+                }
             }
         }
-
-        foreach (var (enumName, count) in symbolicEnumCounts)
-        {
-            if (count > 0 && Array.IndexOf(CanonicalSymbolicEnumOrder, enumName) < 0)
-            {
-                total += count;
-                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{enumName}: {count}"));
-            }
-        }
-
-        if (total == 0)
-        {
-            return null;
-        }
-
-        var configClause = symbolicConfigFiles.Count > 0
-            ? $"watchedConfigs ({string.Join(", ", symbolicConfigFiles)}), watchedParents, or watchedIds"
-            : "watchedParents, watchedConfigs, or watchedIds";
-
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"Detected {total} symbolic SPT enum reference(s) ({string.Join(", ", parts)}) in source files. Symbolic enums are not resolved to 24-hex MongoIds; add {configClause} in mod.watch.jsonc to track those targets.");
     }
 
     internal static HashSet<MongoId> ValidateAndBuildIgnoredSet(WatchProfile? profile)
@@ -412,8 +442,8 @@ public static class ImpactAnalyzer
                 continue;
             }
 
-            var bSub = beforeHierarchy.ResolveSubtree(parentQuery);
-            var aSub = afterHierarchy.ResolveSubtree(parentQuery);
+            var bSub = beforeHierarchy.ResolveSubtree(roots);
+            var aSub = afterHierarchy.ResolveSubtree(roots);
             watchedSubtreeUnion.UnionWith(bSub);
             watchedSubtreeUnion.UnionWith(aSub);
 
@@ -751,7 +781,7 @@ public static class ImpactAnalyzer
             _ => 5,
         };
 
-    private static string NormalizeWatchedConfigFile(string rawFile)
+    internal static string NormalizeWatchedConfigFile(string rawFile)
     {
         var normalized = rawFile.Trim().Replace('\\', '/');
         while (normalized.StartsWith("./", StringComparison.Ordinal))
@@ -3517,7 +3547,7 @@ public static class ImpactAnalyzer
         }
     }
 
-    private static SourceProvenance[] NormalizeProvenance(List<SourceProvenance> raw) =>
+    private static SourceProvenance[] NormalizeProvenance(IEnumerable<SourceProvenance> raw) =>
         raw.Distinct()
             .OrderBy(static p => p.Source, StringComparer.Ordinal)
             .ThenBy(static p => p.Line ?? int.MaxValue)

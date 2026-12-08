@@ -2333,4 +2333,195 @@ public sealed class RenderingAndSchemaTests
             Bots: bots,
             Impact: impact);
     }
+
+    [Fact]
+    public void ResolvedSymbolicSummary_Renders_In_Markdown_And_Cli_OutputSummary_Without_Leaking_Into_JsonSchema()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        // Mutate item.json in afterDir so profile-free ConfigTypes.ITEM triggers a real Modified config alert
+        File.WriteAllText(
+            Path.Combine(afterDir, "configs", "item.json"),
+            $$"""{ "blacklist": ["{{TestSptDataBuilder.ConfigBannedItemId}}", "{{TestSptDataBuilder.Dorm206KeyId}}"] }""",
+            new UTF8Encoding(false));
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_render_sym_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(modDir, "src", "mod.ts"),
+                """
+                export function load() {
+                    _ = Traders.PRAPOR;
+                    _ = HideoutAreas.WORKBENCH;
+                    _ = ConfigTypes.ITEM;
+                    _ = ItemTpl.MONEY_ROUBLES;
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var mdOutPath = Path.Combine(tempRoot, "report.md");
+            using var mdStdout = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            using var mdStderr = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            var mdExit = SptDataDiff.Cli.Program.Run(
+                ["check", beforeDir, afterDir, modDir, "-o", mdOutPath, "--exit-code"],
+                mdStdout,
+                mdStderr,
+                tempRoot);
+
+            Assert.Equal(1, mdExit);
+            Assert.Empty(mdStderr.ToString());
+            var summary = mdStdout.ToString();
+            Assert.Contains("2/2 ID(s) verified, 1 alert(s).", summary, StringComparison.Ordinal);
+            Assert.Contains("Note: Resolved 3 symbolic SPT reference(s) against snapshots", summary, StringComparison.Ordinal);
+            Assert.Contains("Hint:", summary, StringComparison.Ordinal);
+            Assert.Contains("ItemTpl: 1", summary, StringComparison.Ordinal);
+
+            var markdown = File.ReadAllText(mdOutPath, Encoding.UTF8);
+            Assert.DoesNotContain("\r\n", markdown, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u2014", markdown, StringComparison.Ordinal);
+            Assert.Contains("- **Note:** Resolved 3 symbolic SPT reference(s) against snapshots", markdown, StringComparison.Ordinal);
+            Assert.Contains("- **[Modified]** `item.json`", markdown, StringComparison.Ordinal);
+
+            var jsonOutPath = Path.Combine(tempRoot, "report.json");
+            using var jsonStdout = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            using var jsonStderr = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            var jsonExit = SptDataDiff.Cli.Program.Run(
+                ["check", beforeDir, afterDir, modDir, "-f", "json", "-o", jsonOutPath],
+                jsonStdout,
+                jsonStderr,
+                tempRoot);
+
+            Assert.Equal(0, jsonExit);
+            Assert.Empty(jsonStderr.ToString());
+            var json = File.ReadAllText(jsonOutPath, Encoding.UTF8);
+            Assert.DoesNotContain("resolvedSymbolicSummary", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("symbolicReferenceHint", json, StringComparison.OrdinalIgnoreCase);
+
+            var pwshExe = ResolvePwshExecutable();
+            if (pwshExe is not null)
+            {
+                var schemaPath = Path.Combine(GetRepoRoot(), "schemas", "diff-report.v2.schema.json");
+                Assert.True(
+                    RunPwshTestJson(pwshExe, json, schemaPath, out var schemaErr),
+                    $"JSON report failed diff-report.v2.schema.json validation: {schemaErr}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Init_Detect_With_From_Sanitizes_Jsonc_Comments_Preserves_Plain_Init_Golden_Parity_And_Validates_Against_WatchProfileV2_Schema()
+    {
+        var repoRoot = GetRepoRoot();
+        var goldenExamplePath = Path.Combine(repoRoot, "examples", "mod.watch.jsonc");
+        var watchSchemaPath = Path.Combine(repoRoot, "schemas", "watch-profile.v2.schema.json");
+        var goldenBytes = File.ReadAllBytes(goldenExamplePath);
+
+        using var builder = new TestSptDataBuilder();
+        var sptDir = builder.BuildDefaultDataset();
+
+        // Inject a multiline locale label on hideout_area_10_name to verify single-line JSONC comment sanitization
+        var enLocalePath = Path.Combine(sptDir, "database", "locales", "global", "en.json");
+        var enLocaleText = File.ReadAllText(enLocalePath, Encoding.UTF8)
+            .Replace("\"Workbench\"", "\"Workbench\\r\\nStation\"", StringComparison.Ordinal);
+        File.WriteAllText(enLocalePath, enLocaleText, new UTF8Encoding(false));
+
+        var tempModDir = Path.Combine(Path.GetTempPath(), $"spt_smart_init_schema_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tempModDir, "src"));
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempModDir, "package.json"),
+                "{ \"name\": \"schema-smart-init-test\" }\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                Path.Combine(tempModDir, "src", "mod.ts"),
+                """
+                export function load(): void {
+                    _ = Traders.PRAPOR;
+                    _ = HideoutAreas.WORKBENCH;
+                    _ = BaseClasses.ITEM;
+                    _ = BaseClasses.KEY;
+                    _ = ConfigTypes.ITEM;
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 1. Plain `init .` on a populated mod folder remains 100% byte-identical to examples/mod.watch.jsonc
+            using (var plainOut = new StringWriter())
+            using (var plainErr = new StringWriter())
+            {
+                var plainExit = Program.Run(["init", "."], plainOut, plainErr, tempModDir);
+                Assert.Equal(0, plainExit);
+                Assert.Empty(plainErr.ToString());
+                var plainBytes = File.ReadAllBytes(Path.Combine(tempModDir, "mod.watch.jsonc"));
+                Assert.Equal(goldenBytes, plainBytes);
+            }
+
+            // 2. `init . --detect --from <sptDir> --force` emits valid JSONC without BOM, \r\n, trailing commas, or broken line comments
+            using (var detOut = new StringWriter())
+            using (var detErr = new StringWriter())
+            {
+                var detExit = Program.Run(["init", ".", "--detect", "--from", sptDir, "--force"], detOut, detErr, tempModDir);
+                Assert.Equal(0, detExit);
+                Assert.Empty(detErr.ToString());
+            }
+
+            var generatedPath = Path.Combine(tempModDir, "mod.watch.jsonc");
+            var generatedBytes = File.ReadAllBytes(generatedPath);
+            Assert.False(generatedBytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }), "Expected UTF-8 without BOM.");
+
+            var generatedText = Encoding.UTF8.GetString(generatedBytes);
+            Assert.DoesNotContain("\r\n", generatedText, StringComparison.Ordinal);
+            Assert.Contains("\"scanDirs\": [\"src\"]", generatedText, StringComparison.Ordinal);
+            Assert.Contains("\"watchedParents\": [\"Key\"]", generatedText, StringComparison.Ordinal);
+            Assert.Contains($"\"{TestSptDataBuilder.TraderPraporId}\", // Prapor\n", generatedText, StringComparison.Ordinal);
+            Assert.Contains($"\"{TestSptDataBuilder.HideoutAreaWorkbenchId}\" // Workbench Station\n", generatedText, StringComparison.Ordinal);
+            Assert.Contains("\"watchedConfigs\": [\"item.json\"]", generatedText, StringComparison.Ordinal);
+
+            var loaded = WatchProfileLoader.Load(generatedPath);
+            Assert.Equal(2, loaded.SchemaVersion);
+            Assert.Equal([Path.Combine(tempModDir, "src")], loaded.ScanDirs);
+            Assert.Equal(["Key"], loaded.WatchedParents);
+            Assert.Equal(
+                [TestSptDataBuilder.TraderPraporId.Value, TestSptDataBuilder.HideoutAreaWorkbenchId.Value],
+                loaded.WatchedIds);
+            Assert.Equal(["item.json"], loaded.WatchedConfigs);
+
+            string commentStrippedJson;
+            using (var strictJsoncDoc = JsonDocument.Parse(generatedText, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = false,
+            }))
+            {
+                commentStrippedJson = JsonSerializer.Serialize(strictJsoncDoc.RootElement);
+            }
+
+            var pwshExe = ResolvePwshExecutable();
+            Assert.NotNull(pwshExe);
+            Assert.True(
+                RunPwshTestJson(pwshExe!, commentStrippedJson, watchSchemaPath, out var watchSchemaErr),
+                $"Detected mod.watch.jsonc failed watch-profile.v2.schema.json validation: {watchSchemaErr}");
+        }
+        finally
+        {
+            if (Directory.Exists(tempModDir))
+            {
+                Directory.Delete(tempModDir, recursive: true);
+            }
+        }
+    }
 }

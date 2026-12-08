@@ -39,7 +39,9 @@ internal sealed record VersionCommand : ParsedCommand;
 internal sealed record InitCommand(
     string? ModDirectory,
     string? OutputPath,
-    bool Force) : ParsedCommand;
+    bool Force,
+    bool Detect = false,
+    string? FromPath = null) : ParsedCommand;
 
 internal sealed record SnapshotCommand(
     string SptDataDirectory,
@@ -129,6 +131,8 @@ internal static class CliOptionsParser
         var positionals = new List<string>(1);
         string? outputPath = null;
         var force = false;
+        var detect = false;
+        string? fromPath = null;
         var endOfOptions = false;
 
         for (var i = 1; i < args.Count; i++)
@@ -166,6 +170,21 @@ internal static class CliOptionsParser
                         force = ParseFlagBool(optName, inlineVal, topic);
                         break;
 
+                    case "--detect":
+                        detect = ParseFlagBool(optName, inlineVal, topic);
+                        break;
+
+                    case "--from":
+                    {
+                        if (fromPath is not null)
+                        {
+                            throw new CliUsageException("Duplicate '--from' option.", topic);
+                        }
+
+                        fromPath = RequireNonWhiteSpaceOptionValue(args, ref i, optName, inlineVal, topic);
+                        break;
+                    }
+
                     default:
                         throw new CliUsageException($"Unknown option '{optName}' for 'init'.", topic);
                 }
@@ -181,6 +200,11 @@ internal static class CliOptionsParser
             throw new CliUsageException($"Unexpected extra argument '{positionals[1]}' for 'init'.", topic);
         }
 
+        if (fromPath is not null && !detect)
+        {
+            throw new CliUsageException("Option '--from' requires '--detect'.", topic);
+        }
+
         string? modDirectory = null;
         if (positionals.Count == 1)
         {
@@ -192,7 +216,7 @@ internal static class CliOptionsParser
             modDirectory = positionals[0];
         }
 
-        return new InitCommand(modDirectory, outputPath, force);
+        return new InitCommand(modDirectory, outputPath, force, detect, fromPath);
     }
 
     private static ParsedCommand ParseSnapshot(IReadOnlyList<string> args)

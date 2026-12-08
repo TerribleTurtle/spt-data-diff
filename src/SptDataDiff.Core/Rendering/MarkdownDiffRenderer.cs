@@ -311,6 +311,11 @@ public static class MarkdownDiffRenderer
                 $"- **Note:** Suppressed {IntStr(impact.SuppressedModDeclaredIdCount)} mod-declared JSON self-ID(s) from `BrokenId` checks.");
         }
 
+        if (impact.ResolvedSymbolicSummary is { Length: > 0 } resolvedSymbolicSummary)
+        {
+            Line(sb, $"- **Note:** {EscapeInlineText(resolvedSymbolicSummary)}");
+        }
+
         if (impact.SymbolicReferenceHint is { Length: > 0 } symbolicHint)
         {
             Line(sb, $"- **Hint:** {EscapeInlineText(symbolicHint)}");
