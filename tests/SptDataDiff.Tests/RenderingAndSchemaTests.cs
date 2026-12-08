@@ -2575,4 +2575,72 @@ public sealed class RenderingAndSchemaTests
                 $"DiffReport JSON with WatchProfileWarning failed v2 schema validation: {schemaErr}");
         }
     }
+
+    [Fact]
+    public void Resolved_ItemTpl_And_QuestTpl_And_ZeroResolved_FailClosed_Hint_Render_Clean_Markdown_And_SchemaValid_V2_Json()
+    {
+        using var builder = new TestSptDataBuilder();
+        var sptDir = builder.BuildDefaultDataset();
+        var snap = SptDataLoader.LoadFromDirectory(sptDir);
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_render_wave2_{Guid.NewGuid():N}");
+        var resolvedModDir = Path.Combine(tempRoot, "resolved_mod");
+        var failClosedModDir = Path.Combine(tempRoot, "fail_closed_mod");
+        Directory.CreateDirectory(resolvedModDir);
+        Directory.CreateDirectory(failClosedModDir);
+
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(resolvedModDir, "mod.ts"),
+                "export const k = ItemTpl.KEY_DORM_206;\nexport const q = QuestTpl.DEBUT;\n",
+                new UTF8Encoding(false));
+
+            var resolvedReport = SptDiffEngine.Diff(snap, snap, new DiffOptions
+            {
+                ScanDirs = [resolvedModDir],
+                ImpactOnly = true,
+            });
+            var resolvedMd = MarkdownDiffRenderer.Render(resolvedReport, fullMarkdown: true);
+            Assert.DoesNotContain("\r\n", resolvedMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u2014", resolvedMd, StringComparison.Ordinal);
+            Assert.Contains("- **Note:** Resolved 2 symbolic SPT reference(s) against snapshots (ItemTpl: 1, QuestTpl: 1).", resolvedMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("- **Hint:**", resolvedMd, StringComparison.Ordinal);
+
+            File.WriteAllText(
+                Path.Combine(failClosedModDir, "mod.ts"),
+                "export const missingItem = ItemTpl.KEY_NONEXISTENT;\nexport const missingQuest = QuestTpl.NONEXISTENT_QUEST;\n",
+                new UTF8Encoding(false));
+
+            var failClosedReport = SptDiffEngine.Diff(snap, snap, new DiffOptions
+            {
+                ScanDirs = [failClosedModDir],
+                ImpactOnly = true,
+            });
+            var failClosedMd = MarkdownDiffRenderer.Render(failClosedReport);
+            Assert.DoesNotContain("\r\n", failClosedMd, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u2014", failClosedMd, StringComparison.Ordinal);
+            Assert.Contains(
+                "Detected 2 symbolic SPT enum reference(s) (ItemTpl: 1, QuestTpl: 1) in source files that could not be uniquely resolved against snapshots.",
+                failClosedMd,
+                StringComparison.Ordinal);
+
+            var resolvedJson = JsonDiffRenderer.Render(resolvedReport, indented: true);
+            var pwshExe = ResolvePwshExecutable();
+            if (pwshExe is not null)
+            {
+                var schemaPath = Path.Combine(GetRepoRoot(), "schemas", "diff-report.v2.schema.json");
+                Assert.True(
+                    RunPwshTestJson(pwshExe, resolvedJson, schemaPath, out var schemaErr),
+                    $"Resolved ItemTpl/QuestTpl DiffReport JSON failed v2 schema validation: {schemaErr}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

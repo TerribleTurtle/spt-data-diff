@@ -291,7 +291,7 @@ public sealed class LiveSptSmokeTests
             Assert.DoesNotContain("10000000000000000000dead", chkDefMd, StringComparison.Ordinal);
             Assert.DoesNotContain("10000000000000000000beef", chkDefMd, StringComparison.Ordinal);
             Assert.Contains("Suppressed 1 mod-declared self-ID(s) from `BrokenId` checks.", chkDefMd, StringComparison.Ordinal);
-            Assert.Contains("Detected 2 symbolic SPT enum reference(s)", chkDefMd, StringComparison.Ordinal);
+            Assert.Contains("Resolved 2 symbolic SPT reference(s) against snapshots (ItemTpl: 1, ConfigTypes: 1 [ragfair.json]).", chkDefMd, StringComparison.Ordinal);
             Assert.Contains("3 more [BrokenId] alert(s) omitted (pass `--full` to expand)", chkDefMd, StringComparison.Ordinal);
             Assert.Contains($"- **[Reparented]** `{reparentedId}`", chkDefMd, StringComparison.Ordinal);
             Assert.Contains("(+1 more)", chkDefMd, StringComparison.Ordinal);

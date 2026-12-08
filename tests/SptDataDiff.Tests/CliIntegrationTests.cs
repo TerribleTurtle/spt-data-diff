@@ -1425,6 +1425,91 @@ public sealed class CliIntegrationTests
         }
     }
 
+    [Fact]
+    public void Check_And_Diff_Resolve_Symbolic_QuestTpl_And_CategoryGated_ItemTpl_EndToEnd_And_Fail_Closed_On_Ambiguity()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        // Mutate Dorm206KeyId MaxUses in afterDir/database/templates/items.json so ItemTpl.KEY_DORM_ROOM_206 triggers [Modified]
+        var afterItemsPath = Path.Combine(afterDir, "database", "templates", "items.json");
+        var updatedAfterItems = File.ReadAllText(afterItemsPath, Encoding.UTF8)
+            .Replace("\"MaximumNumberOfUsage\": 40", "\"MaximumNumberOfUsage\": 25", StringComparison.Ordinal);
+        File.WriteAllText(afterItemsPath, updatedAfterItems, new UTF8Encoding(false));
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_wave2_sym_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(modDir, "src", "Mod.cs"),
+                """
+                namespace SymbolicPortMod;
+                public static class Mod
+                {
+                    public static void OnLoad()
+                    {
+                        _ = ItemTpl.KEY_DORM_ROOM_206;
+                        _ = QuestTpl.DEBUT;
+                        _ = ItemTpl.MONEY_ROUBLES; // No Money Node in synthetic dataset -> fails closed into Hint
+                        _ = QuestTpl.UNKNOWN_QUEST; // 0 matches -> fails closed into Hint
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var outMdPath = Path.Combine(tempRoot, "check-report.md");
+            var (chkExit, chkSummary, chkErr) = RunCli(
+                "check", beforeDir, afterDir, modDir, "-o", outMdPath, "--exit-code");
+
+            Assert.Equal(1, chkExit);
+            Assert.Empty(chkErr);
+            Assert.Contains("2/2 ID(s) verified, 1 alert(s).", chkSummary, StringComparison.Ordinal);
+            Assert.Contains("Note: Resolved 2 symbolic SPT reference(s) against snapshots (ItemTpl: 1, QuestTpl: 1).", chkSummary, StringComparison.Ordinal);
+            Assert.Contains("2 auto-resolved; 2 unresolved: ItemTpl: 1, QuestTpl: 1", chkSummary, StringComparison.Ordinal);
+
+            var mdText = File.ReadAllText(outMdPath, Encoding.UTF8);
+            Assert.Contains($"- **[Modified]** `{TestSptDataBuilder.Dorm206KeyId}`", mdText, StringComparison.Ordinal);
+            Assert.Contains("MaxUses: 40 -> 25", mdText, StringComparison.Ordinal);
+
+            // Ignoring Dorm206KeyId via mod.watch.jsonc suppresses the alert and exits 0
+            File.WriteAllText(
+                Path.Combine(modDir, "mod.watch.jsonc"),
+                $$"""
+                {
+                  "schemaVersion": 2,
+                  "scanDirs": ["src"],
+                  "ignoredIds": ["{{TestSptDataBuilder.Dorm206KeyId}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (ignoredExit, ignoredJson, ignoredErr) = RunCli(
+                "check", beforeDir, afterDir, modDir, "-f", "json", "--exit-code");
+            Assert.Equal(0, ignoredExit);
+            Assert.Empty(ignoredErr);
+            using var doc = JsonDocument.Parse(ignoredJson);
+            var impactEl = doc.RootElement.GetProperty("impact");
+            Assert.Equal(1, impactEl.GetProperty("distinctReferencedIdCount").GetInt32());
+            Assert.Equal(1, impactEl.GetProperty("verifiedIdCount").GetInt32());
+            Assert.Equal(0, impactEl.GetProperty("alerts").GetArrayLength());
+            Assert.Equal(
+                TestSptDataBuilder.QuestDebutId.Value,
+                impactEl.GetProperty("verifiedIds")[0].GetProperty("id").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static void CopyDirRecursive(string sourceDir, string destinationDir)
     {
         Directory.CreateDirectory(destinationDir);
