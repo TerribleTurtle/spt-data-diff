@@ -21,6 +21,7 @@ SARIF 2.1.0 and GitHub Actions CI annotations (`--format sarif|github`, single-p
   - Single-scan folder narrowing canonicalizes the mod root, recognizes `.mjs`/`.cjs`/`.mts`/`.cts` root tooling manifests, rejects root manifests with `MongoId` or symbolic provenance and late non-manifest root files, and preserves `1`–`4` active subdirectory narrowing and cross-drive `--out`.
   - Passes `TemplateHierarchy.FromSnapshots(snapshot, snapshot)` under `--from` to seed resolved `QuestTpl.*` (formatted via `SptNameResolver.GetQuestName`) and category-gated `ItemTpl.*` alongside `Traders.*` and `HideoutAreas.*` into `// <DisplayName>` `watchedIds`.
   - Added `ImpactAnalyzer.ContainsSnapshotCatalogId(SptSnapshot, MongoId)` across all 15 entity catalog domains (honoring canonicalized config ephemeral `_id` stripping) to emit unrecognized non-`ModDeclaredIds` 24-hex literals under `--from` as commented `// "<id>" // ...` candidate lines with `file:line` provenance inside `ignoredIds` (`0` active).
+- Added `docs/REFERENCE.md` for full CLI flags, alert tiers, symbolic resolution rules, watch-profile mechanics, and CI workflows, tightened `README.md` into a quickstart-first landing page targeting SPT 3.11-4.1 (with full GitHub links for NuGet.org and standalone release archives), and refreshed `SptDataDiff.Cli` NuGet `<Description>` and `<PackageTags>`.
 
 ### Fixed
 

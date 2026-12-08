@@ -1446,7 +1446,7 @@ public static class Program
 
     private static void WriteUsage(TextWriter writer, string? topic)
     {
-        writer.WriteLine($"spt-data-diff (schemaVersion: {SchemaConstants.CurrentSchemaVersion}) - SPT 3.11-5.0+ game-data diff & mod porting checker");
+        writer.WriteLine($"spt-data-diff (schemaVersion: {SchemaConstants.CurrentSchemaVersion}) - SPT 3.11-4.1 game-data diff & mod porting checker");
         writer.WriteLine("Usage:");
 
         if (string.Equals(topic, "overview", StringComparison.OrdinalIgnoreCase))
@@ -1541,7 +1541,7 @@ public static class Program
         writer.WriteLine("  spt-data-diff snapshot <spt-data-dir> <out.json.gz>");
         writer.WriteLine("  spt-data-diff snapshot <spt-data-dir> -o|--out <out.json.gz>");
         writer.WriteLine();
-        writer.WriteLine("Snapshot options (<spt-data-dir> auto-resolves SPT 3.11-5.0+ install roots, SPT_Data, SPT_Data/Server, and database/):");
+        writer.WriteLine("Snapshot options (<spt-data-dir> auto-resolves SPT 3.11-4.1 install roots, SPT_Data, SPT_Data/Server, and database/):");
         writer.WriteLine("  -o, --out <out.json.gz>          Output compressed snapshot path (alternative to positional <out.json.gz>)");
     }
 
@@ -1558,7 +1558,7 @@ public static class Program
 
     private static void WriteDiffUsage(TextWriter writer)
     {
-        writer.WriteLine("Diff options (<before> and <after> accept SPT 3.11-5.0+ install/SPT_Data dirs or .json.gz snapshots):");
+        writer.WriteLine("Diff options (<before> and <after> accept SPT 3.11-4.1 install/SPT_Data dirs or .json.gz snapshots):");
         writer.WriteLine("  -f, --format <markdown|md|json|sarif|github>  Output format (default: markdown; sarif/github require --watch or --scan-dir)");
         writer.WriteLine("  -o, --out <file>                              Write report to file and print a concise summary to stdout");
         writer.WriteLine("      --sarif <file>                            Write SARIF 2.1.0 report to file in the same pass (requires --watch or --scan-dir)");

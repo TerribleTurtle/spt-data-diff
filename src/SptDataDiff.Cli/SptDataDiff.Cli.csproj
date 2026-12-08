@@ -5,12 +5,14 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>spt-data-diff</ToolCommandName>
     <PackageId>SptDataDiff.Cli</PackageId>
-    <Description>CLI tool for Single Player Tarkov (SPT 3.11-5.0+ / Escape from Tarkov) modders to check broken, removed, reparented, or modified MongoIds and SPT configs when porting mods across SPT updates, plus snapshot and diff SPT_Data.</Description>
-    <PackageTags>spt;sptarkov;single-player-tarkov;escape-from-tarkov;tarkov;spt-data;spt-data-diff;dotnet-tool;cli;diff;modding;porting;json-schema</PackageTags>
+    <Description>Offline CLI for Single Player Tarkov (SPT 3.11-4.1) modders. Diff SPT_Data across updates and scan mod source or configs for removed, broken, reparented, or modified MongoIds, new category items, and config changes with file:line fixes.</Description>
+    <PackageTags>spt;sptarkov;single-player-tarkov;escape-from-tarkov;tarkov;eft;spt-data;spt-data-diff;modding;mod-porting;porting;mongoid;diff;cli;dotnet-tool;sarif;github-actions;json-schema</PackageTags>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 

@@ -5,7 +5,7 @@ Bug fixes, tests, and pull requests are welcome. This project is independently m
 ## Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Optional: a local SPT 3.11+ (`3.11.x`, `4.0.x`, `4.1.x`, or `5.0+`) installation for read-only live `SPT_Data` parity tests
+- Optional: a local SPT 3.11-4.1 (`3.11.x`, `4.0.x`, `4.1.x`, or experimental Bleeding Edge) installation for read-only live `SPT_Data` parity tests
 
 ## Build and test
 
@@ -21,11 +21,11 @@ Without a local SPT install, the live smoke test skips cleanly while all synthet
 
 ### Live SPT parity tests (optional)
 
-To run the read-only live `SPT_Data` parity tests (`LiveSptSmokeTests`), set `SPT_DATA_DIR` (plus optional `SPT_50_DATA_DIR` for cross-version parity and `SPT_MOD_SCAN_DIR` for live mod impact verification; each path auto-resolves SPT 3.11–5.0+ install folders, `SPT_Data`, `SPT_Data\Server`, `SPT_Runtime\SPT_Data`, or `database\`) in your shell or a local gitignored `.env` file:
+To run the read-only live `SPT_Data` parity tests (`LiveSptSmokeTests`), set `SPT_DATA_DIR` (plus optional `SPT_50_DATA_DIR` for cross-version parity and `SPT_MOD_SCAN_DIR` for live mod impact verification; each path auto-resolves SPT 3.11-4.1 and Bleeding Edge install folders, `SPT_Data`, `SPT_Data\Server`, `SPT_Runtime\SPT_Data`, or `database\`) in your shell or a local gitignored `.env` file:
 
 ```powershell
 $env:SPT_DATA_DIR = "C:\Path\To\SPT_311_Or_4x"
-$env:SPT_50_DATA_DIR = "C:\Path\To\SPT_50"
+$env:SPT_50_DATA_DIR = "C:\Path\To\SPT_Target"
 $env:SPT_MOD_SCAN_DIR = "C:\Path\To\YourMod"
 dotnet test .\SptDataDiff.slnx -c Release
 ```
