@@ -108,13 +108,13 @@ Inside the Markdown report, `## Mod Impact` groups alerts by urgency with `file:
   - **Fix hint:** Review the before -> after changes above to confirm your mod's assumptions or overrides are still valid.
 ```
 
-| Alert Kind | Urgency Tier | What It Means | What To Do |
-|---|---|---|---|
-| `Removed` | **Action Required** | An item, item sub-slot, clothing template, quest, quest condition, story chapter, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
-| `BrokenId` | **Action Required** | A referenced 24-hex ID (or watched config path) does not exist in `<before>` or `<after>`. Non-vanilla JSON self-IDs (`_id`, `id`, `newId`, `customId`, and custom item/quest keys) and C#/TS self-ID initializers (`NewId`, `newId`, `CustomId`, `customId`, `_id`) are auto-suppressed. | Fix the typo if it meant a vanilla SPT/EFT ID, or add other custom C#/TS hex IDs to `ignoredIds` in `mod.watch.jsonc`. |
-| `Reparented` | **Action Required** | A watched item or clothing template changed `_parent`, or a watched item exited a `watchedParents` category or gained an intermediate parent node. | Re-check `IsOfBaseclass` / parent-tree filters and slot or outfit compatibility rules. |
-| `Modified` | **Review Changes** | Data changed on a referenced entity, `watchedProps` field, or `watchedConfigs` selector (shown with `before -> after` deltas). | Review the changed stats, clothing properties, prices, quest conditions, loot, or config values to verify your mod's balance and logic still hold. |
-| `NewWatchedDescendant` | **Informational** | New SPT items were added under one of your `watchedParents` categories. | Check whether your mod needs per-item overrides, blacklist rules, or pricing for the new items. |
+| Alert Kind | Rule / CI Tier | Urgency Tier | What It Means | What To Do |
+|---|---|---|---|---|
+| `Removed` | `SDD001` (`error` / `--fail-on action`) | **Action Required** | An item, item sub-slot, clothing template, quest, quest condition, story chapter, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
+| `BrokenId` | `SDD002` (`error` / `--fail-on action`) | **Action Required** | A referenced 24-hex ID (or watched config path) does not exist in `<before>` or `<after>`. Non-vanilla JSON self-IDs (`_id`, `id`, `newId`, `customId`, and custom item/quest keys) and C#/TS self-ID initializers (`NewId`, `newId`, `CustomId`, `customId`, `_id`) are auto-suppressed. | Fix the typo if it meant a vanilla SPT/EFT ID, or add other custom C#/TS hex IDs to `ignoredIds` in `mod.watch.jsonc`. |
+| `Reparented` | `SDD003` (`error` / `--fail-on action`) | **Action Required** | A watched item or clothing template changed `_parent`, or a watched item exited a `watchedParents` category or gained an intermediate parent node. | Re-check `IsOfBaseclass` / parent-tree filters and slot or outfit compatibility rules. |
+| `Modified` | `SDD004` (`warning` / `--fail-on review`) | **Review Changes** | Data changed on a referenced entity, `watchedProps` field, or `watchedConfigs` selector (shown with `before -> after` deltas). | Review the changed stats, clothing properties, prices, quest conditions, loot, or config values to verify your mod's balance and logic still hold. |
+| `NewWatchedDescendant` | `SDD005` (`note` / `--fail-on any`) | **Informational** | New SPT items were added under one of your `watchedParents` categories. | Check whether your mod needs per-item overrides, blacklist rules, or pricing for the new items. |
 
 ## Watch Profiles (`mod.watch.jsonc`)
 
@@ -154,6 +154,19 @@ spt-data-diff check "C:\Snapshots\spt_416.json.gz" "C:\Snapshots\spt_500.json.gz
 
 # GitHub Actions PR annotations on stdout + SARIF 2.1.0 sidecar in a single pass, failing CI only on Action Required alerts:
 spt-data-diff check "C:\Snapshots\spt_416.json.gz" "C:\Snapshots\spt_500.json.gz" . -f github --sarif ".\results.sarif" --fail-on action
+```
+
+Example GitHub Actions steps (using `if: '!cancelled()'` so `results.sarif` still uploads when `--fail-on` exits `1`):
+
+```yaml
+- name: Check mod against SPT snapshots
+  run: spt-data-diff check ./ci/spt_416.json.gz ./ci/spt_500.json.gz . -f github --sarif ./results.sarif --fail-on action
+
+- name: Upload SARIF to GitHub Code Scanning
+  if: '!cancelled()'
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ./results.sarif
 ```
 
 - **Subtree slicing (`--parent`):** Passing `-p|--parent <idOrNodeName>` (repeatable) slices all nine game diff sections to matching template subtrees (including `hideout` settings via config slicing, projected stage bonuses and improvements, and owned craft recipes, scav case tiers, and hideout customisations) while keeping `## Mod Impact` evaluated against the full unsliced snapshots.
