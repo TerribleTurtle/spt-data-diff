@@ -1445,7 +1445,7 @@ public sealed class RenderingAndSchemaTests
         Assert.DoesNotContain("\u2014", defaultMd, StringComparison.Ordinal);
 
         // Gap 4 & Gap 5 diagnostic notes rendered in Mod Impact header
-        Assert.Contains("Suppressed 42 mod-declared JSON self-ID(s) from `BrokenId` checks.", defaultMd, StringComparison.Ordinal);
+        Assert.Contains("Suppressed 42 mod-declared self-ID(s) from `BrokenId` checks.", defaultMd, StringComparison.Ordinal);
         Assert.Contains("Detected 3 symbolic SPT enum reference(s) (ItemTpl: 2, ConfigTypes: 1)", defaultMd, StringComparison.Ordinal);
         Assert.Contains("ragfair.json", defaultMd, StringComparison.Ordinal);
 
@@ -1520,7 +1520,7 @@ public sealed class RenderingAndSchemaTests
         Assert.Contains("locations (Woods): staticLoot in Jacket", fullMd, StringComparison.Ordinal);
         Assert.Contains("[src/A.cs:1, src/B.cs:2, src/C.cs:3, src/D.cs:4, src/E.cs:5]", fullMd, StringComparison.Ordinal);
         Assert.Contains("db/a.json:10, db/b.json:20, db/c.json:30, db/d.json:40", fullMd, StringComparison.Ordinal);
-        Assert.Contains("Suppressed 42 mod-declared JSON self-ID(s) from `BrokenId` checks.", fullMd, StringComparison.Ordinal);
+        Assert.Contains("Suppressed 42 mod-declared self-ID(s) from `BrokenId` checks.", fullMd, StringComparison.Ordinal);
         Assert.Contains("Detected 3 symbolic SPT enum reference(s)", fullMd, StringComparison.Ordinal);
 
         // When SuppressedModDeclaredIdCount == 0 and SymbolicReferenceHint == null, neither Note nor Hint appears
@@ -2522,6 +2522,57 @@ public sealed class RenderingAndSchemaTests
             {
                 Directory.Delete(tempModDir, recursive: true);
             }
+        }
+    }
+
+    [Fact]
+    public void MarkdownDiffRenderer_And_JsonDiffRenderer_Surface_WatchProfileWarning_Without_Altering_V2_Json_Schema()
+    {
+        var overlapId = FakeId(0x9a01);
+        var impact = new ImpactReport(
+            ScannedFileCount: 2,
+            DistinctReferencedIdCount: 0,
+            VerifiedIdCount: 0,
+            VerifiedIds: [],
+            Alerts: [])
+        {
+            ConfiguredScanDirCount = 1,
+            SuppressedModDeclaredIdCount = 3,
+            WatchProfileWarning = $"Watch profile in 'mod.watch.jsonc' lists 1 MongoId(s) in both 'watchedIds' and 'ignoredIds' ({overlapId}); 'ignoredIds' takes precedence and suppresses alerts for overlapping ID(s).",
+        };
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: null,
+            Locations: null,
+            Quests: null,
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: impact);
+
+        var md = MarkdownDiffRenderer.Render(report);
+        Assert.DoesNotContain("\r\n", md, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2014", md, StringComparison.Ordinal);
+        Assert.Contains("- watch profile warning |", md, StringComparison.Ordinal);
+        Assert.Contains($"> **Warning:** Watch profile in 'mod.watch.jsonc' lists 1 MongoId(s) in both 'watchedIds' and 'ignoredIds' ({overlapId})", md, StringComparison.Ordinal);
+        Assert.Contains("- **Note:** Suppressed 3 mod-declared self-ID(s) from `BrokenId` checks.", md, StringComparison.Ordinal);
+
+        var json = JsonDiffRenderer.Render(report, indented: true);
+        Assert.DoesNotContain("watchProfileWarning", json, StringComparison.OrdinalIgnoreCase);
+
+        var pwshExe = ResolvePwshExecutable();
+        if (pwshExe is not null)
+        {
+            var schemaPath = Path.Combine(GetRepoRoot(), "schemas", "diff-report.v2.schema.json");
+            Assert.True(
+                RunPwshTestJson(pwshExe, json, schemaPath, out var schemaErr),
+                $"DiffReport JSON with WatchProfileWarning failed v2 schema validation: {schemaErr}");
         }
     }
 }

@@ -203,7 +203,13 @@ public static class MarkdownDiffRenderer
 
         if (report.Impact is { } impact)
         {
-            var warningSuffix = impact.ScanWarning is { Length: > 0 } ? " - scan warning" : string.Empty;
+            var warningSuffix = (impact.ScanWarning is { Length: > 0 }, impact.WatchProfileWarning is { Length: > 0 }) switch
+            {
+                (true, true) => " - scan warning, watch profile warning",
+                (true, false) => " - scan warning",
+                (false, true) => " - watch profile warning",
+                _ => string.Empty,
+            };
             string summaryText;
             if (impact.Alerts.Count == 0)
             {
@@ -308,7 +314,7 @@ public static class MarkdownDiffRenderer
         {
             Line(
                 sb,
-                $"- **Note:** Suppressed {IntStr(impact.SuppressedModDeclaredIdCount)} mod-declared JSON self-ID(s) from `BrokenId` checks.");
+                $"- **Note:** Suppressed {IntStr(impact.SuppressedModDeclaredIdCount)} mod-declared self-ID(s) from `BrokenId` checks.");
         }
 
         if (impact.ResolvedSymbolicSummary is { Length: > 0 } resolvedSymbolicSummary)
@@ -325,6 +331,12 @@ public static class MarkdownDiffRenderer
         {
             Line(sb);
             Line(sb, $"> **Warning:** {EscapeInlineText(scanWarning)}");
+        }
+
+        if (impact.WatchProfileWarning is { Length: > 0 } watchProfileWarning)
+        {
+            Line(sb);
+            Line(sb, $"> **Warning:** {EscapeInlineText(watchProfileWarning)}");
         }
 
         Line(sb);

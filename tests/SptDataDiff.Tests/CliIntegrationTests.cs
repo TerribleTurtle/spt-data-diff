@@ -1138,7 +1138,7 @@ public sealed class CliIntegrationTests
             Assert.Equal(0, hybExit);
             Assert.Empty(hybErr);
             Assert.Contains("1/1 ID(s) verified, 0 alert(s).", hybSummary, StringComparison.Ordinal);
-            Assert.Contains("Suppressed 1 mod-declared JSON self-ID(s)", hybSummary, StringComparison.Ordinal);
+            Assert.Contains("Suppressed 1 mod-declared self-ID(s)", hybSummary, StringComparison.Ordinal);
             Assert.Contains("Hint:", hybSummary, StringComparison.Ordinal);
             Assert.Contains("Traders: 1", hybSummary, StringComparison.Ordinal);
         }
@@ -1352,6 +1352,69 @@ public sealed class CliIntegrationTests
             Assert.Empty(helpErr);
             Assert.Contains("--detect", helpOut, StringComparison.Ordinal);
             Assert.Contains("--from", helpOut, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Check_And_Diff_Surface_WatchProfileWarning_On_WatchedIds_IgnoredIds_Overlap_Across_Markdown_Summary_And_Stderr()
+    {
+        using var builder = new TestSptDataBuilder();
+        var sptDir = builder.BuildDefaultDataset();
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_watch_overlap_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+
+        try
+        {
+            var csCustomId = "10000000000000000000c501";
+            File.WriteAllText(
+                Path.Combine(modDir, "src", "Mod.cs"),
+                $$"""
+                namespace OverlapMod;
+                public sealed class CloneSpec
+                {
+                    public string NewId { get; init; } = "{{csCustomId}}";
+                    public string RefKey { get; init; } = "{{TestSptDataBuilder.Dorm206KeyId}}";
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var watchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            File.WriteAllText(
+                watchPath,
+                $$"""
+                {
+                  "schemaVersion": 2,
+                  "scanDirs": ["src"],
+                  "watchedIds": ["{{TestSptDataBuilder.TraderPraporId}}", "{{TestSptDataBuilder.Dorm206KeyId}}"],
+                  "ignoredIds": ["{{TestSptDataBuilder.Dorm206KeyId.Value.ToUpperInvariant()}}"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 1. `check` without -o writes Markdown to stdout and WatchProfileWarning to stderr
+            var (chkExit, chkMd, chkErr) = RunCli("check", sptDir, sptDir, modDir, "--exit-code");
+            Assert.Equal(0, chkExit);
+            Assert.Contains($"Warning: Watch profile in '{Path.GetFullPath(watchPath)}' lists 1 MongoId(s) in both 'watchedIds' and 'ignoredIds' ({TestSptDataBuilder.Dorm206KeyId})", chkErr, StringComparison.Ordinal);
+            Assert.Contains("> **Warning:** Watch profile", chkMd, StringComparison.Ordinal);
+            Assert.Contains("Suppressed 1 mod-declared self-ID(s) from `BrokenId` checks.", chkMd, StringComparison.Ordinal);
+
+            // 2. `diff --watch -o` writes clean schema-valid JSON report, WatchProfileWarning in stdout summary, and Warning on stderr
+            var outJsonPath = Path.Combine(tempRoot, "out.json");
+            var (diffExit, diffSummary, diffErr) = RunCli(
+                "diff", sptDir, sptDir, "--watch", watchPath, "--impact-only", "-f", "json", "-o", outJsonPath, "--exit-on-alerts");
+            Assert.Equal(0, diffExit);
+            Assert.Contains("Watch Profile Warning: Watch profile", diffSummary, StringComparison.Ordinal);
+            Assert.Contains("Note: Suppressed 1 mod-declared self-ID(s) from BrokenId checks.", diffSummary, StringComparison.Ordinal);
+            Assert.Contains("Warning: Watch profile", diffErr, StringComparison.Ordinal);
+            Assert.DoesNotContain("watchProfileWarning", File.ReadAllText(outJsonPath, Encoding.UTF8), StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

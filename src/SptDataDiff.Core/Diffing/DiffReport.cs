@@ -1085,6 +1085,9 @@ public sealed record ImpactReport(
     public string? SymbolicReferenceHint { get; init; }
 
     [JsonIgnore]
+    public string? WatchProfileWarning { get; init; }
+
+    [JsonIgnore]
     public string? ScanWarning =>
         ConfiguredScanDirCount > 0 && ScannedFileCount == 0
             ? SkippedDllCount > 0

@@ -136,6 +136,8 @@ public static class ImpactAnalyzer
             combinedRefs.Remove(ignoredId);
         }
 
+        var watchProfileWarning = BuildWatchProfileOverlapWarning(profile, profileWatchedIds, ignoredSet);
+
         var beforeCatalog = BuildEntityCatalog(unslicedState.Before, unslicedState.Names.Before);
         var afterCatalog = BuildEntityCatalog(unslicedState.After, unslicedState.Names.After);
         var unslicedMutations = BuildUnslicedMutationIndex(unslicedState);
@@ -310,7 +312,41 @@ public static class ImpactAnalyzer
             SuppressedModDeclaredIdCount = suppressedModDeclaredIdCount,
             ResolvedSymbolicSummary = symbolicResolution.ResolvedSymbolicSummary,
             SymbolicReferenceHint = symbolicResolution.UnresolvedSymbolicHint,
+            WatchProfileWarning = watchProfileWarning,
         };
+    }
+
+    private static string? BuildWatchProfileOverlapWarning(
+        WatchProfile? profile,
+        HashSet<MongoId> profileWatchedIds,
+        HashSet<MongoId> ignoredSet)
+    {
+        if (profile is null || profileWatchedIds.Count == 0 || ignoredSet.Count == 0)
+        {
+            return null;
+        }
+
+        var overlaps = profileWatchedIds
+            .Where(ignoredSet.Contains)
+            .Order()
+            .ToArray();
+        if (overlaps.Length == 0)
+        {
+            return null;
+        }
+
+        const int PreviewCap = 5;
+        var listed = string.Join(", ", overlaps.Take(PreviewCap).Select(static id => id.Value));
+        var remainder = overlaps.Length > PreviewCap
+            ? string.Create(CultureInfo.InvariantCulture, $" (+{overlaps.Length - PreviewCap} more)")
+            : string.Empty;
+        var sourceClause = !string.IsNullOrWhiteSpace(profile.SourcePath)
+            ? $" in '{profile.SourcePath}'"
+            : string.Empty;
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"Watch profile{sourceClause} lists {overlaps.Length} MongoId(s) in both 'watchedIds' and 'ignoredIds' ({listed}{remainder}); 'ignoredIds' takes precedence and suppresses alerts for overlapping ID(s).");
     }
 
     private static void EvaluateAutoDetectedConfigs(

@@ -496,6 +496,726 @@ public sealed class HideoutGlobalsBotsDiffTests
     }
 
     [Fact]
+    public void HideoutDiffEngine_Closes_All_Six_Parent_Filter_Leaks_While_Preserving_Owned_Scalars_And_Stress_Testing_Settings_Slicing()
+    {
+        var rootNode = FakeId(0x0001);
+        var medsNode = FakeId(0x0002);
+        var electronicsNode = FakeId(0x0003);
+        var salewaTpl = FakeId(0x0101);
+        var syringeTpl = FakeId(0x0102);
+        var medCaseTpl = FakeId(0x0103);
+        var posterMedsTpl = FakeId(0x0104);
+        var wireTpl = FakeId(0x0201);
+        var capacitorTpl = FakeId(0x0202);
+        var junkBoxTpl = FakeId(0x0203);
+        var questId = FakeId(0x0301);
+
+        var parentAreaBeforeId = FakeId(0x0400);
+        var parentAreaAfterId = FakeId(0x0409);
+        var areaLeakFreeId = FakeId(0x0401);
+        var areaContainerAndInScopeBonusImpId = FakeId(0x0402);
+
+        var recipeOwnedSalewaId = FakeId(0x0501);
+        var recipeUnownedNoMedsDeltaId = FakeId(0x0502);
+        var recipeUnownedMedsReqDeltaId = FakeId(0x0503);
+        var recipeTransitionOutId = FakeId(0x0504);
+
+        var scavOwnedId = FakeId(0x0601);
+        var scavSwapOutId = FakeId(0x0602);
+        var scavSwapInId = FakeId(0x0603);
+
+        var custGlobalOwnedId = FakeId(0x0701);
+        var custGlobalUnownedNoDeltaId = FakeId(0x0702);
+        var custGlobalUnownedCondDeltaId = FakeId(0x0703);
+        var custSlotNoDeltaId = FakeId(0x0704);
+        var custSlotCondDeltaId = FakeId(0x0705);
+
+        var items = new Dictionary<MongoId, ItemTemplate>
+        {
+            [rootNode] = MakeItem(rootNode, "Root", null, "Node"),
+            [medsNode] = MakeItem(medsNode, "Meds", rootNode, "Node"),
+            [electronicsNode] = MakeItem(electronicsNode, "Electronics", rootNode, "Node"),
+            [salewaTpl] = MakeItem(salewaTpl, "medkit_salewa", medsNode),
+            [syringeTpl] = MakeItem(syringeTpl, "med_syringe", medsNode),
+            [medCaseTpl] = MakeItem(medCaseTpl, "container_medcase", medsNode),
+            [posterMedsTpl] = MakeItem(posterMedsTpl, "poster_meds", medsNode),
+            [wireTpl] = MakeItem(wireTpl, "elec_wires", electronicsNode),
+            [capacitorTpl] = MakeItem(capacitorTpl, "elec_cap", electronicsNode),
+            [junkBoxTpl] = MakeItem(junkBoxTpl, "container_junkbox", electronicsNode),
+        };
+
+        var locales = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["hideout_area_7_name"] = "Medstation",
+            ["hideout_area_4_name"] = "Generator",
+            [$"{salewaTpl} Name"] = "Salewa first aid kit",
+            [$"{syringeTpl} Name"] = "Disposable syringe",
+            [$"{medCaseTpl} Name"] = "Medicine case",
+            [$"{posterMedsTpl} Name"] = "Medstation Poster",
+            [$"{wireTpl} Name"] = "Bundle of wires",
+            [$"{capacitorTpl} Name"] = "Capacitors",
+            [$"{junkBoxTpl} Name"] = "Lucky Scav Junk box",
+        };
+
+        // 1a. Stress-test DiffSettings when in-scope Meds IDs are present & unchanged while non-item scalars & Electronics IDs mutate -> 0 diffs!
+        var settingsUnchangedMedsBefore = ParseJson($$"""
+            {
+              "gpuBoostRate": 0.04,
+              "generatorSpeedWithoutFuel": 0.05,
+              "itemWeights": {
+                "{{salewaTpl}}": 10,
+                "{{wireTpl}}": 5
+              },
+              "directRecords": [
+                { "itemTpl": "{{salewaTpl}}", "rate": 1.5 },
+                { "itemTpl": "{{wireTpl}}", "rate": 2.0 }
+              ],
+              "allowedList": ["{{syringeTpl}}", "{{wireTpl}}"]
+            }
+            """);
+        var settingsUnchangedMedsAfter = ParseJson($$"""
+            {
+              "gpuBoostRate": 0.09,
+              "generatorSpeedWithoutFuel": 0.12,
+              "itemWeights": {
+                "{{salewaTpl}}": 10,
+                "{{wireTpl}}": 99
+              },
+              "directRecords": [
+                { "itemTpl": "{{salewaTpl}}", "rate": 1.5 },
+                { "itemTpl": "{{wireTpl}}", "rate": 8.5 }
+              ],
+              "allowedList": ["{{syringeTpl}}", "{{capacitorTpl}}"]
+            }
+            """);
+
+        var snapSettingsNoopA = MakeSnapshot(locales: locales, items: items, hideout: HideoutSection.Empty with { Settings = settingsUnchangedMedsBefore });
+        var snapSettingsNoopB = MakeSnapshot(locales: locales, items: items, hideout: HideoutSection.Empty with { Settings = settingsUnchangedMedsAfter });
+        var baseHierarchy = TemplateHierarchy.FromSnapshots(snapSettingsNoopA, snapSettingsNoopB);
+        var baseMedsFilter = TemplateSubtreeFilter.Create(baseHierarchy, ["Meds"]);
+
+        var settingsNoopDiff = HideoutDiffEngine.Diff(
+            snapSettingsNoopA,
+            snapSettingsNoopB,
+            baseMedsFilter,
+            new DiffNameResolver(snapSettingsNoopA, snapSettingsNoopB));
+        Assert.Empty(settingsNoopDiff.SettingsChanges);
+
+        // 1b. Stress-test DiffSettings one-sided presence (only after has in-scope Meds ID, and reverse)
+        var settingsNoMedsBefore = ParseJson($$"""{ "gpuBoostRate": 0.04, "itemWeights": { "{{wireTpl}}": 5 } }""");
+        var settingsWithMedsAfter = ParseJson($$"""{ "gpuBoostRate": 0.09, "itemWeights": { "{{salewaTpl}}": 25, "{{wireTpl}}": 99 } }""");
+        var snapOneSidedA = MakeSnapshot(locales: locales, items: items, hideout: HideoutSection.Empty with { Settings = settingsNoMedsBefore });
+        var snapOneSidedB = MakeSnapshot(locales: locales, items: items, hideout: HideoutSection.Empty with { Settings = settingsWithMedsAfter });
+        var oneSidedForward = HideoutDiffEngine.Diff(
+            snapOneSidedA,
+            snapOneSidedB,
+            baseMedsFilter,
+            new DiffNameResolver(snapOneSidedA, snapOneSidedB));
+        var addedSetting = Assert.Single(oneSidedForward.SettingsChanges);
+        Assert.Equal("itemWeights", addedSetting.Path);
+        Assert.Equal(JsonChangeKind.Added, addedSetting.Kind);
+        Assert.True(addedSetting.AfterValue!.Value.TryGetProperty(salewaTpl.Value, out _));
+        Assert.False(addedSetting.AfterValue!.Value.TryGetProperty(wireTpl.Value, out _));
+
+        var oneSidedReverse = HideoutDiffEngine.Diff(
+            snapOneSidedB,
+            snapOneSidedA,
+            baseMedsFilter,
+            new DiffNameResolver(snapOneSidedB, snapOneSidedA));
+        var removedSetting = Assert.Single(oneSidedReverse.SettingsChanges);
+        Assert.Equal("itemWeights", removedSetting.Path);
+        Assert.Equal(JsonChangeKind.Removed, removedSetting.Kind);
+
+        // 2-6. Full combined multi-domain leak regression across Settings, Areas/Stages/Bonuses/Improvements, Recipes, ScavRecipes, and Customisations
+        var fullSettingsBefore = settingsUnchangedMedsBefore;
+        var fullSettingsAfter = ParseJson($$"""
+            {
+              "gpuBoostRate": 0.09,
+              "generatorSpeedWithoutFuel": 0.12,
+              "itemWeights": {
+                "{{salewaTpl}}": 35,
+                "{{wireTpl}}": 99
+              },
+              "directRecords": [
+                { "itemTpl": "{{salewaTpl}}", "rate": 4.25 },
+                { "itemTpl": "{{wireTpl}}", "rate": 8.5 }
+              ],
+              "allowedList": ["{{syringeTpl}}", "{{capacitorTpl}}"]
+            }
+            """);
+
+        static JsonElement Canon(string raw) => ParseJson(raw);
+
+        // Area 1: matches Meds, mutates ALL non-item Area scalars, ALL non-item Stage scalars, out-of-scope Container (wire -> junkBox),
+        // out-of-scope Area/Stage requirements, out-of-scope Bonus.Filter & Bonus.TemplateId, and ImprovementTime + out-of-scope Improvement Reqs/Bonuses -> MUST emit ZERO diff!
+        var areaLeakFreeBefore = new HideoutAreaEntry(
+            Id: areaLeakFreeId,
+            Type: 7,
+            Enabled: true,
+            NeedsFuel: false,
+            TakeFromSlotLocked: false,
+            CraftGivesExp: true,
+            DisplayLevel: true,
+            EnableAreaRequirements: true,
+            ParentArea: parentAreaBeforeId,
+            Requirements: [Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""), Canon("""{ "type": "Area", "areaType": 4, "requiredLevel": 1 }""")],
+            Stages: new SortedDictionary<string, HideoutStage>(StringComparer.Ordinal)
+            {
+                ["1"] = new HideoutStage(
+                    ConstructionTime: 3600,
+                    Slots: 1,
+                    AutoUpgrade: false,
+                    DisplayInterface: true,
+                    Container: wireTpl,
+                    GlobalCounterId: "counter_a",
+                    Requirements:
+                    [
+                        Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 2 }"""),
+                        Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 3 }"""),
+                    ],
+                    Bonuses:
+                    [
+                        new HideoutBonus("AdditionalSlots", 2, true, false, true, null, null, wireTpl, [salewaTpl, wireTpl]),
+                        new HideoutBonus("EnergyRegeneration", 5, true, false, true, null, null, null, []),
+                    ],
+                    Improvements:
+                    [
+                        new HideoutImprovement(
+                            ImprovementTime: 120,
+                            Requirements:
+                            [
+                                Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                                Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 2 }"""),
+                            ],
+                            Bonuses:
+                            [
+                                new HideoutBonus("AdditionalSlots", 1, true, false, true, null, null, null, [salewaTpl, wireTpl]),
+                                new HideoutBonus("ExperienceRate", 2, true, false, true, null, null, null, []),
+                            ]),
+                    ]),
+            });
+
+        var areaLeakFreeAfter = new HideoutAreaEntry(
+            Id: areaLeakFreeId,
+            Type: 8,
+            Enabled: false,
+            NeedsFuel: true,
+            TakeFromSlotLocked: true,
+            CraftGivesExp: false,
+            DisplayLevel: false,
+            EnableAreaRequirements: false,
+            ParentArea: parentAreaAfterId,
+            Requirements: [Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""), Canon("""{ "type": "Area", "areaType": 4, "requiredLevel": 3 }""")],
+            Stages: new SortedDictionary<string, HideoutStage>(StringComparer.Ordinal)
+            {
+                ["1"] = new HideoutStage(
+                    ConstructionTime: 7200,
+                    Slots: 4,
+                    AutoUpgrade: true,
+                    DisplayInterface: false,
+                    Container: junkBoxTpl,
+                    GlobalCounterId: "counter_b",
+                    Requirements:
+                    [
+                        Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 2 }"""),
+                        Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 9 }"""),
+                    ],
+                    Bonuses:
+                    [
+                        new HideoutBonus("AdditionalSlots", 2, true, false, true, null, null, capacitorTpl, [salewaTpl, capacitorTpl]),
+                        new HideoutBonus("EnergyRegeneration", 15, true, false, true, null, null, null, []),
+                    ],
+                    Improvements:
+                    [
+                        new HideoutImprovement(
+                            ImprovementTime: 900,
+                            Requirements:
+                            [
+                                Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                                Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 8 }"""),
+                                Canon("""{ "type": "Area", "areaType": 4, "requiredLevel": 2 }"""),
+                            ],
+                            Bonuses:
+                            [
+                                new HideoutBonus("AdditionalSlots", 1, true, false, true, null, null, capacitorTpl, [salewaTpl, capacitorTpl]),
+                                new HideoutBonus("ExperienceRate", 9, true, false, true, null, null, null, []),
+                            ]),
+                    ]),
+            });
+
+        // Area 2: mutates Stage.Container into Meds (junkBoxTpl -> medCaseTpl) AND mutates in-scope Bonus.Filter ([salewaTpl] -> [salewaTpl, syringeTpl])
+        // AND in-scope Improvement Bonus value (1 -> 3), alongside non-item Stage/Area scalar changes -> ONLY Container + 1 bonus swap + 1 improvement swap emitted!
+        var areaContainerBefore = new HideoutAreaEntry(
+            Id: areaContainerAndInScopeBonusImpId,
+            Type: 4,
+            Enabled: true,
+            NeedsFuel: true,
+            TakeFromSlotLocked: false,
+            CraftGivesExp: false,
+            DisplayLevel: true,
+            EnableAreaRequirements: false,
+            ParentArea: null,
+            Requirements: [],
+            Stages: new SortedDictionary<string, HideoutStage>(StringComparer.Ordinal)
+            {
+                ["1"] = new HideoutStage(
+                    1000,
+                    1,
+                    false,
+                    true,
+                    junkBoxTpl,
+                    "cnt_1",
+                    [],
+                    [new HideoutBonus("AdditionalSlots", 1, true, false, true, null, null, null, [salewaTpl, wireTpl])],
+                    [
+                        new HideoutImprovement(
+                            60,
+                            [],
+                            [new HideoutBonus("AdditionalSlots", 1, true, false, true, null, null, null, [salewaTpl])]),
+                    ]),
+            });
+        var areaContainerAfter = areaContainerBefore with
+        {
+            Enabled = false,
+            NeedsFuel = false,
+            Stages = new SortedDictionary<string, HideoutStage>(StringComparer.Ordinal)
+            {
+                ["1"] = new HideoutStage(
+                    2500,
+                    3,
+                    true,
+                    false,
+                    medCaseTpl,
+                    "cnt_2",
+                    [],
+                    [new HideoutBonus("AdditionalSlots", 1, true, false, true, null, null, null, [salewaTpl, syringeTpl, capacitorTpl])],
+                    [
+                        new HideoutImprovement(
+                            180,
+                            [],
+                            [new HideoutBonus("AdditionalSlots", 3, true, false, true, null, null, null, [salewaTpl])]),
+                    ]),
+            },
+        };
+
+        // Recipes:
+        // 1) Owned Salewa (EndProduct = salewaTpl in Meds): mutates ProductionTime + Count + out-of-scope wire/quest requirements -> retains scalars, 0 req deltas!
+        // 2) Unowned Wire (EndProduct = wireTpl, requires syringeTpl): mutates scalars + out-of-scope wire/area reqs while syringeTpl unchanged -> omitted completely!
+        // 3) Unowned Capacitor (EndProduct = capacitorTpl, requires syringeTpl x1 -> x4): mutates scalars + syringeTpl req -> 0 scalars, +1/-1 req delta!
+        // 4) Transition recipe (EndProduct = salewaTpl -> wireTpl): retains EndProduct & ProductionTime scalars!
+        var recipesBefore = new SortedDictionary<MongoId, HideoutRecipeEntry>
+        {
+            [recipeOwnedSalewaId] = new HideoutRecipeEntry(
+                recipeOwnedSalewaId,
+                AreaType: 7,
+                EndProduct: salewaTpl,
+                Count: 1,
+                ProductionTime: 1500,
+                ProductionLimitCount: 0,
+                Continuous: false,
+                Locked: false,
+                NeedFuelForAllProductionTime: false,
+                IsEncoded: false,
+                IsCodeProduction: false,
+                Requirements:
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 2 }"""),
+                    Canon($$"""{ "type": "QuestComplete", "questId": "{{questId}}" }"""),
+                ]),
+            [recipeUnownedNoMedsDeltaId] = new HideoutRecipeEntry(
+                recipeUnownedNoMedsDeltaId,
+                AreaType: 4,
+                EndProduct: wireTpl,
+                Count: 2,
+                ProductionTime: 900,
+                ProductionLimitCount: 0,
+                Continuous: false,
+                Locked: false,
+                NeedFuelForAllProductionTime: false,
+                IsEncoded: false,
+                IsCodeProduction: false,
+                Requirements:
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 2 }"""),
+                ]),
+            [recipeUnownedMedsReqDeltaId] = new HideoutRecipeEntry(
+                recipeUnownedMedsReqDeltaId,
+                AreaType: 4,
+                EndProduct: capacitorTpl,
+                Count: 1,
+                ProductionTime: 600,
+                ProductionLimitCount: 0,
+                Continuous: false,
+                Locked: false,
+                NeedFuelForAllProductionTime: false,
+                IsEncoded: false,
+                IsCodeProduction: false,
+                Requirements:
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 1 }"""),
+                ]),
+            [recipeTransitionOutId] = new HideoutRecipeEntry(
+                recipeTransitionOutId,
+                AreaType: 7,
+                EndProduct: salewaTpl,
+                Count: 1,
+                ProductionTime: 500,
+                ProductionLimitCount: 0,
+                Continuous: false,
+                Locked: false,
+                NeedFuelForAllProductionTime: false,
+                IsEncoded: false,
+                IsCodeProduction: false,
+                Requirements: []),
+        };
+
+        var recipesAfter = new SortedDictionary<MongoId, HideoutRecipeEntry>
+        {
+            [recipeOwnedSalewaId] = recipesBefore[recipeOwnedSalewaId] with
+            {
+                Count = 3,
+                ProductionTime = 1200,
+                Requirements =
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 7 }"""),
+                ],
+            },
+            [recipeUnownedNoMedsDeltaId] = recipesBefore[recipeUnownedNoMedsDeltaId] with
+            {
+                AreaType = 7,
+                Count = 5,
+                ProductionTime = 450,
+                Locked = true,
+                Requirements =
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 9 }"""),
+                    Canon("""{ "type": "Area", "areaType": 4, "requiredLevel": 2 }"""),
+                ],
+            },
+            [recipeUnownedMedsReqDeltaId] = recipesBefore[recipeUnownedMedsReqDeltaId] with
+            {
+                Count = 8,
+                ProductionTime = 300,
+                Requirements =
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 4 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 5 }"""),
+                ],
+            },
+            [recipeTransitionOutId] = recipesBefore[recipeTransitionOutId] with
+            {
+                EndProduct = wireTpl,
+                ProductionTime = 800,
+            },
+        };
+
+        // ScavRecipes:
+        // 1) Owned (both sides match Meds via syringeTpl): mutates ProductionTime, EndProducts.Rare, and out-of-scope wireTpl req -> retains scalars, 0 req delta!
+        // 2) SwapOut (before syringeTpl -> after wireTpl, mutating ProductionTime + EndProducts): 0 scalars, RemovedRequirementsCount = 1!
+        // 3) SwapIn (before wireTpl -> after syringeTpl, mutating ProductionTime + EndProducts): 0 scalars, AddedRequirementsCount = 1!
+        var scavEndBefore = new SortedDictionary<string, ScavRecipeProductRange>(StringComparer.Ordinal)
+        {
+            ["Common"] = new(1, 2),
+            ["Rare"] = new(0, 1),
+        };
+        var scavEndAfter = new SortedDictionary<string, ScavRecipeProductRange>(StringComparer.Ordinal)
+        {
+            ["Common"] = new(1, 2),
+            ["Rare"] = new(1, 4),
+        };
+
+        var scavBefore = new SortedDictionary<MongoId, HideoutScavRecipeEntry>
+        {
+            [scavOwnedId] = new(
+                scavOwnedId,
+                ProductionTime: 2500,
+                Requirements:
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 2 }"""),
+                ],
+                EndProducts: scavEndBefore),
+            [scavSwapOutId] = new(
+                scavSwapOutId,
+                ProductionTime: 2000,
+                Requirements: [Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }""")],
+                EndProducts: scavEndBefore),
+            [scavSwapInId] = new(
+                scavSwapInId,
+                ProductionTime: 1800,
+                Requirements: [Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 1 }""")],
+                EndProducts: scavEndBefore),
+        };
+
+        var scavAfter = new SortedDictionary<MongoId, HideoutScavRecipeEntry>
+        {
+            [scavOwnedId] = new(
+                scavOwnedId,
+                ProductionTime: 1900,
+                Requirements:
+                [
+                    Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }"""),
+                    Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 6 }"""),
+                ],
+                EndProducts: scavEndAfter),
+            [scavSwapOutId] = new(
+                scavSwapOutId,
+                ProductionTime: 1100,
+                Requirements: [Canon($$"""{ "type": "Item", "templateId": "{{wireTpl}}", "count": 1 }""")],
+                EndProducts: scavEndAfter),
+            [scavSwapInId] = new(
+                scavSwapInId,
+                ProductionTime: 900,
+                Requirements: [Canon($$"""{ "type": "Item", "templateId": "{{syringeTpl}}", "count": 1 }""")],
+                EndProducts: scavEndAfter),
+        };
+
+        // Customisations:
+        // 1) Owned Global (ItemId = posterMedsTpl): mutates IsEnabled + SystemName + out-of-scope HideoutArea/wireTpl conditions -> retains scalars, 0 cond deltas!
+        // 2) Unowned Global (ItemId = wireTpl, condition has syringeTpl unchanged): mutates IsEnabled + SystemName + out-of-scope condition -> omitted completely!
+        // 3) Unowned Global (ItemId = null, condition syringeTpl mutates): mutates IsEnabled + syringeTpl condition -> 0 scalars, +1/-1 cond delta!
+        // 4) Slot (condition has syringeTpl unchanged): mutates ALL Slot scalars + HideoutArea condition -> omitted completely!
+        // 5) Slot (condition syringeTpl removed -> wireTpl): mutates ALL Slot scalars + removes syringeTpl condition -> 0 scalars, RemovedConditionsCount = 1!
+        var custGlobalsBefore = new SortedDictionary<MongoId, HideoutCustomisationEntry>
+        {
+            [custGlobalOwnedId] = new(
+                custGlobalOwnedId,
+                Type: "poster",
+                SystemName: "Poster_Meds_V1",
+                Index: 0,
+                IsEnabled: true,
+                ItemId: posterMedsTpl,
+                Conditions:
+                [
+                    Canon("""{ "conditionType": "HideoutArea", "areaType": 7, "value": 1 }"""),
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{wireTpl}}"], "value": 1 }"""),
+                ]),
+            [custGlobalUnownedNoDeltaId] = new(
+                custGlobalUnownedNoDeltaId,
+                Type: "poster",
+                SystemName: "Poster_Wire_V1",
+                Index: 1,
+                IsEnabled: true,
+                ItemId: wireTpl,
+                Conditions:
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{syringeTpl}}"], "value": 1 }"""),
+                    Canon("""{ "conditionType": "HideoutArea", "areaType": 4, "value": 1 }"""),
+                ]),
+            [custGlobalUnownedCondDeltaId] = new(
+                custGlobalUnownedCondDeltaId,
+                Type: "statuette",
+                SystemName: "Statuette_Generic_V1",
+                Index: 2,
+                IsEnabled: true,
+                ItemId: null,
+                Conditions:
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{syringeTpl}}"], "value": 1 }"""),
+                ]),
+        };
+
+        var custGlobalsAfter = new SortedDictionary<MongoId, HideoutCustomisationEntry>
+        {
+            [custGlobalOwnedId] = custGlobalsBefore[custGlobalOwnedId] with
+            {
+                SystemName = "Poster_Meds_V2",
+                IsEnabled = false,
+                Conditions =
+                [
+                    Canon("""{ "conditionType": "HideoutArea", "areaType": 7, "value": 3 }"""),
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{wireTpl}}"], "value": 5 }"""),
+                ],
+            },
+            [custGlobalUnownedNoDeltaId] = custGlobalsBefore[custGlobalUnownedNoDeltaId] with
+            {
+                SystemName = "Poster_Wire_V2",
+                Index = 9,
+                IsEnabled = false,
+                Conditions =
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{syringeTpl}}"], "value": 1 }"""),
+                    Canon("""{ "conditionType": "HideoutArea", "areaType": 4, "value": 3 }"""),
+                ],
+            },
+            [custGlobalUnownedCondDeltaId] = custGlobalsBefore[custGlobalUnownedCondDeltaId] with
+            {
+                SystemName = "Statuette_Generic_V2",
+                Index = 8,
+                IsEnabled = false,
+                Conditions =
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{syringeTpl}}"], "value": 3 }"""),
+                ],
+            },
+        };
+
+        var custSlotsBefore = new SortedDictionary<MongoId, HideoutCustomisationSlotEntry>
+        {
+            [custSlotNoDeltaId] = new(
+                custSlotNoDeltaId,
+                Type: "posterSlot",
+                SystemName: "Slot_A_V1",
+                SlotId: "slot_a_1",
+                AreaTypeId: 7,
+                Index: 0,
+                IsEnabled: true,
+                Conditions:
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{syringeTpl}}"], "value": 1 }"""),
+                    Canon("""{ "conditionType": "HideoutArea", "areaType": 7, "value": 1 }"""),
+                ]),
+            [custSlotCondDeltaId] = new(
+                custSlotCondDeltaId,
+                Type: "posterSlot",
+                SystemName: "Slot_B_V1",
+                SlotId: "slot_b_1",
+                AreaTypeId: 7,
+                Index: 1,
+                IsEnabled: true,
+                Conditions:
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{syringeTpl}}"], "value": 1 }"""),
+                ]),
+        };
+
+        var custSlotsAfter = new SortedDictionary<MongoId, HideoutCustomisationSlotEntry>
+        {
+            [custSlotNoDeltaId] = new(
+                custSlotNoDeltaId,
+                Type: "wallSlot",
+                SystemName: "Slot_A_V2",
+                SlotId: "slot_a_2",
+                AreaTypeId: 4,
+                Index: 5,
+                IsEnabled: false,
+                Conditions:
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{syringeTpl}}"], "value": 1 }"""),
+                    Canon("""{ "conditionType": "HideoutArea", "areaType": 7, "value": 3 }"""),
+                ]),
+            [custSlotCondDeltaId] = new(
+                custSlotCondDeltaId,
+                Type: "wallSlot",
+                SystemName: "Slot_B_V2",
+                SlotId: "slot_b_2",
+                AreaTypeId: 4,
+                Index: 6,
+                IsEnabled: false,
+                Conditions:
+                [
+                    Canon($$"""{ "conditionType": "HandoverItem", "target": ["{{wireTpl}}"], "value": 1 }"""),
+                ]),
+        };
+
+        var hideoutBefore = new HideoutSection(
+            Settings: fullSettingsBefore,
+            Areas: new SortedDictionary<MongoId, HideoutAreaEntry>
+            {
+                [areaLeakFreeId] = areaLeakFreeBefore,
+                [areaContainerAndInScopeBonusImpId] = areaContainerBefore,
+            },
+            Recipes: recipesBefore,
+            ScavRecipes: scavBefore,
+            CustomisationGlobals: custGlobalsBefore,
+            CustomisationSlots: custSlotsBefore);
+
+        var hideoutAfter = new HideoutSection(
+            Settings: fullSettingsAfter,
+            Areas: new SortedDictionary<MongoId, HideoutAreaEntry>
+            {
+                [areaLeakFreeId] = areaLeakFreeAfter,
+                [areaContainerAndInScopeBonusImpId] = areaContainerAfter,
+            },
+            Recipes: recipesAfter,
+            ScavRecipes: scavAfter,
+            CustomisationGlobals: custGlobalsAfter,
+            CustomisationSlots: custSlotsAfter);
+
+        var snapBefore = MakeSnapshot(locales: locales, items: items, hideout: hideoutBefore);
+        var snapAfter = MakeSnapshot(locales: locales, items: items, hideout: hideoutAfter);
+        var hierarchy = TemplateHierarchy.FromSnapshots(snapBefore, snapAfter);
+        var medsFilter = TemplateSubtreeFilter.Create(hierarchy, ["Meds"]);
+        var sliced = HideoutDiffEngine.Diff(snapBefore, snapAfter, medsFilter, new DiffNameResolver(snapBefore, snapAfter));
+
+        // 1. Settings: strictly salewaTpl paths, zero gpuBoostRate / generatorSpeedWithoutFuel / wireTpl / capacitorTpl leaks
+        Assert.Equal(2, sliced.SettingsChanges.Count);
+        Assert.Contains(sliced.SettingsChanges, c => c.Path == $"itemWeights.{salewaTpl}" && c.Kind == JsonChangeKind.Modified);
+        Assert.Contains(sliced.SettingsChanges, c => c.Path == "directRecords[0].rate" && c.Kind == JsonChangeKind.Modified);
+
+        // 2. Areas & Stages: areaLeakFreeId suppressed completely; areaContainerAndInScopeBonusImpId reports ONLY Stage.Container + projected bonus/imp deltas!
+        var onlyArea = Assert.Single(sliced.ModifiedAreas);
+        Assert.Equal(areaContainerAndInScopeBonusImpId, onlyArea.Id);
+        Assert.Empty(onlyArea.ScalarChanges);
+        var onlyStage = Assert.Single(onlyArea.ModifiedStages);
+        var onlyStageScalar = Assert.Single(onlyStage.ScalarChanges);
+        Assert.Equal("Container", onlyStageScalar.Field);
+        Assert.Equal(junkBoxTpl.Value, onlyStageScalar.Before);
+        Assert.Equal(medCaseTpl.Value, onlyStageScalar.After);
+        Assert.Equal(1, onlyStage.AddedBonusesCount);
+        Assert.Equal(1, onlyStage.RemovedBonusesCount);
+        Assert.Equal(1, onlyStage.AddedImprovementsCount);
+        Assert.Equal(1, onlyStage.RemovedImprovementsCount);
+
+        // 3. Recipes: owned Salewa & transitioning recipe keep scalars (0 out-of-scope req deltas); unowned Wire omitted; unowned Cap keeps only Meds req delta (0 scalars)
+        Assert.Equal(3, sliced.ModifiedRecipes.Count);
+        var ownedSalewaMod = Assert.Single(sliced.ModifiedRecipes, r => r.Id == recipeOwnedSalewaId);
+        Assert.Equal(2, ownedSalewaMod.ScalarChanges.Count);
+        Assert.Contains(ownedSalewaMod.ScalarChanges, s => s.Field == "Count");
+        Assert.Contains(ownedSalewaMod.ScalarChanges, s => s.Field == "ProductionTime");
+        Assert.Equal(0, ownedSalewaMod.AddedRequirementsCount);
+        Assert.Equal(0, ownedSalewaMod.RemovedRequirementsCount);
+
+        var unownedCapMod = Assert.Single(sliced.ModifiedRecipes, r => r.Id == recipeUnownedMedsReqDeltaId);
+        Assert.Empty(unownedCapMod.ScalarChanges);
+        Assert.Equal(1, unownedCapMod.AddedRequirementsCount);
+        Assert.Equal(1, unownedCapMod.RemovedRequirementsCount);
+
+        var transitionMod = Assert.Single(sliced.ModifiedRecipes, r => r.Id == recipeTransitionOutId);
+        Assert.Contains(transitionMod.ScalarChanges, s => s.Field == "EndProduct");
+        Assert.Contains(transitionMod.ScalarChanges, s => s.Field == "ProductionTime");
+
+        // 4. ScavRecipes: owned retains scalars & filters out wireTpl req delta; one-sided swaps suppress scalars!
+        Assert.Equal(3, sliced.ModifiedScavRecipes.Count);
+        var scavOwnedMod = Assert.Single(sliced.ModifiedScavRecipes, s => s.Id == scavOwnedId);
+        Assert.Equal(2, scavOwnedMod.ScalarChanges.Count);
+        Assert.Equal(0, scavOwnedMod.AddedRequirementsCount);
+        Assert.Equal(0, scavOwnedMod.RemovedRequirementsCount);
+
+        var scavOutMod = Assert.Single(sliced.ModifiedScavRecipes, s => s.Id == scavSwapOutId);
+        Assert.Empty(scavOutMod.ScalarChanges);
+        Assert.Equal(0, scavOutMod.AddedRequirementsCount);
+        Assert.Equal(1, scavOutMod.RemovedRequirementsCount);
+
+        var scavInMod = Assert.Single(sliced.ModifiedScavRecipes, s => s.Id == scavSwapInId);
+        Assert.Empty(scavInMod.ScalarChanges);
+        Assert.Equal(1, scavInMod.AddedRequirementsCount);
+        Assert.Equal(0, scavInMod.RemovedRequirementsCount);
+
+        // 5 & 6. Customisations: owned Global retains scalars (0 out-of-scope cond deltas); unowned Global & Slot suppress scalars and filter conditions!
+        Assert.Equal(3, sliced.ModifiedCustomisations.Count);
+        var ownedGlobalMod = Assert.Single(sliced.ModifiedCustomisations, c => c.Id == custGlobalOwnedId);
+        Assert.Equal(2, ownedGlobalMod.ScalarChanges.Count);
+        Assert.Equal(0, ownedGlobalMod.AddedConditionsCount);
+        Assert.Equal(0, ownedGlobalMod.RemovedConditionsCount);
+
+        var unownedGlobalCondMod = Assert.Single(sliced.ModifiedCustomisations, c => c.Id == custGlobalUnownedCondDeltaId);
+        Assert.Empty(unownedGlobalCondMod.ScalarChanges);
+        Assert.Equal(1, unownedGlobalCondMod.AddedConditionsCount);
+        Assert.Equal(1, unownedGlobalCondMod.RemovedConditionsCount);
+
+        var slotCondMod = Assert.Single(sliced.ModifiedCustomisations, c => c.Id == custSlotCondDeltaId);
+        Assert.Empty(slotCondMod.ScalarChanges);
+        Assert.Equal(0, slotCondMod.AddedConditionsCount);
+        Assert.Equal(1, slotCondMod.RemovedConditionsCount);
+    }
+
+    [Fact]
     public void HideoutDiffEngine_StageKeyComparer_Maintains_Total_Order_Without_Duplicates_For_Mixed_Stage_Keys()
     {
         static HideoutStage MakeStage(double constructionTime) =>

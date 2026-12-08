@@ -709,6 +709,11 @@ public static class Program
             stderr.WriteLine($"Warning: {scanWarning}");
         }
 
+        if (report.Impact?.WatchProfileWarning is { Length: > 0 } watchProfileWarning)
+        {
+            stderr.WriteLine($"Warning: {watchProfileWarning}");
+        }
+
         if (report.Impact is { DistinctReferencedIdCount: 0, SymbolicReferenceHint.Length: > 0 } symbolicOnlyImpact)
         {
             stderr.WriteLine($"Hint: {symbolicOnlyImpact.SymbolicReferenceHint}");
@@ -755,11 +760,16 @@ public static class Program
                 stdout.WriteLine($"  Scan Warning: {scanWarning}");
             }
 
+            if (impact.WatchProfileWarning is { Length: > 0 } watchProfileWarning)
+            {
+                stdout.WriteLine($"  Watch Profile Warning: {watchProfileWarning}");
+            }
+
             if (impact.SuppressedModDeclaredIdCount > 0)
             {
                 stdout.WriteLine(string.Create(
                     CultureInfo.InvariantCulture,
-                    $"  Note: Suppressed {impact.SuppressedModDeclaredIdCount} mod-declared JSON self-ID(s) from BrokenId checks."));
+                    $"  Note: Suppressed {impact.SuppressedModDeclaredIdCount} mod-declared self-ID(s) from BrokenId checks."));
             }
 
             if (impact.ResolvedSymbolicSummary is { Length: > 0 } resolvedSymbolicSummary)
