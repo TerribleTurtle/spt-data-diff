@@ -2,6 +2,20 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Expanded `ModDirectoryScanner` coverage to `.mts`, `.cts`, `.mjs`, `.cjs` (skipping `*.d.mts` and `*.d.cts` TypeScript declaration stubs alongside `*.d.ts`), `.toml` (`#` comments outside basic/literal single-line and multi-line strings), and `.ini` (`#` and `;` comments), excluded `.sarif` files and `spt-data-diff` SARIF 2.1.0 JSON artifacts in `IsSptDataDiffArtifactRoot`, and exposed `Ordinal`-sorted canonical `ModScanResult.ScannedFiles`.
+- Blanked plain JS, TS, and C# string literals ahead of `SymbolicEnumCandidateRegex` while preserving `{...}` and `${...}` nested interpolation holes and exact 1-based line numbers.
+- Added project-scoped C# `global using SPTarkov.Server.Core.Models.Spt.Config;` and `.csproj` / `Directory.Build.props` `<Using Include="SPTarkov.Server.Core.Models.Spt.Config" />` detection strictly within `.csproj` and scan-root boundaries (honoring `Alias` and `Remove` attributes with DTD-prohibited XML parsing).
+- Extended automatic `BrokenId` self-ID suppression (`ModDeclaredIds`) to C# and TS/JS non-comparison initializers (`NewId`, `newId`, `CustomId`, `customId`, and `_id` assigned via `=` or `:` with a 24-hex string or `new MongoId("...")`), keeping vanilla overrides, explicit `watchedIds`, `==`/`===` comparisons, ternary expressions, and reference fields (`Template`, `ItemTpl`, `ParentId`, `QuestId`, `Target`, `Id`) strict.
+- Surfaced `[JsonIgnore]` `ImpactReport.WatchProfileWarning` across Markdown `## Mod Impact` / `## Summary`, `-o` terminal summaries, and `stderr` when `watchedIds` and `ignoredIds` list overlapping MongoIds, without altering `schemas/*.schema.json`.
+
+### Fixed
+
+- Closed six `HideoutDiffEngine` `--parent` subtree slicing leaks: sliced `hideout/settings.json` via `ConfigsDiffEngine.TrySliceConfigElement`, guarded non-item `HideoutAreaEntry` and `HideoutStage` scalars behind `!filter.IsActive` (retaining item-filtered `Stage.Container`), projected `HideoutBonus` (`TemplateId` and `Filter`) and `HideoutImprovement` (`Requirements` and `Bonuses`, omitting `ImprovementTime`-only diffs under `--parent`), retained `DiffSingleRecipe` scalars strictly when `EndProduct` matches `--parent`, suppressed `DiffScavRecipes` scalars on one-sided payment matches, guarded unowned `Global` and all `Slot` hideout customisation scalars, and filtered hideout `Requirements` and `Conditions` via `ConfigsDiffEngine.ContainsAnyAllowedId`.
+
 ## [0.5.0] - 2026-12-07
 
 Snapshot-backed symbolic resolution for `Traders.*`, `HideoutAreas.*` (TypeScript and C# PascalCase), and profile-free SPT configs (`ConfigTypes.*` and C# `<Stem>Config` DI types), opt-in `spt-data-diff init --detect [--from <source>]` watch-profile pre-population, and `Node`-first template hierarchy resolution (`schemaVersion: 2`).

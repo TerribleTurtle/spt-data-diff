@@ -62,7 +62,7 @@ spt-data-diff snapshot "C:\SPT_500" "C:\Snapshots\spt_500.json.gz"
 
 ### 3. Optional: Create `mod.watch.jsonc` for custom IDs, item categories & SPT configs
 
-If your mod creates custom C# or TypeScript 24-hex IDs, modifies whole item categories (like keys or armor plates without hardcoding every hex ID), or reads SPT `configs/*.json` files, initialize a starter [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) in your mod root:
+If your mod defines custom 24-hex IDs outside standard `NewId`/`CustomId`/`_id` initializers, modifies whole item categories (like keys or armor plates without hardcoding every hex ID), or reads SPT `configs/*.json` files, initialize a starter [`mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc) in your mod root:
 
 ```powershell
 cd C:\Dev\MyMod
@@ -153,6 +153,7 @@ spt-data-diff diff "C:\Snapshots\spt_416.json.gz" "C:\SPT_500" --watch ".\mod.wa
 spt-data-diff check "C:\Snapshots\spt_416.json.gz" "C:\Snapshots\spt_500.json.gz" . -f json -o ".\impact.json" --exit-code
 ```
 
+- **Subtree slicing (`--parent`):** Passing `-p|--parent <idOrNodeName>` (repeatable) slices all nine game diff sections to matching template subtrees (including `hideout` settings via config slicing, projected stage bonuses and improvements, and owned craft recipes, scav case tiers, and hideout customisations) while keeping `## Mod Impact` evaluated against the full unsliced snapshots.
 - **Noise compaction vs. `--full`:** Default Markdown caps `Mod Impact` alerts at 25 per alert kind (preserving full tier counts), caps per-alert details at 8 lines (ordering non-`locations` changes ahead of per-map `locations` lines), rolls up identical `>= 100`-item property transitions, and caps `Verified References` and high-cardinality lists at 25 entries (retaining top movers). Pass `--full` to expand every Markdown alert, detail line, provenance list, and table; `--format json` is always 100% lossless.
 - **Exit codes:** `0` = clean (or gating flag omitted), `1` = gated alerts (`check --exit-code` / `diff --exit-on-alerts`) or any rendered diff/alert (`diff --exit-code`), `2` = invalid CLI arguments or missing/malformed input. Run `spt-data-diff --help` or `spt-data-diff <command> --help` for all flags.
 - **JSON Schemas:** JSON reports (`schemaVersion: 2`) validate against [`schemas/diff-report.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v2.schema.json), and watch profiles (`schemaVersion` `1` or `2`) validate against [`schemas/watch-profile.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v2.schema.json) (legacy `v1` schemas remain at [`schemas/diff-report.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v1.schema.json) and [`schemas/watch-profile.v1.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v1.schema.json)).
