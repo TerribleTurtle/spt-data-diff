@@ -2643,4 +2643,462 @@ public sealed class RenderingAndSchemaTests
             }
         }
     }
+
+    [Fact]
+    public void DiffReport_HasAlertsAtOrAbove_Respects_Action_Review_And_Any_Thresholds()
+    {
+        DiffReport CreateReportWithAlerts(ImpactReport? impact) => new(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: null,
+            Locations: null,
+            Quests: null,
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: impact);
+
+        var noImpact = CreateReportWithAlerts(null);
+        Assert.False(noImpact.HasAlertsAtOrAbove(AlertFailThreshold.Any));
+        Assert.False(noImpact.HasAlertsAtOrAbove(AlertFailThreshold.Review));
+        Assert.False(noImpact.HasAlertsAtOrAbove(AlertFailThreshold.Action));
+        Assert.Throws<ArgumentOutOfRangeException>(() => noImpact.HasAlertsAtOrAbove((AlertFailThreshold)99));
+
+        var emptyAlerts = CreateReportWithAlerts(new ImpactReport(1, 0, 0, [], []));
+        Assert.False(emptyAlerts.HasAlertsAtOrAbove(AlertFailThreshold.Any));
+
+        var infoOnly = CreateReportWithAlerts(new ImpactReport(
+            1,
+            0,
+            0,
+            [],
+            [
+                new ImpactAlert(
+                    ImpactAlertKind.NewWatchedDescendant,
+                    FakeId(0xa001).Value,
+                    "Item",
+                    "New Key",
+                    [new SourceProvenance("mod.watch.jsonc", null)],
+                    ["Added under watched parent Key."]),
+            ]));
+        Assert.True(infoOnly.HasAlertsAtOrAbove(AlertFailThreshold.Any));
+        Assert.False(infoOnly.HasAlertsAtOrAbove(AlertFailThreshold.Review));
+        Assert.False(infoOnly.HasAlertsAtOrAbove(AlertFailThreshold.Action));
+
+        var reviewAndInfo = CreateReportWithAlerts(new ImpactReport(
+            1,
+            1,
+            1,
+            [],
+            [
+                infoOnly.Impact!.Alerts[0],
+                new ImpactAlert(
+                    ImpactAlertKind.Modified,
+                    FakeId(0xa002).Value,
+                    "Item",
+                    "Changed Key",
+                    [new SourceProvenance("src/Mod.cs", 10)],
+                    ["items: Weight: 0.1 -> 0.2"]),
+            ]));
+        Assert.True(reviewAndInfo.HasAlertsAtOrAbove(AlertFailThreshold.Any));
+        Assert.True(reviewAndInfo.HasAlertsAtOrAbove(AlertFailThreshold.Review));
+        Assert.False(reviewAndInfo.HasAlertsAtOrAbove(AlertFailThreshold.Action));
+
+        foreach (var actionKind in new[]
+        {
+            ImpactAlertKind.Removed,
+            ImpactAlertKind.BrokenId,
+            ImpactAlertKind.Reparented,
+        })
+        {
+            var actionReport = CreateReportWithAlerts(new ImpactReport(
+                1,
+                1,
+                0,
+                [],
+                [
+                    new ImpactAlert(
+                        actionKind,
+                        FakeId(0xa003).Value,
+                        "Item",
+                        "Broken Entity",
+                        [new SourceProvenance("src/Mod.cs", 12)],
+                        ["Action required detail."]),
+                ]));
+            Assert.True(actionReport.HasAlertsAtOrAbove(AlertFailThreshold.Any));
+            Assert.True(actionReport.HasAlertsAtOrAbove(AlertFailThreshold.Review));
+            Assert.True(actionReport.HasAlertsAtOrAbove(AlertFailThreshold.Action));
+        }
+    }
+
+    [Fact]
+    public void SarifDiffRenderer_Emits_Valid_Sarif210_SrcRoot_Uris_Rules_SDD001_To_SDD005_RelatedLocations_Line1_Fallback_And_Scanner_Skips_Output()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_sarif_render_{Guid.NewGuid():N}");
+        var modRoot = Path.Combine(tempRoot, "my_mod");
+        var externalDir = Path.Combine(tempRoot, "external_profiles");
+        Directory.CreateDirectory(Path.Combine(modRoot, "src", "My Mod"));
+        Directory.CreateDirectory(externalDir);
+
+        try
+        {
+            var primaryFile = Path.Combine(modRoot, "src", "Mod.cs");
+            var spacedFile = Path.Combine(modRoot, "src", "My Mod", "Item#1.cs");
+            var watchFile = Path.Combine(modRoot, "mod.watch.jsonc");
+            var externalWatch = Path.Combine(externalDir, "shared.watch.jsonc");
+
+            var alerts = new[]
+            {
+                new ImpactAlert(
+                    ImpactAlertKind.Removed,
+                    FakeId(0xb001).Value,
+                    "Item",
+                    "Dorm room 206 key",
+                    [
+                        new SourceProvenance(primaryFile, 14),
+                        new SourceProvenance(spacedFile, 27),
+                        new SourceProvenance(watchFile, null),
+                    ],
+                    ["Removed in after snapshot (Item: Dorm room 206 key)."]),
+                new ImpactAlert(
+                    ImpactAlertKind.BrokenId,
+                    FakeId(0xb002).Value,
+                    null,
+                    null,
+                    [new SourceProvenance(watchFile, null)],
+                    ["Referenced 24-hex MongoId does not exist in before or after snapshot."]),
+                new ImpactAlert(
+                    ImpactAlertKind.BrokenId,
+                    FakeId(0xb003).Value,
+                    null,
+                    null,
+                    [new SourceProvenance(watchFile, null)],
+                    ["Referenced 24-hex MongoId does not exist in before or after snapshot."]),
+                new ImpactAlert(
+                    ImpactAlertKind.Reparented,
+                    FakeId(0xb004).Value,
+                    "Item",
+                    "Custom Plate",
+                    [new SourceProvenance(primaryFile, 42)],
+                    ["Item parent changed: Armor -> ArmorPlate."]),
+                new ImpactAlert(
+                    ImpactAlertKind.Modified,
+                    FakeId(0xb005).Value,
+                    "Item",
+                    "Factory exit key",
+                    [new SourceProvenance(primaryFile, 9)],
+                    [
+                        "locations (bigmap): loose spawnpoints: 1 -> 2",
+                        "items: MaxUses: 20 -> 40",
+                    ]),
+                new ImpactAlert(
+                    ImpactAlertKind.NewWatchedDescendant,
+                    FakeId(0xb006).Value,
+                    "Item",
+                    "New Reserve Key",
+                    [new SourceProvenance(externalWatch, null)],
+                    ["Added under watched parent 'Key'."]),
+            };
+
+            var impact = new ImpactReport(
+                ScannedFileCount: 0,
+                DistinctReferencedIdCount: 5,
+                VerifiedIdCount: 3,
+                VerifiedIds: [],
+                Alerts: alerts)
+            {
+                ConfiguredScanDirCount = 1,
+                SkippedDllCount = 2,
+                WatchProfileWarning = "Watch profile lists 1 MongoId(s) in both 'watchedIds' and 'ignoredIds'.",
+            };
+
+            var report = new DiffReport(
+                SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+                ParentFilters: [],
+                UnresolvedParentFilters: [],
+                Items: null,
+                Economy: null,
+                Configs: null,
+                Locations: null,
+                Quests: null,
+                Traders: null,
+                Hideout: null,
+                Globals: null,
+                Bots: null,
+                Impact: impact);
+
+            Assert.Throws<ArgumentNullException>(() => SarifDiffRenderer.Render(null!));
+            Assert.Throws<InvalidDataException>(() => SarifDiffRenderer.Render(report with { SchemaVersion = 1 }, modRoot));
+            Assert.Throws<InvalidDataException>(() => SarifDiffRenderer.Render(report with { SchemaVersion = 99 }, modRoot));
+
+            var sarifJson = SarifDiffRenderer.Render(report, sourceRoot: modRoot, indented: true);
+            var compactSarif = SarifDiffRenderer.Render(report, sourceRoot: modRoot, indented: false);
+            Assert.DoesNotContain("\r\n", sarifJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("\n", compactSarif, StringComparison.Ordinal);
+
+            using var doc = JsonDocument.Parse(sarifJson);
+            var root = doc.RootElement;
+            Assert.Equal("https://json.schemastore.org/sarif-2.1.0.json", root.GetProperty("$schema").GetString());
+            Assert.Equal("2.1.0", root.GetProperty("version").GetString());
+
+            var run = Assert.Single(root.GetProperty("runs").EnumerateArray());
+            var driver = run.GetProperty("tool").GetProperty("driver");
+            Assert.Equal("spt-data-diff", driver.GetProperty("name").GetString());
+
+            var rules = driver.GetProperty("rules");
+            Assert.Equal(5, rules.GetArrayLength());
+            Assert.Equal("SDD001", rules[0].GetProperty("id").GetString());
+            Assert.Equal("error", rules[0].GetProperty("defaultConfiguration").GetProperty("level").GetString());
+            Assert.Equal("SDD002", rules[1].GetProperty("id").GetString());
+            Assert.Equal("error", rules[1].GetProperty("defaultConfiguration").GetProperty("level").GetString());
+            Assert.Equal("SDD003", rules[2].GetProperty("id").GetString());
+            Assert.Equal("error", rules[2].GetProperty("defaultConfiguration").GetProperty("level").GetString());
+            Assert.Equal("SDD004", rules[3].GetProperty("id").GetString());
+            Assert.Equal("warning", rules[3].GetProperty("defaultConfiguration").GetProperty("level").GetString());
+            Assert.Equal("SDD005", rules[4].GetProperty("id").GetString());
+            Assert.Equal("note", rules[4].GetProperty("defaultConfiguration").GetProperty("level").GetString());
+
+            // originalUriBaseIds.%SRCROOT%.uri ends with '/'
+            var srcRootUri = run.GetProperty("originalUriBaseIds").GetProperty("%SRCROOT%").GetProperty("uri").GetString();
+            Assert.NotNull(srcRootUri);
+            Assert.StartsWith("file:///", srcRootUri!, StringComparison.Ordinal);
+            Assert.EndsWith("/", srcRootUri!, StringComparison.Ordinal);
+
+            // Tool execution notifications capture ScanWarning + WatchProfileWarning without inflating results
+            var invocation = Assert.Single(run.GetProperty("invocations").EnumerateArray());
+            Assert.True(invocation.GetProperty("executionSuccessful").GetBoolean());
+            Assert.Equal(2, invocation.GetProperty("toolExecutionNotifications").GetArrayLength());
+
+            var results = run.GetProperty("results");
+            Assert.Equal(6, results.GetArrayLength());
+
+            // Result 0: SDD001 Removed with primary location + 2 relatedLocations (URI-escaped space/# and line-1 watch fallback)
+            var r0 = results[0];
+            Assert.Equal("SDD001", r0.GetProperty("ruleId").GetString());
+            Assert.Equal(0, r0.GetProperty("ruleIndex").GetInt32());
+            Assert.Equal("error", r0.GetProperty("level").GetString());
+            var r0Primary = Assert.Single(r0.GetProperty("locations").EnumerateArray()).GetProperty("physicalLocation");
+            Assert.Equal("src/Mod.cs", r0Primary.GetProperty("artifactLocation").GetProperty("uri").GetString());
+            Assert.Equal("%SRCROOT%", r0Primary.GetProperty("artifactLocation").GetProperty("uriBaseId").GetString());
+            Assert.Equal(14, r0Primary.GetProperty("region").GetProperty("startLine").GetInt32());
+
+            var r0Related = r0.GetProperty("relatedLocations");
+            Assert.Equal(2, r0Related.GetArrayLength());
+            Assert.Equal(1, r0Related[0].GetProperty("id").GetInt32());
+            Assert.Equal(
+                "src/My%20Mod/Item%231.cs",
+                r0Related[0].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uri").GetString());
+            Assert.Equal(
+                "%SRCROOT%",
+                r0Related[0].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uriBaseId").GetString());
+            Assert.Equal(27, r0Related[0].GetProperty("physicalLocation").GetProperty("region").GetProperty("startLine").GetInt32());
+            Assert.False(string.IsNullOrWhiteSpace(r0Related[0].GetProperty("message").GetProperty("text").GetString()));
+
+            Assert.Equal(2, r0Related[1].GetProperty("id").GetInt32());
+            Assert.Equal(
+                "mod.watch.jsonc",
+                r0Related[1].GetProperty("physicalLocation").GetProperty("artifactLocation").GetProperty("uri").GetString());
+            Assert.Equal(1, r0Related[1].GetProperty("physicalLocation").GetProperty("region").GetProperty("startLine").GetInt32());
+
+            // Results 1 & 2: Two BrokenId alerts both on mod.watch.jsonc line 1 must get distinct partialFingerprints
+            var r1 = results[1];
+            var r2 = results[2];
+            Assert.Equal("SDD002", r1.GetProperty("ruleId").GetString());
+            Assert.Equal(1, r1.GetProperty("ruleIndex").GetInt32());
+            Assert.Equal("error", r1.GetProperty("level").GetString());
+            var r1Loc = Assert.Single(r1.GetProperty("locations").EnumerateArray()).GetProperty("physicalLocation");
+            Assert.Equal("mod.watch.jsonc", r1Loc.GetProperty("artifactLocation").GetProperty("uri").GetString());
+            Assert.Equal(1, r1Loc.GetProperty("region").GetProperty("startLine").GetInt32());
+            Assert.False(r1.TryGetProperty("relatedLocations", out _));
+
+            var fp1 = r1.GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString();
+            var fp2 = r2.GetProperty("partialFingerprints").GetProperty("primaryLocationLineHash").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(fp1));
+            Assert.NotEqual(fp1, fp2);
+
+            // Result 3: SDD003 Reparented -> error
+            Assert.Equal("SDD003", results[3].GetProperty("ruleId").GetString());
+            Assert.Equal(2, results[3].GetProperty("ruleIndex").GetInt32());
+            Assert.Equal("error", results[3].GetProperty("level").GetString());
+
+            // Result 4: SDD004 Modified -> warning, non-locations details ordered ahead of locations details
+            Assert.Equal("SDD004", results[4].GetProperty("ruleId").GetString());
+            Assert.Equal(3, results[4].GetProperty("ruleIndex").GetInt32());
+            Assert.Equal("warning", results[4].GetProperty("level").GetString());
+            var modMsg = results[4].GetProperty("message").GetProperty("text").GetString()!;
+            Assert.True(
+                modMsg.IndexOf("items: MaxUses", StringComparison.Ordinal)
+                < modMsg.IndexOf("locations (bigmap)", StringComparison.Ordinal));
+
+            // Result 5: SDD005 NewWatchedDescendant outside sourceRoot -> absolute file:/// URI without uriBaseId, startLine 1
+            var r5 = results[5];
+            Assert.Equal("SDD005", r5.GetProperty("ruleId").GetString());
+            Assert.Equal(4, r5.GetProperty("ruleIndex").GetInt32());
+            Assert.Equal("note", r5.GetProperty("level").GetString());
+            var r5Artifact = Assert.Single(r5.GetProperty("locations").EnumerateArray())
+                .GetProperty("physicalLocation")
+                .GetProperty("artifactLocation");
+            Assert.StartsWith("file:///", r5Artifact.GetProperty("uri").GetString()!, StringComparison.Ordinal);
+            Assert.False(r5Artifact.TryGetProperty("uriBaseId", out _));
+
+            // Inferred sourceRoot (sourceRoot: null) resolves common ancestor tempRoot so both my_mod and external_profiles stay %SRCROOT%-relative,
+            // and dot-segment relative paths collapse cleanly without leaking '..' under %SRCROOT%.
+            using (var inferredDoc = JsonDocument.Parse(SarifDiffRenderer.Render(report, sourceRoot: null)))
+            {
+                var inferredR5Artifact = inferredDoc.RootElement.GetProperty("runs")[0].GetProperty("results")[5]
+                    .GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation");
+                Assert.Equal("external_profiles/shared.watch.jsonc", inferredR5Artifact.GetProperty("uri").GetString());
+                Assert.Equal("%SRCROOT%", inferredR5Artifact.GetProperty("uriBaseId").GetString());
+            }
+
+            var dotSegReport = report with
+            {
+                Impact = new ImpactReport(
+                    1,
+                    1,
+                    0,
+                    [],
+                    [
+                        new ImpactAlert(
+                            ImpactAlertKind.BrokenId,
+                            FakeId(0xb007).Value,
+                            null,
+                            null,
+                            [
+                                new SourceProvenance("src/./sub/../Mod.cs", 5),
+                                new SourceProvenance("src/../../escaped.cs", 8),
+                            ],
+                            ["Broken ID"]),
+                    ]),
+            };
+            using (var dotSegDoc = JsonDocument.Parse(SarifDiffRenderer.Render(dotSegReport, sourceRoot: modRoot)))
+            {
+                var dotRes = dotSegDoc.RootElement.GetProperty("runs")[0].GetProperty("results")[0];
+                var dotPrimary = dotRes.GetProperty("locations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation");
+                Assert.Equal("src/Mod.cs", dotPrimary.GetProperty("uri").GetString());
+                Assert.Equal("%SRCROOT%", dotPrimary.GetProperty("uriBaseId").GetString());
+
+                var dotEscaped = dotRes.GetProperty("relatedLocations")[0].GetProperty("physicalLocation").GetProperty("artifactLocation");
+                Assert.StartsWith("file:///", dotEscaped.GetProperty("uri").GetString()!, StringComparison.Ordinal);
+                Assert.False(dotEscaped.TryGetProperty("uriBaseId", out _));
+            }
+
+            // Writing rendered SARIF as .sarif.json inside modRoot is auto-skipped by ModDirectoryScanner
+            var sarifJsonArtifactPath = Path.Combine(modRoot, "ci-output.sarif.json");
+            File.WriteAllText(sarifJsonArtifactPath, sarifJson, new UTF8Encoding(false));
+            var scan = ModDirectoryScanner.ScanDirectories([modRoot], excludeDirsOverride: []);
+            Assert.Equal(0, scan.ScannedFileCount);
+            Assert.Equal(1, scan.SkippedGeneratedFileCount);
+            Assert.Empty(scan.ReferencesById);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void GitHubAnnotationsDiffRenderer_Fans_Out_Three_Sites_By_Default_All_Under_Full_Escapes_Commands_And_Emits_Warnings()
+    {
+        var sites = new[]
+        {
+            new SourceProvenance("src/A,1:x%.cs", 10),
+            new SourceProvenance("src/B.cs", 20),
+            new SourceProvenance("mod.watch.jsonc", null),
+            new SourceProvenance("src/D.cs", 40),
+            new SourceProvenance("src/E.cs", 50),
+        };
+
+        var alerts = new[]
+        {
+            new ImpactAlert(
+                ImpactAlertKind.Removed,
+                FakeId(0xc001).Value,
+                "Item",
+                "Key, 206: A%B",
+                sites,
+                ["Removed in after snapshot.\nLine 2\r\n50% change."]),
+            new ImpactAlert(
+                ImpactAlertKind.Modified,
+                FakeId(0xc002).Value,
+                "Item",
+                "Factory key",
+                [new SourceProvenance("src/Prices.cs", 7)],
+                ["economy: flea price: 45000 -> 65000 RUB (+20000 RUB, +44.44%)"]),
+            new ImpactAlert(
+                ImpactAlertKind.NewWatchedDescendant,
+                FakeId(0xc003).Value,
+                "Item",
+                "New Key",
+                [new SourceProvenance("mod.watch.jsonc", null)],
+                ["Added under watched parent 'Key'."]),
+        };
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: null,
+            Locations: null,
+            Quests: null,
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: new ImpactReport(
+                ScannedFileCount: 0,
+                DistinctReferencedIdCount: 3,
+                VerifiedIdCount: 2,
+                VerifiedIds: [],
+                Alerts: alerts)
+            {
+                ConfiguredScanDirCount = 1,
+                WatchProfileWarning = "Overlap 100% warning",
+            });
+
+        Assert.Throws<ArgumentNullException>(() => GitHubAnnotationsDiffRenderer.Render(null!));
+        Assert.Throws<InvalidDataException>(() => GitHubAnnotationsDiffRenderer.Render(report with { SchemaVersion = 1 }));
+
+        var cleanReport = report with
+        {
+            Impact = new ImpactReport(2, 1, 1, [], []),
+        };
+        Assert.Equal(string.Empty, GitHubAnnotationsDiffRenderer.Render(cleanReport));
+
+        var defaultRendered = GitHubAnnotationsDiffRenderer.Render(report, full: false);
+        Assert.DoesNotContain("\r\n", defaultRendered, StringComparison.Ordinal);
+        var defaultLines = defaultRendered.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        // 2 warnings (ScanWarning + WatchProfileWarning) + 3 capped sites for Removed + 1 Modified + 1 NewWatchedDescendant = 7 lines
+        Assert.Equal(7, defaultLines.Length);
+        Assert.StartsWith("::warning title=spt-data-diff Scan Warning::", defaultLines[0], StringComparison.Ordinal);
+        Assert.Contains("Overlap 100%25 warning", defaultLines[1], StringComparison.Ordinal);
+
+        // Property escaping (%, :, ,) and message data escaping (%, \r, \n) + line=1 fallback
+        Assert.StartsWith("::error file=src/A%2C1%3Ax%25.cs,line=10,title=SDD001 Removed%3A Key%2C 206%3A A%25B", defaultLines[2], StringComparison.Ordinal);
+        Assert.Contains("50%25 change.", defaultLines[2], StringComparison.Ordinal);
+        Assert.Contains("%0A", defaultLines[2], StringComparison.Ordinal);
+        Assert.Contains("+2 more site(s)", defaultLines[2], StringComparison.Ordinal);
+        Assert.StartsWith("::error file=src/B.cs,line=20,", defaultLines[3], StringComparison.Ordinal);
+        Assert.StartsWith("::error file=mod.watch.jsonc,line=1,", defaultLines[4], StringComparison.Ordinal);
+
+        Assert.StartsWith("::warning file=src/Prices.cs,line=7,title=SDD004 Modified%3A Factory key", defaultLines[5], StringComparison.Ordinal);
+        Assert.Contains("+44.44%25", defaultLines[5], StringComparison.Ordinal);
+        Assert.StartsWith("::notice file=mod.watch.jsonc,line=1,title=SDD005 NewWatchedDescendant%3A New Key", defaultLines[6], StringComparison.Ordinal);
+
+        var fullRendered = GitHubAnnotationsDiffRenderer.Render(report, full: true);
+        var fullLines = fullRendered.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        // 2 warnings + all 5 sites for Removed + 1 Modified + 1 NewWatchedDescendant = 9 lines
+        Assert.Equal(9, fullLines.Length);
+        Assert.Contains(fullLines, static l => l.StartsWith("::error file=src/D.cs,line=40,", StringComparison.Ordinal));
+        Assert.Contains(fullLines, static l => l.StartsWith("::error file=src/E.cs,line=50,", StringComparison.Ordinal));
+    }
 }

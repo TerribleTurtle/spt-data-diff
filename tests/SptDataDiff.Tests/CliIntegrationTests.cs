@@ -252,6 +252,26 @@ public sealed class CliIntegrationTests
     [InlineData("diff", "a", "b", "--scan-dir", ".", "--impact-only", "-s", "impact,items")]
     [InlineData("diff", "a", "b", "--scan-dir", ".", "--impact-only=false", "-s", "impact")]
     [InlineData("diff", "a", "b", "--scan-dir", ".", "--exit-code", "--exit-on-alerts")]
+    [InlineData("diff", "a", "b", "--format", "sarif")]
+    [InlineData("diff", "a", "b", "-f", "github")]
+    [InlineData("diff", "a", "b", "--sarif", "out.sarif")]
+    [InlineData("diff", "a", "b", "--fail-on", "action")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--fail-on", "bogus")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--fail-on")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--fail-on", "action", "--fail-on", "review")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--exit-code", "--fail-on", "action")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--exit-on-alerts=false", "--fail-on", "action")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--sarif")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--sarif", "   ")]
+    [InlineData("diff", "a", "b", "--scan-dir", ".", "--sarif", "a.sarif", "--sarif", "b.sarif")]
+    [InlineData("check", "a", "b", "--fail-on", "bogus")]
+    [InlineData("check", "a", "b", "--fail-on")]
+    [InlineData("check", "a", "b", "--fail-on", "action", "--fail-on", "any")]
+    [InlineData("check", "a", "b", "--exit-code=false", "--fail-on", "action")]
+    [InlineData("check", "a", "b", "--exit-on-alerts=false", "--fail-on", "review")]
+    [InlineData("check", "a", "b", "--sarif")]
+    [InlineData("check", "a", "b", "--sarif", "   ")]
+    [InlineData("check", "a", "b", "--sarif", "a.sarif", "--sarif", "b.sarif")]
     [InlineData("check")]
     [InlineData("check", "only-before")]
     [InlineData("check", "a", "b", "   ")]
@@ -1509,6 +1529,315 @@ public sealed class CliIntegrationTests
             }
         }
     }
+
+    [Fact]
+    public void Check_And_Diff_FailOn_Thresholds_Gate_Action_Review_And_Any_While_Preserving_Bare_Exit_Flag_Defaults()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        // Add a brand-new Key item under MechKeyNodeId (triggers NewWatchedDescendant under watchedParents: ["Key"])
+        // AND mutate Dorm206KeyId flea price (+5000 RUB, so global Economy has changes and referencing Dorm206KeyId triggers Modified).
+        const string newDescendantKeyId = "10000000000000000000f101";
+        var afterItemsPath = Path.Combine(afterDir, "database", "templates", "items.json");
+        var afterItemsObj = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(afterItemsPath, Encoding.UTF8))!;
+        using (var newItemDoc = JsonDocument.Parse($$"""
+        {
+          "_id": "{{newDescendantKeyId}}",
+          "_name": "key_new_wave3",
+          "_parent": "{{TestSptDataBuilder.MechKeyNodeId}}",
+          "_type": "Item",
+          "_props": { "Weight": 0.01, "MaximumNumberOfUsage": 10 }
+        }
+        """))
+        {
+            afterItemsObj[newDescendantKeyId] = newItemDoc.RootElement.Clone();
+        }
+
+        File.WriteAllText(afterItemsPath, JsonSerializer.Serialize(afterItemsObj), new UTF8Encoding(false));
+
+        var pricesPath = Path.Combine(afterDir, "database", "templates", "prices.json");
+        var pricesJson = JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(pricesPath, Encoding.UTF8))!;
+        pricesJson[TestSptDataBuilder.Dorm206KeyId.Value] += 5000;
+        File.WriteAllText(pricesPath, JsonSerializer.Serialize(pricesJson), new UTF8Encoding(false));
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_failon_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "my_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+
+        try
+        {
+            var modCsPath = Path.Combine(modDir, "src", "Mod.cs");
+            var watchPath = Path.Combine(modDir, "mod.watch.jsonc");
+
+            // Stage 1: Informational alert ONLY (NewWatchedDescendant via watchedParents: ["Key"], Mod.cs references unchanged WeaponItemId)
+            File.WriteAllText(
+                modCsPath,
+                $"public static class ModRefs {{ public const string Gun = \"{TestSptDataBuilder.WeaponItemId}\"; }}\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                watchPath,
+                """
+                {
+                  "schemaVersion": 2,
+                  "scanDirs": ["src"],
+                  "watchedParents": ["Key"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // Bare --exit-code / --exit-on-alerts retain 'any' default -> exit 1 on NewWatchedDescendant
+            Assert.Equal(1, RunCli("check", beforeDir, afterDir, modDir, "--exit-code").ExitCode);
+            Assert.Equal(1, RunCli("check", beforeDir, afterDir, modDir, "--exit-on-alerts").ExitCode);
+            Assert.Equal(1, RunCli("diff", beforeDir, afterDir, "--watch", watchPath, "--exit-on-alerts").ExitCode);
+
+            // --fail-on any -> exit 1; --fail-on review / action -> exit 0 (including when combined with --exit-code / --exit-on-alerts!)
+            Assert.Equal(1, RunCli("check", beforeDir, afterDir, modDir, "--fail-on", "any").ExitCode);
+            Assert.Equal(0, RunCli("check", beforeDir, afterDir, modDir, "--fail-on", "review").ExitCode);
+            Assert.Equal(0, RunCli("check", beforeDir, afterDir, modDir, "--fail-on=action").ExitCode);
+            Assert.Equal(0, RunCli("check", beforeDir, afterDir, modDir, "--exit-code", "--fail-on", "review").ExitCode);
+            Assert.Equal(0, RunCli("check", beforeDir, afterDir, modDir, "--exit-on-alerts", "--fail-on", "action").ExitCode);
+            Assert.Equal(0, RunCli("diff", beforeDir, afterDir, "--watch", watchPath, "--fail-on", "review").ExitCode);
+            Assert.Equal(0, RunCli("diff", beforeDir, afterDir, "--watch", watchPath, "--exit-on-alerts", "--fail-on", "review").ExitCode);
+
+            // Stage 2: Review alert (Modified on Dorm206KeyId) + Informational
+            File.WriteAllText(
+                modCsPath,
+                $"public static class ModRefs {{ public const string Key = \"{TestSptDataBuilder.Dorm206KeyId}\"; }}\n",
+                new UTF8Encoding(false));
+
+            Assert.Equal(0, RunCli("check", beforeDir, afterDir, modDir).ExitCode); // No gating flags -> 0
+            Assert.Equal(0, RunCli("check", beforeDir, afterDir, modDir, "--fail-on", "action").ExitCode);
+            Assert.Equal(0, RunCli("check", beforeDir, afterDir, modDir, "--exit-code", "--fail-on", "ACTION").ExitCode);
+            Assert.Equal(1, RunCli("check", beforeDir, afterDir, modDir, "--fail-on", "review").ExitCode);
+            Assert.Equal(0, RunCli("diff", beforeDir, afterDir, "--watch", watchPath, "--fail-on", "action").ExitCode);
+            Assert.Equal(1, RunCli("diff", beforeDir, afterDir, "--watch", watchPath, "--fail-on", "review").ExitCode);
+
+            // Stage 3: Action Required alert (BrokenId)
+            File.WriteAllText(
+                modCsPath,
+                "public static class ModRefs { public const string Broken = \"10000000000000000000dead\"; }\n",
+                new UTF8Encoding(false));
+
+            Assert.Equal(1, RunCli("check", beforeDir, afterDir, modDir, "--fail-on", "action").ExitCode);
+            Assert.Equal(1, RunCli("diff", beforeDir, afterDir, "--watch", watchPath, "--fail-on", "action").ExitCode);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void SinglePass_Sarif_And_GitHub_Formats_Enforce_Overlap_Guards_ExcludedOutputFiles_Stdout_Purity_And_Synced_Help()
+    {
+        using var beforeBuilder = new TestSptDataBuilder();
+        using var afterBuilder = new TestSptDataBuilder();
+        var beforeDir = beforeBuilder.BuildDefaultDataset();
+        var afterDir = afterBuilder.BuildDefaultDataset();
+
+        var pricesPath = Path.Combine(afterDir, "database", "templates", "prices.json");
+        var pricesJson = JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(pricesPath, Encoding.UTF8))!;
+        pricesJson[TestSptDataBuilder.Dorm206KeyId.Value] += 5000;
+        File.WriteAllText(pricesPath, JsonSerializer.Serialize(pricesJson), new UTF8Encoding(false));
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_sarif_gh_{Guid.NewGuid():N}");
+        var repoRoot = Path.Combine(tempRoot, "repo");
+        var modDir = Path.Combine(repoRoot, "packages", "my_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+
+        try
+        {
+            var beforeSnap = Path.Combine(tempRoot, "before.json.gz");
+            Assert.Equal(0, RunCli("snapshot", beforeDir, beforeSnap).ExitCode);
+
+            var modCsPath = Path.Combine(modDir, "src", "Mod.cs");
+            var watchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            File.WriteAllText(
+                modCsPath,
+                $"public static class ModRefs {{ public const string Key = \"{TestSptDataBuilder.Dorm206KeyId}\"; }}\n",
+                new UTF8Encoding(false));
+            File.WriteAllText(
+                watchPath,
+                """
+                {
+                  "schemaVersion": 2,
+                  "scanDirs": ["."],
+                  "watchedIds": ["10000000000000000000dead"]
+                }
+                """,
+                new UTF8Encoding(false));
+
+            // 1. Overlap & directory guards on --sarif <path> (all exit 2 before mutating disk)
+            var existingDir = Path.Combine(tempRoot, "existing_sarif_dir");
+            Directory.CreateDirectory(existingDir);
+            Assert.Equal(2, RunCli("check", beforeSnap, afterDir, modDir, "--sarif", existingDir).ExitCode);
+
+            var trailingDir = Path.Combine(tempRoot, "uncreated_sarif_dir") + Path.DirectorySeparatorChar;
+            Assert.Equal(2, RunCli("check", beforeSnap, afterDir, modDir, "--sarif", trailingDir).ExitCode);
+            Assert.False(Directory.Exists(Path.Combine(tempRoot, "uncreated_sarif_dir")));
+
+            var (overSnapExit, _, overSnapErr) = RunCli("check", beforeSnap, afterDir, modDir, "--sarif", beforeSnap);
+            Assert.Equal(2, overSnapExit);
+            Assert.Contains("must not overwrite input path", overSnapErr, StringComparison.Ordinal);
+
+            var evilInsideAfter = Path.Combine(afterDir, "configs", "evil.sarif");
+            var (overSptExit, _, overSptErr) = RunCli(
+                "check", beforeSnap, Path.Combine(afterDir, "database"), modDir, "--sarif", evilInsideAfter);
+            Assert.Equal(2, overSptExit);
+            Assert.Contains("must not write inside input SPT_Data directory", overSptErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(evilInsideAfter));
+
+            var originalWatch = File.ReadAllText(watchPath, Encoding.UTF8);
+            var (overAutoWatchExit, _, overAutoWatchErr) = RunCliInDir(
+                modDir, "check", beforeSnap, afterDir, "--sarif", "./mod.watch.jsonc");
+            Assert.Equal(2, overAutoWatchExit);
+            Assert.Contains("must not overwrite input path", overAutoWatchErr, StringComparison.Ordinal);
+            Assert.Equal(originalWatch, File.ReadAllText(watchPath, Encoding.UTF8));
+
+            var (overExplicitWatchExit, _, overExplicitWatchErr) = RunCli(
+                "diff", beforeSnap, afterDir, "--watch", watchPath, "--sarif", watchPath);
+            Assert.Equal(2, overExplicitWatchExit);
+            Assert.Contains("must not overwrite input path", overExplicitWatchErr, StringComparison.Ordinal);
+
+            var sameOutAndSarif = Path.Combine(tempRoot, "collision.sarif");
+            var (sameOutExit, _, sameOutErr) = RunCliInDir(
+                tempRoot, "check", beforeSnap, afterDir, modDir, "-o", "./collision.sarif", "--sarif", sameOutAndSarif);
+            Assert.Equal(2, sameOutExit);
+            Assert.Contains("--out", sameOutErr, StringComparison.Ordinal);
+            Assert.False(File.Exists(sameOutAndSarif));
+
+            // 2. ExcludedOutputFiles on --sarif prevents stale non-SARIF .json target from self-poisoning the scan,
+            //    and raw stdout (-f json|github|markdown|sarif without -o) stays 100% pure!
+            var inModSarifJson = Path.Combine(modDir, "ci-sidecar.json");
+            File.WriteAllText(
+                inModSarifJson,
+                "{ \"stalePoison\": \"10000000000000000000beef\" }\n",
+                new UTF8Encoding(false));
+
+            // 2a. -f json --sarif (from repoRoot on ./packages/my_mod): pure v2 JSON on stdout + monorepo-relative %SRCROOT% URIs in SARIF!
+            var (jsonSidecarExit, rawJsonStdout, jsonSidecarErr) = RunCliInDir(
+                repoRoot,
+                "check",
+                beforeSnap,
+                afterDir,
+                "./packages/my_mod",
+                "-f",
+                "json",
+                "--sarif",
+                inModSarifJson,
+                "--fail-on",
+                "action");
+            Assert.Equal(1, jsonSidecarExit); // watchedIds has BrokenId 1000...dead
+            Assert.Empty(jsonSidecarErr);
+            Assert.DoesNotContain("Wrote", rawJsonStdout, StringComparison.Ordinal);
+
+            using (var v2Doc = JsonDocument.Parse(rawJsonStdout))
+            {
+                var alertsEl = v2Doc.RootElement.GetProperty("impact").GetProperty("alerts");
+                // Exactly 2 alerts (1000...dead BrokenId + Dorm206KeyId Modified); 1000...beef from stale ci-sidecar.json was excluded!
+                Assert.Equal(2, alertsEl.GetArrayLength());
+            }
+
+            using (var sarifDoc = JsonDocument.Parse(File.ReadAllText(inModSarifJson, Encoding.UTF8)))
+            {
+                var results = sarifDoc.RootElement.GetProperty("runs")[0].GetProperty("results");
+                Assert.Equal(2, results.GetArrayLength());
+
+                // Alert 0: BrokenId from mod.watch.jsonc -> line 1 fallback & repoRoot-relative URI
+                var loc0 = results[0].GetProperty("locations")[0].GetProperty("physicalLocation");
+                Assert.Equal("packages/my_mod/mod.watch.jsonc", loc0.GetProperty("artifactLocation").GetProperty("uri").GetString());
+                Assert.Equal("%SRCROOT%", loc0.GetProperty("artifactLocation").GetProperty("uriBaseId").GetString());
+                Assert.Equal(1, loc0.GetProperty("region").GetProperty("startLine").GetInt32());
+
+                // Alert 1: Modified from src/Mod.cs -> line 1 & repoRoot-relative URI
+                var loc1 = results[1].GetProperty("locations")[0].GetProperty("physicalLocation");
+                Assert.Equal("packages/my_mod/src/Mod.cs", loc1.GetProperty("artifactLocation").GetProperty("uri").GetString());
+                Assert.Equal(1, loc1.GetProperty("region").GetProperty("startLine").GetInt32());
+            }
+
+            // 2b. -f github --sarif without -o: pure ::error / ::warning lines on stdout (zero sidecar receipt!)
+            //     Also re-scans modDir while ci-sidecar.json exists on disk, verifying zero self-poisoning!
+            var secondSarifPath = Path.Combine(tempRoot, "out", "results.sarif");
+            var (ghExit, ghStdout, ghErr) = RunCliInDir(
+                repoRoot,
+                "check",
+                beforeSnap,
+                afterDir,
+                "./packages/my_mod",
+                "-f",
+                "github",
+                "--sarif",
+                secondSarifPath,
+                "--fail-on",
+                "review");
+            Assert.Equal(1, ghExit);
+            Assert.Empty(ghErr);
+            Assert.DoesNotContain("Wrote", ghStdout, StringComparison.Ordinal);
+            var ghLines = ghStdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, ghLines.Length);
+            Assert.StartsWith("::error file=packages/my_mod/mod.watch.jsonc,line=1,title=SDD002 BrokenId", ghLines[0], StringComparison.Ordinal);
+            Assert.StartsWith("::warning file=packages/my_mod/src/Mod.cs,line=1,title=SDD004 Modified", ghLines[1], StringComparison.Ordinal);
+            Assert.True(File.Exists(secondSarifPath));
+
+            // 2c. -f sarif directly to stdout matches sidecar SARIF output
+            var (directSarifExit, directSarifStdout, directSarifErr) = RunCliInDir(
+                repoRoot,
+                "check",
+                beforeSnap,
+                afterDir,
+                "./packages/my_mod",
+                "-f",
+                "sarif");
+            Assert.Equal(0, directSarifExit); // No exit gate passed -> 0
+            Assert.Empty(directSarifErr);
+            Assert.Equal(File.ReadAllText(secondSarifPath, Encoding.UTF8), directSarifStdout);
+
+            // 2d. -o summary mode WITH --sarif prints both primary report and SARIF sidecar receipts
+            var mdOutPath = Path.Combine(tempRoot, "summary-report.md");
+            var sidecarOutPath = Path.Combine(tempRoot, "summary-sidecar.sarif");
+            var (sumExit, sumStdout, sumErr) = RunCli(
+                "check", beforeSnap, afterDir, modDir, "-o", mdOutPath, "--sarif", sidecarOutPath);
+            Assert.Equal(0, sumExit);
+            Assert.Empty(sumErr);
+            Assert.Contains(mdOutPath, sumStdout, StringComparison.Ordinal);
+            Assert.Contains(sidecarOutPath, sumStdout, StringComparison.Ordinal);
+            Assert.Contains("SARIF 2.1.0", sumStdout, StringComparison.Ordinal);
+
+            // 3. Synced check --help and diff --help include all CI flags and full section list
+            var (chkHelpExit, chkHelpOut, chkHelpErr) = RunCli("check", "--help");
+            Assert.Equal(0, chkHelpExit);
+            Assert.Empty(chkHelpErr);
+            Assert.Contains("sarif", chkHelpOut, StringComparison.Ordinal);
+            Assert.Contains("github", chkHelpOut, StringComparison.Ordinal);
+            Assert.Contains("--sarif", chkHelpOut, StringComparison.Ordinal);
+            Assert.Contains("--fail-on", chkHelpOut, StringComparison.Ordinal);
+            Assert.Contains("--impact-only", chkHelpOut, StringComparison.Ordinal);
+            Assert.Contains("--exit-on-alerts", chkHelpOut, StringComparison.Ordinal);
+            Assert.Contains("impact,items,economy,configs,locations,quests,traders,hideout,globals,bots", chkHelpOut, StringComparison.Ordinal);
+
+            var (diffHelpExit, diffHelpOut, diffHelpErr) = RunCli("diff", "--help");
+            Assert.Equal(0, diffHelpExit);
+            Assert.Empty(diffHelpErr);
+            Assert.Contains("sarif", diffHelpOut, StringComparison.Ordinal);
+            Assert.Contains("github", diffHelpOut, StringComparison.Ordinal);
+            Assert.Contains("--sarif", diffHelpOut, StringComparison.Ordinal);
+            Assert.Contains("--fail-on", diffHelpOut, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
 
     private static void CopyDirRecursive(string sourceDir, string destinationDir)
     {

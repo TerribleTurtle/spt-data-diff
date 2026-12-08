@@ -41,6 +41,53 @@ public sealed record DiffReport(
 
     [JsonIgnore]
     public DiffNameResolver? NameResolver { get; init; }
+
+    public bool HasAlertsAtOrAbove(AlertFailThreshold threshold)
+    {
+        if (threshold is not (AlertFailThreshold.Action or AlertFailThreshold.Review or AlertFailThreshold.Any))
+        {
+            throw new ArgumentOutOfRangeException(nameof(threshold), threshold, "Unsupported alert fail threshold.");
+        }
+
+        if (Impact is not { Alerts.Count: > 0 } impact)
+        {
+            return false;
+        }
+
+        if (threshold == AlertFailThreshold.Any)
+        {
+            return true;
+        }
+
+        foreach (var alert in impact.Alerts)
+        {
+            var matches = threshold switch
+            {
+                AlertFailThreshold.Action => alert.Kind is ImpactAlertKind.Removed
+                    or ImpactAlertKind.BrokenId
+                    or ImpactAlertKind.Reparented,
+                AlertFailThreshold.Review => alert.Kind is ImpactAlertKind.Removed
+                    or ImpactAlertKind.BrokenId
+                    or ImpactAlertKind.Reparented
+                    or ImpactAlertKind.Modified,
+                _ => true,
+            };
+
+            if (matches)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}
+
+public enum AlertFailThreshold
+{
+    Action,
+    Review,
+    Any,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<JsonChangeKind>))]
