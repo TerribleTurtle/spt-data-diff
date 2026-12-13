@@ -4479,4 +4479,323 @@ public sealed class ImpactAnalyzerTests
             }
         }
     }
+
+    [Fact]
+    public void SymbolicSnapshotResolver_Resolves_Spt50_Traders_With_And_Without_Locales_Avoiding_TraderStory_Collision()
+    {
+        var modRoot = Path.Combine(Path.GetTempPath(), $"spt_sym_traders50_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modRoot);
+        try
+        {
+            var srcPath = Path.Combine(modRoot, "Mod.cs");
+            File.WriteAllText(
+                srcPath,
+                """
+                using SPTarkov.Server.Core.Models.Enums;
+
+                namespace TestMod;
+
+                public static class TraderRefs
+                {
+                    public static void Touch()
+                    {
+                        _ = Traders.STORYLINE;
+                        _ = Traders.KERMAN;
+                        _ = Traders.VOEVODA;
+                        _ = Traders.TARAN;
+                        _ = Traders.RADIO_STATION;
+                        _ = Traders.SCIENTIST;
+                        _ = Traders.WipeOnly;
+                        _ = Traders.NoAssortRefresh;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var scan = ModDirectoryScanner.ScanDirectories([modRoot]);
+            Assert.Equal(6, scan.SymbolicEnumCounts["Traders"]);
+            Assert.DoesNotContain(scan.SymbolicReferences, r => r.Member is "WipeOnly" or "NoAssortRefresh");
+
+            using var builder = new TestSptDataBuilder();
+            var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+
+            var storylineId = FakeId(0x9101);
+            var traderStoryId = FakeId(0x9102);
+            var kermanId = FakeId(0x9103);
+            var voevodaId = FakeId(0x9104);
+            var taranId = FakeId(0x9105);
+            var radioId = FakeId(0x9106);
+            var scientistId = FakeId(0x9107);
+
+            static TraderEntry MakeTrader(MongoId id, string baseNickname) =>
+                new(
+                    id,
+                    new TraderBaseInfo(
+                        baseNickname,
+                        "RUB",
+                        false,
+                        true,
+                        true,
+                        new TraderItemFilter([], []),
+                        new TraderItemFilter([], []),
+                        [],
+                        null,
+                        null),
+                    [],
+                    [],
+                    []);
+
+            var traders = new SortedDictionary<MongoId, TraderEntry>(baseSnap.Traders.ToDictionary())
+            {
+                [storylineId] = MakeTrader(storylineId, "trader_player"),
+                [traderStoryId] = MakeTrader(traderStoryId, "trader_story"),
+                [kermanId] = MakeTrader(kermanId, "trader_kerman"),
+                [voevodaId] = MakeTrader(voevodaId, "trader_voevoda"),
+                [taranId] = MakeTrader(taranId, "taran"),
+                [radioId] = MakeTrader(radioId, "trader_radio"),
+                [scientistId] = MakeTrader(scientistId, "trader_scientist"),
+            };
+
+            // 1. With full English locales (STORYLINE seeded to trader_player, trader_story also present)
+            var fullLocales = new Dictionary<string, string>(baseSnap.Locales, StringComparer.Ordinal)
+            {
+                [$"{storylineId} Nickname"] = "trader_player",
+                [$"{traderStoryId} Nickname"] = "trader_story",
+                [$"{kermanId} Nickname"] = "Mr. Kerman",
+                [$"{voevodaId} Nickname"] = "Voevoda",
+                [$"{taranId} Nickname"] = "Taran",
+                [$"{radioId} Nickname"] = "Radio station",
+                [$"{scientistId} Nickname"] = "Survivor",
+            };
+
+            var snapWithLocales = baseSnap with { Traders = traders, Locales = fullLocales };
+            var resWithLocales = SymbolicSnapshotResolver.Resolve(scan, snapWithLocales, snapWithLocales, profile: null);
+
+            Assert.Equal(6, resWithLocales.ResolvedEntityProvenance.Count);
+            Assert.Contains(storylineId, resWithLocales.ResolvedEntityProvenance.Keys);
+            Assert.DoesNotContain(traderStoryId, resWithLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(kermanId, resWithLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(voevodaId, resWithLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(taranId, resWithLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(radioId, resWithLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(scientistId, resWithLocales.ResolvedEntityProvenance.Keys);
+            Assert.Null(resWithLocales.UnresolvedSymbolicHint);
+
+            // 2. Without en.json locales (base.nickname fallback only)
+            var snapNoLocales = baseSnap with
+            {
+                Traders = traders,
+                Locales = new Dictionary<string, string>(StringComparer.Ordinal),
+            };
+            var resNoLocales = SymbolicSnapshotResolver.Resolve(scan, snapNoLocales, snapNoLocales, profile: null);
+
+            Assert.Equal(6, resNoLocales.ResolvedEntityProvenance.Count);
+            Assert.Contains(storylineId, resNoLocales.ResolvedEntityProvenance.Keys);
+            Assert.DoesNotContain(traderStoryId, resNoLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(kermanId, resNoLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(voevodaId, resNoLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(taranId, resNoLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(radioId, resNoLocales.ResolvedEntityProvenance.Keys);
+            Assert.Contains(scientistId, resNoLocales.ResolvedEntityProvenance.Keys);
+            Assert.Null(resNoLocales.UnresolvedSymbolicHint);
+        }
+        finally
+        {
+            if (Directory.Exists(modRoot))
+            {
+                Directory.Delete(modRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_Indexes_QuestVariables_From_GlobalVariable_Conditions_And_Rewards_And_Renders_QuestVariable_Label()
+    {
+        var modRoot = Path.Combine(Path.GetTempPath(), $"spt_quest_vars_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modRoot);
+        try
+        {
+            using var builder = new TestSptDataBuilder();
+            var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+            var debut = baseSnap.Quests[TestSptDataBuilder.QuestDebutId];
+
+            var topCondVarId = FakeId(0x9201);
+            var nestedCondVarId = FakeId(0x9202);
+            var visCondVarId = FakeId(0x9205);
+            var rewardVarId = FakeId(0x9203);
+            var removedVarId = FakeId(0x9204);
+            var condAId = FakeId(0x9210);
+            var condBId = FakeId(0x9211);
+            var condNestedId = FakeId(0x9212);
+            var condVisId = FakeId(0x9214);
+            var condRemovedId = FakeId(0x9213);
+
+            using var emptyObj = JsonDocument.Parse("{}");
+            var emptyExtra = emptyObj.RootElement.Clone();
+
+            var topCond = new QuestCondition(
+                condAId.Value,
+                "GlobalVariableValue",
+                [topCondVarId.Value],
+                1,
+                ">=",
+                null,
+                [],
+                [],
+                emptyExtra);
+            var nestedLeaf = new QuestCondition(
+                condNestedId.Value,
+                "GlobalVariableValue",
+                [nestedCondVarId.Value],
+                1,
+                "==",
+                null,
+                [],
+                [],
+                emptyExtra);
+            var visLeaf = new QuestCondition(
+                condVisId.Value,
+                "GlobalVariableValue",
+                [visCondVarId.Value],
+                1,
+                "==",
+                null,
+                [],
+                [],
+                emptyExtra);
+            var counterHost = new QuestCondition(
+                condBId.Value,
+                "CounterCreator",
+                [],
+                1,
+                ">=",
+                null,
+                [nestedLeaf],
+                [visLeaf],
+                emptyExtra);
+            var removedCond = new QuestCondition(
+                condRemovedId.Value,
+                "GlobalVariableValue",
+                [removedVarId.Value],
+                1,
+                ">=",
+                null,
+                [],
+                [],
+                emptyExtra);
+            var rewardVar = new QuestReward(
+                "GlobalVariable",
+                rewardVarId.Value,
+                null,
+                null,
+                null,
+                null,
+                1,
+                null,
+                false,
+                false,
+                null,
+                null,
+                null,
+                []);
+
+            var beforeQuest = debut with
+            {
+                Conditions = debut.Conditions with
+                {
+                    AvailableForStart = [.. debut.Conditions.AvailableForStart, topCond, counterHost],
+                    AutoStart = [removedCond],
+                },
+                Rewards = debut.Rewards with
+                {
+                    Success = [.. debut.Rewards.Success, rewardVar],
+                },
+            };
+            var afterQuest = beforeQuest with
+            {
+                Conditions = beforeQuest.Conditions with
+                {
+                    AutoStart = [],
+                },
+            };
+
+            // Keep removedVarId inside an after config entry to prove IsEntityPresentInDomain still fires Removed for QuestVariable.
+            using var afterConfigDoc = JsonDocument.Parse($$"""{ "legacyVar": "{{removedVarId}}" }""");
+            var afterConfigs = new SortedDictionary<string, JsonElement>(baseSnap.Configs.ToDictionary(), StringComparer.Ordinal)
+            {
+                ["quest.json"] = afterConfigDoc.RootElement.Clone(),
+            };
+
+            var beforeSnap = baseSnap with
+            {
+                Quests = new SortedDictionary<MongoId, QuestEntry>(baseSnap.Quests.ToDictionary())
+                {
+                    [debut.Id] = beforeQuest,
+                },
+            };
+            var afterSnap = baseSnap with
+            {
+                Quests = new SortedDictionary<MongoId, QuestEntry>(baseSnap.Quests.ToDictionary())
+                {
+                    [debut.Id] = afterQuest,
+                },
+                Configs = afterConfigs,
+            };
+
+            Assert.True(ImpactAnalyzer.ContainsSnapshotCatalogId(beforeSnap, topCondVarId));
+            Assert.True(ImpactAnalyzer.ContainsSnapshotCatalogId(beforeSnap, nestedCondVarId));
+            Assert.True(ImpactAnalyzer.ContainsSnapshotCatalogId(beforeSnap, visCondVarId));
+            Assert.True(ImpactAnalyzer.ContainsSnapshotCatalogId(beforeSnap, rewardVarId));
+            Assert.True(ImpactAnalyzer.ContainsSnapshotCatalogId(beforeSnap, removedVarId));
+            Assert.False(ImpactAnalyzer.ContainsSnapshotCatalogId(afterSnap with { Configs = baseSnap.Configs }, removedVarId));
+
+            File.WriteAllText(
+                Path.Combine(modRoot, "vars.json"),
+                $$"""
+                {
+                  "top": "{{topCondVarId}}",
+                  "nested": "{{nestedCondVarId}}",
+                  "vis": "{{visCondVarId}}",
+                  "reward": "{{rewardVarId}}",
+                  "removed": "{{removedVarId}}"
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var report = SptDiffEngine.Diff(beforeSnap, afterSnap, new DiffOptions
+            {
+                ScanDirs = [modRoot],
+                ImpactOnly = true,
+            });
+            var impact = report.Impact!;
+
+            Assert.Equal(5, impact.DistinctReferencedIdCount);
+            Assert.Equal(4, impact.VerifiedIdCount);
+            Assert.DoesNotContain(impact.Alerts, a => a.Kind == ImpactAlertKind.BrokenId);
+            Assert.DoesNotContain(impact.Alerts, a => a.Kind == ImpactAlertKind.Modified);
+
+            var removedAlert = Assert.Single(impact.Alerts, a => a.Kind == ImpactAlertKind.Removed);
+            Assert.Equal(removedVarId.Value, removedAlert.Target);
+            Assert.Equal("QuestVariable", removedAlert.EntityKind);
+
+            Assert.All(impact.VerifiedIds, v => Assert.Equal("QuestVariable", v.EntityKind));
+            Assert.Contains(impact.VerifiedIds, v => v.Id == topCondVarId);
+            Assert.Contains(impact.VerifiedIds, v => v.Id == nestedCondVarId);
+            Assert.Contains(impact.VerifiedIds, v => v.Id == visCondVarId);
+            Assert.Contains(impact.VerifiedIds, v => v.Id == rewardVarId);
+
+            var md = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+            Assert.Contains("Quest Variable", md, StringComparison.Ordinal);
+
+            var sarif = SarifDiffRenderer.Render(report, modRoot);
+            Assert.Contains("Quest Variable", sarif, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(modRoot))
+            {
+                Directory.Delete(modRoot, recursive: true);
+            }
+        }
+    }
 }

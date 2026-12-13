@@ -335,6 +335,7 @@ public static class ImpactAnalyzer
             || HasTraderSuitId(snapshot, id)
             || HasStoryChapterId(snapshot, id)
             || HasQuestConditionId(snapshot, id)
+            || HasQuestVariableId(snapshot, id)
             || HasItemSlotId(snapshot, id)
             || HasItemPrototypeId(snapshot, id)
             || HasConfigCatalogId(snapshot, id);
@@ -1605,6 +1606,7 @@ public static class ImpactAnalyzer
             CollectQuestConditionsIntoCatalog(quest.Conditions.AvailableForFinish, questName, catalog, depth: 0);
             CollectQuestConditionsIntoCatalog(quest.Conditions.Fail, questName, catalog, depth: 0);
             CollectQuestConditionsIntoCatalog(quest.Conditions.AutoStart, questName, catalog, depth: 0);
+            CollectQuestVariablesIntoCatalog(quest, questName, catalog);
         }
 
         // 1c. Item, customization, and nested slot/grid/stackslot prototypes (_proto) — overwritten below when an ID is also a top-level entity
@@ -1748,6 +1750,7 @@ public static class ImpactAnalyzer
             "ItemSlot" => HasItemSlotId(snapshot, id),
             "Quest" => snapshot.Quests.ContainsKey(id),
             "QuestCondition" => HasQuestConditionId(snapshot, id),
+            "QuestVariable" => HasQuestVariableId(snapshot, id),
             "StoryChapter" => HasStoryChapterId(snapshot, id),
             "Trader" => snapshot.Traders.ContainsKey(id),
             "HandbookCategory" => snapshot.Economy.HandbookCategories.ContainsKey(id),
@@ -2106,6 +2109,140 @@ public static class ImpactAnalyzer
         foreach (var quest in snapshot.Quests.Values)
         {
             if (quest.StoryChapterId == id)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void CollectQuestVariablesIntoCatalog(
+        QuestEntry quest,
+        string questName,
+        Dictionary<MongoId, (string EntityKind, string DisplayName)> catalog)
+    {
+        var label = $"{questName} (GlobalVariable)";
+        CollectConditionQuestVariables(quest.Conditions.AvailableForStart, label, catalog, depth: 0);
+        CollectConditionQuestVariables(quest.Conditions.AvailableForFinish, label, catalog, depth: 0);
+        CollectConditionQuestVariables(quest.Conditions.Fail, label, catalog, depth: 0);
+        CollectConditionQuestVariables(quest.Conditions.AutoStart, label, catalog, depth: 0);
+        CollectRewardQuestVariables(quest.Rewards.Started, label, catalog);
+        CollectRewardQuestVariables(quest.Rewards.Success, label, catalog);
+        CollectRewardQuestVariables(quest.Rewards.Fail, label, catalog);
+    }
+
+    private static void CollectConditionQuestVariables(
+        IReadOnlyList<QuestCondition> conditions,
+        string label,
+        Dictionary<MongoId, (string EntityKind, string DisplayName)> catalog,
+        int depth)
+    {
+        if (depth > MaxConditionRecursionDepth)
+        {
+            return;
+        }
+
+        foreach (var cond in conditions)
+        {
+            if (string.Equals(cond.ConditionType, "GlobalVariableValue", StringComparison.Ordinal))
+            {
+                foreach (var target in cond.Targets)
+                {
+                    if (target is { Length: MongoId.HexLength } && MongoId.TryParse(target, out var varId))
+                    {
+                        catalog.TryAdd(varId, ("QuestVariable", label));
+                    }
+                }
+            }
+
+            if (cond.CounterConditions.Count > 0)
+            {
+                CollectConditionQuestVariables(cond.CounterConditions, label, catalog, depth + 1);
+            }
+
+            if (cond.VisibilityConditions.Count > 0)
+            {
+                CollectConditionQuestVariables(cond.VisibilityConditions, label, catalog, depth + 1);
+            }
+        }
+    }
+
+    private static void CollectRewardQuestVariables(
+        IReadOnlyList<QuestReward> rewards,
+        string label,
+        Dictionary<MongoId, (string EntityKind, string DisplayName)> catalog)
+    {
+        foreach (var reward in rewards)
+        {
+            if (string.Equals(reward.Type, "GlobalVariable", StringComparison.Ordinal)
+                && reward.Target is { Length: MongoId.HexLength }
+                && MongoId.TryParse(reward.Target, out var varId))
+            {
+                catalog.TryAdd(varId, ("QuestVariable", label));
+            }
+        }
+    }
+
+    private static bool HasQuestVariableId(SptSnapshot snapshot, MongoId id)
+    {
+        foreach (var quest in snapshot.Quests.Values)
+        {
+            if (ConditionListContainsQuestVariableId(quest.Conditions.AvailableForStart, id, depth: 0)
+                || ConditionListContainsQuestVariableId(quest.Conditions.AvailableForFinish, id, depth: 0)
+                || ConditionListContainsQuestVariableId(quest.Conditions.Fail, id, depth: 0)
+                || ConditionListContainsQuestVariableId(quest.Conditions.AutoStart, id, depth: 0)
+                || RewardListContainsQuestVariableId(quest.Rewards.Started, id)
+                || RewardListContainsQuestVariableId(quest.Rewards.Success, id)
+                || RewardListContainsQuestVariableId(quest.Rewards.Fail, id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ConditionListContainsQuestVariableId(IReadOnlyList<QuestCondition> conditions, MongoId id, int depth)
+    {
+        if (depth > MaxConditionRecursionDepth)
+        {
+            return false;
+        }
+
+        foreach (var cond in conditions)
+        {
+            if (string.Equals(cond.ConditionType, "GlobalVariableValue", StringComparison.Ordinal))
+            {
+                foreach (var target in cond.Targets)
+                {
+                    if (target is { Length: MongoId.HexLength }
+                        && MongoId.TryParse(target, out var varId)
+                        && varId == id)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            if ((cond.CounterConditions.Count > 0 && ConditionListContainsQuestVariableId(cond.CounterConditions, id, depth + 1))
+                || (cond.VisibilityConditions.Count > 0 && ConditionListContainsQuestVariableId(cond.VisibilityConditions, id, depth + 1)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool RewardListContainsQuestVariableId(IReadOnlyList<QuestReward> rewards, MongoId id)
+    {
+        foreach (var reward in rewards)
+        {
+            if (string.Equals(reward.Type, "GlobalVariable", StringComparison.Ordinal)
+                && reward.Target is { Length: MongoId.HexLength }
+                && MongoId.TryParse(reward.Target, out var varId)
+                && varId == id)
             {
                 return true;
             }

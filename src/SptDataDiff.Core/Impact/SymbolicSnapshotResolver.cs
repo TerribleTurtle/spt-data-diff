@@ -525,6 +525,11 @@ public static class SymbolicSnapshotResolver
         {
             "LIGHTHOUSEKEEPER" => ["LIGHTKEEPER", "LIGHTHOUSEKEEPER", "CARETAKER"],
             "BTR" => ["BTRDRIVER", "BTR", "TRADERBTR"],
+            "STORYLINE" => ["STORYLINE", "TRADERPLAYER"],
+            "KERMAN" => ["MRKERMAN", "KERMAN", "TRADERKERMAN"],
+            "VOEVODA" => ["VOEVODA", "TRADERVOEVODA"],
+            "RADIO_STATION" => ["RADIOSTATION", "TRADERRADIO"],
+            "SCIENTIST" => ["SCIENTIST", "SURVIVOR", "TRADERSCIENTIST"],
             _ => [NormalizeLookupKey(member)],
         };
 
