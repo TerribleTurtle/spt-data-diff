@@ -123,4 +123,6 @@ See [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/
 
 This repository ships zero BSG or SPT game files, locale dumps, snapshots, or hardcoded BSG MongoIds. Point the CLI at your local SPT folders or `.json.gz` snapshots.
 
+Unofficial community tool. Not affiliated with, endorsed by, or sponsored by Battlestate Games or the SPT project; Escape from Tarkov is a trademark of Battlestate Games Limited.
+
 MIT License. See [LICENSE](https://github.com/TerribleTurtle/spt-data-diff/blob/main/LICENSE).
