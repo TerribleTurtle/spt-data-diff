@@ -1,0 +1,89 @@
+name: Upstream Watch
+
+on:
+  schedule:
+    # Twice weekly (Monday & Thursday at 14:23 UTC)
+    - cron: '23 14 * * 1,4'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  check-upstream-drift:
+    name: Check SPT Server Data & Release Drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check upstream drift against baseline
+        id: drift
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $jsonPath = Join-Path $env:RUNNER_TEMP 'upstream-drift.json'
+          $mdPath = Join-Path $env:RUNNER_TEMP 'upstream-drift.md'
+
+          & pwsh -NoProfile -File tools/check-upstream.ps1 `
+            -CheckOnly `
+            -OutputJsonPath $jsonPath `
+            -OutputMarkdownPath $mdPath
+          $exitCode = [int]$LASTEXITCODE
+
+          if (Test-Path -LiteralPath $mdPath -PathType Leaf) {
+            if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+              Get-Content -LiteralPath $mdPath -Raw -Encoding UTF8 | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+            }
+          }
+
+          if ($exitCode -eq 2 -or ($exitCode -ne 0 -and $exitCode -ne 1)) {
+            Write-Output "::error::tools/check-upstream.ps1 failed with exit code $exitCode."
+            exit $exitCode
+          }
+
+          if (-not (Test-Path -LiteralPath $jsonPath -PathType Leaf)) {
+            Write-Output "::error::Expected drift JSON report was not written to '$jsonPath'."
+            exit 2
+          }
+
+          if ($exitCode -eq 1) {
+            Write-Output "::notice::Upstream SPT data/release drift detected (exit 1); syncing tracking issue."
+          }
+
+          "exit_code=$exitCode" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
+          "json_path=$jsonPath" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
+          "markdown_path=$mdPath" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
+
+      - name: Sync upstream drift tracking issue
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPOSITORY: ${{ github.repository }}
+          REPORT_JSON_PATH: ${{ steps.drift.outputs.json_path }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          & pwsh -NoProfile -File .github/scripts/sync-upstream-issue.ps1 `
+            -ReportJsonPath $env:REPORT_JSON_PATH `
+            -Repository $env:TARGET_REPOSITORY `
+            -RunUrl $env:RUN_URL
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
