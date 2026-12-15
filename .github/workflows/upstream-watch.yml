@@ -2,8 +2,8 @@ name: Upstream Watch
 
 on:
   schedule:
-    # Twice weekly (Monday & Thursday at 14:23 UTC)
-    - cron: '23 14 * * 1,4'
+    # Every 2 hours at :23 UTC (metadata-only GitHub API checks; staggered from spt-il2cpp-doctor at :17)
+    - cron: '23 */2 * * *'
   workflow_dispatch:
 
 permissions: {}
