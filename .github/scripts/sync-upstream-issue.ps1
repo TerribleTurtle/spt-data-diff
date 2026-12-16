@@ -11,11 +11,17 @@ param(
     [string]$RunUrl,
 
     [Parameter()]
+    [string]$NotifyUser,
+
+    [Parameter()]
     [switch]$DryRun,
 
     [Parameter()]
     [ValidateRange(0, [int]::MaxValue)]
     [int]$DryRunExistingIssueNumber = 0,
+
+    [Parameter()]
+    [string]$DryRunExistingBodyPath,
 
     [Parameter()]
     [string]$DryRunOutputPath
@@ -65,7 +71,7 @@ function Format-IsoUtc {
     return $text
 }
 
-function ConvertTo-MarkdownCell {
+function ConvertTo-MarkdownInline {
     param([string]$Text)
 
     if ([string]::IsNullOrEmpty($Text)) {
@@ -73,9 +79,14 @@ function ConvertTo-MarkdownCell {
     }
 
     $cleaned = ($Text -replace "`r?`n", ' ').Trim()
-    $cleaned = $cleaned.Replace('|', '\|')
     $cleaned = $cleaned.Replace('<', '&lt;').Replace('>', '&gt;')
     return $cleaned
+}
+
+function ConvertTo-MarkdownCell {
+    param([string]$Text)
+
+    return (ConvertTo-MarkdownInline -Text $Text).Replace('|', '\|')
 }
 
 function Format-RowsMarkdownTable {
@@ -130,6 +141,82 @@ function Get-SafeHttpsUrl {
     return $parsed.AbsoluteUri
 }
 
+function Resolve-NotifyUser {
+    param(
+        [string]$NotifyUser,
+        [string]$Repository
+    )
+
+    $candidate = $null
+    if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) {
+        $candidate = $NotifyUser.Trim()
+        if ($candidate.StartsWith('@', [System.StringComparison]::Ordinal)) {
+            $candidate = $candidate.Substring(1)
+        }
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($Repository)) {
+        $candidate = $Repository.Split('/')[0]
+    }
+
+    if ([string]::IsNullOrWhiteSpace($candidate)) {
+        return $null
+    }
+
+    if ($candidate -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$') {
+        throw "Invalid notify user '$candidate'."
+    }
+
+    return $candidate
+}
+
+function Get-DriftFingerprint {
+    param([object[]]$RuleSurfaceRows)
+
+    $drifted = @(
+        $RuleSurfaceRows |
+            Where-Object { $null -ne $_ -and [string]$_.status -eq 'DRIFT_DETECTED' }
+    )
+
+    $canonical = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in $drifted) {
+        $entry = ([ordered]@{
+            signal   = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'signal')
+            status   = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'status')
+            expected = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'expected')
+            observed = [string](Get-OptionalPropertyValue -Object $r -PropertyName 'observed')
+        } | ConvertTo-Json -Compress)
+        $canonical.Add($entry)
+    }
+
+    $sorted = [string[]]$canonical.ToArray()
+    [System.Array]::Sort($sorted, [System.StringComparer]::Ordinal)
+
+    $payload = $sorted -join "`n"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha256.ComputeHash($bytes)
+        return ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant())
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
+function Get-DriftFingerprintFromBody {
+    param([string]$BodyText)
+
+    if ([string]::IsNullOrWhiteSpace($BodyText)) {
+        return $null
+    }
+
+    if ($BodyText -match '<!--\s*drift-fingerprint:\s*([0-9a-fA-F]{64})\s*-->') {
+        return $Matches[1].ToLowerInvariant()
+    }
+
+    return $null
+}
+
 function Build-IssueTitle {
     param([int]$RuleSurfaceDrifted)
 
@@ -144,8 +231,10 @@ function Build-IssueBody {
     param(
         [Parameter(Mandatory)][string]$BaselineCapturedAtUtc,
         [Parameter(Mandatory)][string]$GeneratedAtUtc,
+        [Parameter(Mandatory)][string]$DriftFingerprint,
         [object[]]$RuleSurfaceRows,
-        [string]$SafeRunUrl
+        [string]$SafeRunUrl,
+        [string]$NotifyUser
     )
 
     $ruleDrifted = @($RuleSurfaceRows | Where-Object { [string]$_.status -eq 'DRIFT_DETECTED' })
@@ -153,8 +242,10 @@ function Build-IssueBody {
 
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add($script:IssueMarker)
+    $lines.Add("<!-- drift-fingerprint: $DriftFingerprint -->")
     $lines.Add('')
-    $lines.Add("> **Action needed:** $($ruleDrifted.Count) server-data or SPT release signal(s) drifted from ``tools/upstream-baseline.json``.")
+    $mentionSegment = if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) { "@$NotifyUser - " } else { '' }
+    $lines.Add("> **Action needed:** ${mentionSegment}$($ruleDrifted.Count) server-data or SPT release signal(s) drifted from ``tools/upstream-baseline.json``.")
     $lines.Add('')
 
     $metaLine = "- **Baseline captured:** ``$BaselineCapturedAtUtc`` | **Last checked:** ``$GeneratedAtUtc``"
@@ -186,6 +277,36 @@ function Build-IssueBody {
     $lines.Add('3. Refresh the pinned baseline: `pwsh -NoProfile -File tools/check-upstream.ps1 -WriteBaseline` and verify `dotnet build .\SptDataDiff.slnx -c Release && dotnet test .\SptDataDiff.slnx -c Release`.')
     $lines.Add('')
     $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. This issue updates in place and auto-closes once all tracked signals match `tools/upstream-baseline.json`._')
+
+    return ($lines -join "`n") + "`n"
+}
+
+function Build-UpdateComment {
+    param(
+        [Parameter(Mandatory)][string]$GeneratedAtUtc,
+        [object[]]$RuleSurfaceRows,
+        [string]$SafeRunUrl,
+        [string]$NotifyUser
+    )
+
+    $ruleDrifted = @(
+        $RuleSurfaceRows |
+            Where-Object { $null -ne $_ -and [string]$_.status -eq 'DRIFT_DETECTED' } |
+            Sort-Object -CaseSensitive -Property @{ Expression = { [string]$_.signal } }
+    )
+
+    $mentionPrefix = if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) { "@$NotifyUser " } else { '' }
+    $runSuffix = if (-not [string]::IsNullOrWhiteSpace($SafeRunUrl)) { " ([Workflow run]($SafeRunUrl))" } else { '' }
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("${mentionPrefix}Upstream SPT data/release drift changed ($($ruleDrifted.Count) drifted signal(s), checked ``$GeneratedAtUtc``).$runSuffix")
+    $lines.Add('')
+    foreach ($r in $ruleDrifted) {
+        $sig = ConvertTo-MarkdownInline -Text ([string]$r.signal)
+        $exp = ConvertTo-MarkdownInline -Text ([string]$r.expected)
+        $obs = ConvertTo-MarkdownInline -Text ([string]$r.observed)
+        $lines.Add("- ``$sig``: $exp -> $obs")
+    }
 
     return ($lines -join "`n") + "`n"
 }
@@ -226,6 +347,19 @@ elseif (-not [string]::IsNullOrWhiteSpace($Repository) -and $Repository -notmatc
 }
 
 $safeRunUrl = Get-SafeHttpsUrl -Url $RunUrl
+$resolvedNotifyUser = Resolve-NotifyUser -NotifyUser $NotifyUser -Repository $Repository
+
+if (-not [string]::IsNullOrWhiteSpace($DryRunExistingBodyPath)) {
+    if (-not $DryRun) {
+        throw '-DryRunExistingBodyPath can only be used with -DryRun.'
+    }
+    if ($DryRunExistingIssueNumber -le 0) {
+        throw '-DryRunExistingBodyPath requires -DryRunExistingIssueNumber > 0.'
+    }
+    if (-not (Test-Path -LiteralPath $DryRunExistingBodyPath -PathType Leaf)) {
+        throw "Dry-run existing issue body file not found at '$DryRunExistingBodyPath'."
+    }
+}
 
 $report = Get-Content -LiteralPath $ReportJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($null -eq $report -or (Get-OptionalPropertyValue -Object $report -PropertyName 'schemaVersion') -ne 1) {
@@ -248,9 +382,13 @@ $baselineUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -Propert
 $generatedUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -PropertyName 'generatedAtUtc')
 
 $existingIssueNumber = $null
+$existingIssueBody = $null
 if ($DryRun) {
     if ($DryRunExistingIssueNumber -gt 0) {
         $existingIssueNumber = $DryRunExistingIssueNumber
+        if (-not [string]::IsNullOrWhiteSpace($DryRunExistingBodyPath)) {
+            $existingIssueBody = Get-Content -LiteralPath $DryRunExistingBodyPath -Raw -Encoding UTF8
+        }
     }
 }
 else {
@@ -275,23 +413,54 @@ else {
     }
     if ($matchingIssues.Count -gt 0) {
         $existingIssueNumber = [int]$matchingIssues[0].number
+        $existingIssueBody = [string](Get-OptionalPropertyValue -Object $matchingIssues[0] -PropertyName 'body')
     }
 }
 
 $action = 'noop'
 $title = $null
 $body = $null
+$updateComment = $null
 $closeComment = $null
+$driftFingerprint = $null
+$existingFingerprint = $null
 
 if ($ruleSurfaceDrifted -gt 0) {
-    $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted
-    $body = Build-IssueBody `
-        -BaselineCapturedAtUtc $baselineUtc `
-        -GeneratedAtUtc $generatedUtc `
-        -RuleSurfaceRows $ruleSurfaceRows `
-        -SafeRunUrl $safeRunUrl
-
-    $action = if ($null -eq $existingIssueNumber) { 'create' } else { 'update' }
+    $driftFingerprint = Get-DriftFingerprint -RuleSurfaceRows $ruleSurfaceRows
+    if ($null -eq $existingIssueNumber) {
+        $action = 'create'
+        $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted
+        $body = Build-IssueBody `
+            -BaselineCapturedAtUtc $baselineUtc `
+            -GeneratedAtUtc $generatedUtc `
+            -DriftFingerprint $driftFingerprint `
+            -RuleSurfaceRows $ruleSurfaceRows `
+            -SafeRunUrl $safeRunUrl `
+            -NotifyUser $resolvedNotifyUser
+    }
+    else {
+        $existingFingerprint = Get-DriftFingerprintFromBody -BodyText $existingIssueBody
+        if (-not [string]::IsNullOrWhiteSpace($existingFingerprint) -and
+            $existingFingerprint.Equals($driftFingerprint, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $action = 'noop'
+        }
+        else {
+            $action = 'update'
+            $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted
+            $body = Build-IssueBody `
+                -BaselineCapturedAtUtc $baselineUtc `
+                -GeneratedAtUtc $generatedUtc `
+                -DriftFingerprint $driftFingerprint `
+                -RuleSurfaceRows $ruleSurfaceRows `
+                -SafeRunUrl $safeRunUrl `
+                -NotifyUser $resolvedNotifyUser
+            $updateComment = Build-UpdateComment `
+                -GeneratedAtUtc $generatedUtc `
+                -RuleSurfaceRows $ruleSurfaceRows `
+                -SafeRunUrl $safeRunUrl `
+                -NotifyUser $resolvedNotifyUser
+        }
+    }
 }
 elseif ($null -ne $existingIssueNumber) {
     $action = 'close'
@@ -302,6 +471,14 @@ elseif ($null -ne $existingIssueNumber) {
 if ($DryRun) {
     $issueRef = if ($null -ne $existingIssueNumber) { "#$existingIssueNumber" } else { 'none' }
     Write-Host "DRY-RUN: action=$action, issue=$issueRef, ruleSurfaceDrifted=$ruleSurfaceDrifted"
+    if ($action -eq 'create') {
+        $assigneeDisplay = if (-not [string]::IsNullOrWhiteSpace($resolvedNotifyUser)) { $resolvedNotifyUser } else { 'none' }
+        Write-Host "DRY-RUN Assignee: $assigneeDisplay"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($driftFingerprint)) {
+        $existingFpDisplay = if (-not [string]::IsNullOrWhiteSpace($existingFingerprint)) { $existingFingerprint } else { 'none' }
+        Write-Host "DRY-RUN Fingerprint: $driftFingerprint (existing=$existingFpDisplay)"
+    }
     if (-not [string]::IsNullOrWhiteSpace($title)) {
         Write-Host "DRY-RUN Title: $title"
     }
@@ -312,6 +489,11 @@ if ($DryRun) {
         Write-Host '--- DRY-RUN BODY START ---'
         Write-Host $body.TrimEnd()
         Write-Host '--- DRY-RUN BODY END ---'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($updateComment)) {
+        Write-Host '--- DRY-RUN UPDATE COMMENT START ---'
+        Write-Host $updateComment.TrimEnd()
+        Write-Host '--- DRY-RUN UPDATE COMMENT END ---'
     }
     elseif (-not [string]::IsNullOrWhiteSpace($closeComment)) {
         if (-not [string]::IsNullOrWhiteSpace($DryRunOutputPath)) {
@@ -331,7 +513,11 @@ switch ($action) {
         $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_watch_issue_$([guid]::NewGuid().ToString('N')).md"
         try {
             Write-Utf8NoBomFile -Path $tempPath -Content $body
-            $createdUrl = (& gh issue create --repo $Repository --title $title --body-file $tempPath | Out-String).Trim()
+            $createArgs = @('issue', 'create', '--repo', $Repository, '--title', $title, '--body-file', $tempPath)
+            if (-not [string]::IsNullOrWhiteSpace($resolvedNotifyUser)) {
+                $createArgs += @('--assignee', $resolvedNotifyUser)
+            }
+            $createdUrl = (& gh @createArgs | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) {
                 throw "gh issue create failed for '$Repository' (exit $LASTEXITCODE)."
             }
@@ -348,17 +534,26 @@ switch ($action) {
     }
     'update' {
         $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_watch_issue_$([guid]::NewGuid().ToString('N')).md"
+        $commentTempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_watch_comment_$([guid]::NewGuid().ToString('N')).md"
         try {
             Write-Utf8NoBomFile -Path $tempPath -Content $body
+            Write-Utf8NoBomFile -Path $commentTempPath -Content $updateComment
             & gh issue edit $existingIssueNumber --repo $Repository --title $title --body-file $tempPath | Out-Host
             if ($LASTEXITCODE -ne 0) {
                 throw "gh issue edit #$existingIssueNumber failed for '$Repository' (exit $LASTEXITCODE)."
             }
-            Write-Host "Updated upstream tracking issue #$existingIssueNumber."
+            & gh issue comment $existingIssueNumber --repo $Repository --body-file $commentTempPath | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                throw "gh issue comment #$existingIssueNumber failed for '$Repository' (exit $LASTEXITCODE)."
+            }
+            Write-Host "Updated upstream tracking issue #$existingIssueNumber and posted drift change comment."
         }
         finally {
             if (Test-Path -LiteralPath $tempPath) {
                 Remove-Item -LiteralPath $tempPath -Force
+            }
+            if (Test-Path -LiteralPath $commentTempPath) {
+                Remove-Item -LiteralPath $commentTempPath -Force
             }
         }
     }
@@ -370,7 +565,12 @@ switch ($action) {
         Write-Host "Closed resolved upstream tracking issue #$existingIssueNumber."
     }
     'noop' {
-        Write-Host 'No upstream drift detected and no open tracking issue to close.'
+        if ($ruleSurfaceDrifted -gt 0) {
+            Write-Host "Upstream drift unchanged for issue #$existingIssueNumber (fingerprint=$driftFingerprint); skipping edit and comment."
+        }
+        else {
+            Write-Host 'No upstream drift detected and no open tracking issue to close.'
+        }
     }
 }
 
