@@ -8,6 +8,9 @@ param(
     [switch]$WriteBaseline,
 
     [Parameter()]
+    [switch]$SkipSnapshotArchive,
+
+    [Parameter()]
     [string]$BaselinePath = (Join-Path $PSScriptRoot "upstream-baseline.json"),
 
     [Parameter()]
@@ -422,6 +425,228 @@ function Write-Utf8NoBomFile {
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     $normalized = $Content -replace "`r`n", "`n"
     [System.IO.File]::WriteAllText($resolved, $normalized, $utf8NoBom)
+}
+
+function Read-DotEnvSettings {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+
+    $settings = @{}
+    $dotEnvPath = Join-Path $RepoRoot ".env"
+    if (-not (Test-Path -LiteralPath $dotEnvPath -PathType Leaf)) {
+        return $settings
+    }
+
+    foreach ($line in (Get-Content -LiteralPath $dotEnvPath -Encoding UTF8)) {
+        if ($line -match '^\s*#' -or [string]::IsNullOrWhiteSpace($line)) {
+            continue
+        }
+        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$') {
+            $key = $Matches[1].Trim()
+            $val = $Matches[2].Trim()
+            if (($val.StartsWith('"') -and $val.EndsWith('"') -and $val.Length -ge 2) -or
+                ($val.StartsWith("'") -and $val.EndsWith("'") -and $val.Length -ge 2)) {
+                $val = $val.Substring(1, $val.Length - 2)
+            }
+            $settings[$key] = $val
+        }
+    }
+
+    return $settings
+}
+
+function Get-ConfiguredEnvValue {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][hashtable]$DotEnvSettings
+    )
+
+    $processVal = [System.Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($processVal)) {
+        return $processVal.Trim()
+    }
+    if ($DotEnvSettings.ContainsKey($Name) -and -not [string]::IsNullOrWhiteSpace([string]$DotEnvSettings[$Name])) {
+        return ([string]$DotEnvSettings[$Name]).Trim()
+    }
+    return $null
+}
+
+function Test-PathInsideDirectory {
+    param(
+        [Parameter(Mandatory)][string]$CandidatePath,
+        [Parameter(Mandatory)][string]$ParentDirectory
+    )
+
+    $candFull = [System.IO.Path]::GetFullPath($CandidatePath).TrimEnd('\', '/')
+    $parentFull = [System.IO.Path]::GetFullPath($ParentDirectory).TrimEnd('\', '/')
+    $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+    if ($candFull.Equals($parentFull, $comparison)) {
+        return $true
+    }
+    return $candFull.StartsWith($parentFull + [System.IO.Path]::DirectorySeparatorChar, $comparison)
+}
+
+function Resolve-SptSnapshotArchiveFileName {
+    param([Parameter(Mandatory)][string]$SptDataDir)
+
+    $current = [System.IO.Path]::GetFullPath($SptDataDir)
+    $productVersion = $null
+    for ($depth = 0; $depth -lt 3 -and -not [string]::IsNullOrWhiteSpace($current); $depth++) {
+        foreach ($binaryName in @("SPT.Server.dll", "SPT.Server.exe")) {
+            $candidate = Join-Path $current $binaryName
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $pv = (Get-Item -LiteralPath $candidate).VersionInfo.ProductVersion
+                if (-not [string]::IsNullOrWhiteSpace($pv)) {
+                    $productVersion = $pv.Trim()
+                    break
+                }
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($productVersion)) {
+            break
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($current)
+        if ($parent -eq $current) { break }
+        $current = $parent
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($productVersion) -and
+        $productVersion -match '^([0-9]+(?:\.[0-9]+){1,3})(?:-([A-Za-z0-9.-]+))?(?:\+([0-9a-fA-F]{7,})\.(\d{8})\b)?') {
+        $ver = $Matches[1]
+        $label = $Matches[2]
+        $channel = if ([string]::IsNullOrWhiteSpace($label) -or $label.Equals("RELEASE", [System.StringComparison]::OrdinalIgnoreCase)) {
+            "release"
+        }
+        else {
+            "pre"
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($Matches[3]) -and -not [string]::IsNullOrWhiteSpace($Matches[4])) {
+            $shortSha = $Matches[3].Substring(0, [Math]::Min(7, $Matches[3].Length)).ToLowerInvariant()
+            $dateTag = $Matches[4]
+            return "spt-${ver}-${channel}-${dateTag}-${shortSha}.v2.json.gz"
+        }
+
+        $utcDate = [DateTimeOffset]::UtcNow.ToString("yyyyMMdd")
+        return "spt-${ver}-${channel}-${utcDate}.v2.json.gz"
+    }
+
+    $fallbackTag = $null
+    $corePath = Join-Path $SptDataDir "configs" "core.json"
+    if (Test-Path -LiteralPath $corePath -PathType Leaf) {
+        try {
+            $core = Get-Content -LiteralPath $corePath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $sptVer = [string](Get-OptionalPropertyValue -Object $core -PropertyName "sptVersion")
+            if (-not [string]::IsNullOrWhiteSpace($sptVer)) {
+                $fallbackTag = ($sptVer.Trim() -replace '[^A-Za-z0-9._-]+', '-').Trim('-')
+            }
+        }
+        catch {
+            # Ignore unreadable core.json and fall back to directory leaf name.
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($fallbackTag)) {
+        $leaf = [System.IO.Path]::GetFileName([System.IO.Path]::GetFullPath($SptDataDir).TrimEnd('\', '/'))
+        $fallbackTag = ($leaf -replace '[^A-Za-z0-9._-]+', '-').Trim('-')
+        if ([string]::IsNullOrWhiteSpace($fallbackTag)) { $fallbackTag = "local" }
+    }
+
+    $todayUtc = [DateTimeOffset]::UtcNow.ToString("yyyyMMdd")
+    return "spt-${fallbackTag}-${todayUtc}.v2.json.gz"
+}
+
+function Invoke-LocalSnapshotArchive {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+
+    $dotEnv = Read-DotEnvSettings -RepoRoot $RepoRoot
+    $snapshotsDir = Get-ConfiguredEnvValue -Name "SPT_SNAPSHOTS_DIR" -DotEnvSettings $dotEnv
+    if ([string]::IsNullOrWhiteSpace($snapshotsDir)) {
+        return
+    }
+
+    $resolvedSnapshotsDir = if ([System.IO.Path]::IsPathRooted($snapshotsDir)) {
+        [System.IO.Path]::GetFullPath($snapshotsDir)
+    }
+    else {
+        [System.IO.Path]::GetFullPath($snapshotsDir, $RepoRoot)
+    }
+    if (Test-PathInsideDirectory -CandidatePath $resolvedSnapshotsDir -ParentDirectory $RepoRoot) {
+        throw "Refusing to archive snapshots inside repository root ('$resolvedSnapshotsDir'). Point SPT_SNAPSHOTS_DIR outside the repo."
+    }
+
+    $seenSources = [System.Collections.Generic.HashSet[string]]::new(
+        $(if ($IsWindows) { [System.StringComparer]::OrdinalIgnoreCase } else { [System.StringComparer]::Ordinal })
+    )
+    $pending = [System.Collections.Generic.List[object]]::new()
+    $skipped = 0
+    $processed = 0
+
+    foreach ($envName in @("SPT_DATA_DIR", "SPT_50_DATA_DIR")) {
+        $rawDir = Get-ConfiguredEnvValue -Name $envName -DotEnvSettings $dotEnv
+        if ([string]::IsNullOrWhiteSpace($rawDir)) {
+            continue
+        }
+
+        $fullDir = if ([System.IO.Path]::IsPathRooted($rawDir)) {
+            [System.IO.Path]::GetFullPath($rawDir)
+        }
+        else {
+            [System.IO.Path]::GetFullPath($rawDir, $RepoRoot)
+        }
+        if (-not (Test-Path -LiteralPath $fullDir -PathType Container)) {
+            continue
+        }
+        if (-not $seenSources.Add($fullDir)) {
+            continue
+        }
+
+        $processed++
+        $fileName = Resolve-SptSnapshotArchiveFileName -SptDataDir $fullDir
+        $targetPath = Join-Path $resolvedSnapshotsDir $fileName
+        if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
+            Write-Host "Snapshot already archived ($envName): '$targetPath'"
+            $skipped++
+        }
+        else {
+            $pending.Add([pscustomobject]@{
+                EnvName    = $envName
+                SourceDir  = $fullDir
+                TargetPath = $targetPath
+            })
+        }
+    }
+
+    if ($processed -eq 0) {
+        return
+    }
+
+    $archived = 0
+    if ($pending.Count -gt 0) {
+        if (-not (Test-Path -LiteralPath $resolvedSnapshotsDir -PathType Container)) {
+            [void][System.IO.Directory]::CreateDirectory($resolvedSnapshotsDir)
+        }
+
+        $cliProj = Join-Path $RepoRoot "src" "SptDataDiff.Cli" "SptDataDiff.Cli.csproj"
+        if (-not (Test-Path -LiteralPath $cliProj -PathType Leaf)) {
+            throw "Cannot archive snapshots: CLI project not found at '$cliProj'."
+        }
+
+        & dotnet build $cliProj -c Release --nologo -v q | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            throw "dotnet build failed while preparing local snapshot archive (exit $LASTEXITCODE)."
+        }
+
+        foreach ($item in $pending) {
+            & dotnet run --project $cliProj -c Release --no-build -- snapshot $item.SourceDir $item.TargetPath | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to archive snapshot for $($item.EnvName) ('$($item.SourceDir)') to '$($item.TargetPath)' (exit $LASTEXITCODE)."
+            }
+            $archived++
+        }
+    }
+
+    Write-Host "Local snapshot archive summary: processed=$processed, archived=$archived, skipped=$skipped, failed=0"
 }
 
 function Add-CheckRow {
@@ -897,6 +1122,9 @@ try {
 
         Write-Utf8NoBomFile -Path $BaselinePath -Content (($updatedBaseline | ConvertTo-Json -Depth 6) + "`n")
         Write-Host "Updated upstream baseline at '$BaselinePath'."
+        if (-not $SkipSnapshotArchive) {
+            Invoke-LocalSnapshotArchive -RepoRoot (Split-Path -Parent $PSScriptRoot)
+        }
         $baseline = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
         $releaseCfg = $baseline.githubRelease
         $nugetCfg = $baseline.nuget
