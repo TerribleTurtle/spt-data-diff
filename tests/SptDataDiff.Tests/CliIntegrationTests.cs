@@ -1873,7 +1873,37 @@ public sealed class CliIntegrationTests
             """,
             new UTF8Encoding(false));
 
-        var snapshot = SptDataLoader.LoadFromDirectory(sptDir);
+        var baseSnapshot = SptDataLoader.LoadFromDirectory(sptDir);
+        var questVarHexId = TestSptDataBuilder.Id(0x9a4);
+        var questVarCondId = TestSptDataBuilder.Id(0x9a5);
+        var debutQuest = baseSnapshot.Quests[TestSptDataBuilder.QuestDebutId];
+        using var emptyQuestObj = JsonDocument.Parse("{}");
+        var snapshot = baseSnapshot with
+        {
+            Quests = new SortedDictionary<MongoId, QuestEntry>(baseSnapshot.Quests.ToDictionary())
+            {
+                [debutQuest.Id] = debutQuest with
+                {
+                    Conditions = debutQuest.Conditions with
+                    {
+                        AvailableForStart =
+                        [
+                            .. debutQuest.Conditions.AvailableForStart,
+                            new QuestCondition(
+                                questVarCondId.Value,
+                                "GlobalVariableValue",
+                                [questVarHexId.Value],
+                                1,
+                                ">=",
+                                null,
+                                [],
+                                [],
+                                emptyQuestObj.RootElement.Clone()),
+                        ],
+                    },
+                },
+            },
+        };
 
         Assert.Throws<ArgumentNullException>(() => ImpactAnalyzer.ContainsSnapshotCatalogId(null!, TestSptDataBuilder.Dorm206KeyId));
 
@@ -1894,6 +1924,7 @@ public sealed class CliIntegrationTests
             TestSptDataBuilder.QuestDebutId,               // Quest
             TestSptDataBuilder.StoryChapterTourId,         // StoryChapter
             TestSptDataBuilder.Id(0xe1),                   // QuestCondition
+            questVarHexId,                                 // QuestVariable
             TestSptDataBuilder.HideoutAreaWorkbenchId,     // HideoutArea
             TestSptDataBuilder.HideoutRecipeRifleId,       // HideoutRecipe (crafting)
             TestSptDataBuilder.HideoutScavRecipeId,        // HideoutRecipe (scav case)
@@ -2153,6 +2184,131 @@ public sealed class CliIntegrationTests
             Assert.Contains("QuestTpl.*", helpOut, StringComparison.Ordinal);
             Assert.Contains("ItemTpl.*", helpOut, StringComparison.Ordinal);
             Assert.Contains("ignoredIds", helpOut, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Init_Detect_From_Seeds_Spt50_Traders_And_Recognizes_QuestVariable_Ids_Without_IgnoredIds_Noise()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_cli_init_spt50_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "mod");
+        var srcDir = Path.Combine(modDir, "src");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            using var builder = new TestSptDataBuilder();
+            var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+            var debut = baseSnap.Quests[TestSptDataBuilder.QuestDebutId];
+
+            var storylineId = MongoId.Parse("100000000000000000009301");
+            var traderStoryId = MongoId.Parse("100000000000000000009302");
+            var kermanId = MongoId.Parse("100000000000000000009303");
+            var scientistId = MongoId.Parse("100000000000000000009304");
+            var questVarId = MongoId.Parse("100000000000000000009310");
+            var condId = MongoId.Parse("100000000000000000009311");
+
+            static TraderEntry MakeTrader(MongoId id, string baseNickname) =>
+                new(
+                    id,
+                    new TraderBaseInfo(
+                        baseNickname,
+                        "RUB",
+                        false,
+                        true,
+                        true,
+                        new TraderItemFilter([], []),
+                        new TraderItemFilter([], []),
+                        [],
+                        null,
+                        null),
+                    [],
+                    [],
+                    []);
+
+            using var emptyObj = JsonDocument.Parse("{}");
+            var varCond = new QuestCondition(
+                condId.Value,
+                "GlobalVariableValue",
+                [questVarId.Value],
+                1,
+                ">=",
+                null,
+                [],
+                [],
+                emptyObj.RootElement.Clone());
+
+            var snap = baseSnap with
+            {
+                Traders = new SortedDictionary<MongoId, TraderEntry>(baseSnap.Traders.ToDictionary())
+                {
+                    [storylineId] = MakeTrader(storylineId, "trader_player"),
+                    [traderStoryId] = MakeTrader(traderStoryId, "trader_story"),
+                    [kermanId] = MakeTrader(kermanId, "trader_kerman"),
+                    [scientistId] = MakeTrader(scientistId, "trader_scientist"),
+                },
+                Locales = new Dictionary<string, string>(baseSnap.Locales, StringComparer.Ordinal)
+                {
+                    // Mirror live SPT 5.0: STORYLINE (trader_player) and trader_story have no en.json Nickname entries.
+                    [$"{kermanId} Nickname"] = "Mr. Kerman",
+                    [$"{scientistId} Nickname"] = "Survivor",
+                },
+                Quests = new SortedDictionary<MongoId, QuestEntry>(baseSnap.Quests.ToDictionary())
+                {
+                    [debut.Id] = debut with
+                    {
+                        Conditions = debut.Conditions with
+                        {
+                            AvailableForStart = [.. debut.Conditions.AvailableForStart, varCond],
+                        },
+                    },
+                },
+            };
+
+            var snapPath = Path.Combine(tempRoot, "spt50.json.gz");
+            SptDataDiff.Core.Serialization.SnapshotCodec.Save(snap, snapPath);
+
+            File.WriteAllText(
+                Path.Combine(srcDir, "StoryMod.cs"),
+                $$"""
+                using SPTarkov.Server.Core.Models.Enums;
+
+                namespace StoryMod;
+
+                public static class Hooks
+                {
+                    public const string GateVar = "{{questVarId}}";
+
+                    public static void Init()
+                    {
+                        _ = Traders.STORYLINE;
+                        _ = Traders.KERMAN;
+                        _ = Traders.SCIENTIST;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var (exitCode, stdout, stderr) = RunCli("init", modDir, "--detect", "--from", snapPath);
+            Assert.Equal(0, exitCode);
+            Assert.Empty(stderr);
+            Assert.Contains("3 watchedId(s)", stdout, StringComparison.Ordinal);
+            Assert.Contains("0 commented ignoredIds candidate(s)", stdout, StringComparison.Ordinal);
+
+            var watchPath = Path.Combine(modDir, "mod.watch.jsonc");
+            var text = File.ReadAllText(watchPath, Encoding.UTF8);
+            Assert.Contains($"\"{storylineId}\", // trader_player", text, StringComparison.Ordinal);
+            Assert.Contains($"\"{kermanId}\", // Mr. Kerman", text, StringComparison.Ordinal);
+            Assert.Contains($"\"{scientistId}\" // Survivor", text, StringComparison.Ordinal);
+            Assert.DoesNotContain(traderStoryId.Value, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(questVarId.Value, text, StringComparison.Ordinal);
         }
         finally
         {

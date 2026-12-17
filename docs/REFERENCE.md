@@ -8,7 +8,7 @@ Detailed reference for alert tiers, watch profiles, mod scanning rules, symbolic
 
 | Alert Kind | SARIF Rule / CI Level | `--fail-on` Tier | Urgency Tier | What It Means | What To Do |
 |---|---|---|---|---|---|
-| `Removed` | `SDD001` (`error`) | `action` | Action Required | An item, item sub-slot, clothing template, quest, quest condition, story chapter, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
+| `Removed` | `SDD001` (`error`) | `action` | Action Required | An item, item sub-slot, clothing template, quest, quest condition, quest variable, story chapter, trader, recipe, preset, or watched config path existed in `<before>` and was deleted in `<after>`. | Replace or remove references at the listed `file:line`. |
 | `BrokenId` | `SDD002` (`error`) | `action` | Action Required | A referenced 24-hex ID, `watchedParents` query, or `watchedConfigs` selector does not exist in `<before>` or `<after>`. Common non-vanilla JSON and C#/TS self-IDs are suppressed automatically. | Fix the typo if it meant a vanilla SPT ID, or add other custom mod IDs to `ignoredIds` in `mod.watch.jsonc`. |
 | `Reparented` | `SDD003` (`error`) | `action` | Action Required | A watched item or clothing template changed `_parent`, exited a `watchedParents` subtree, or gained an intermediate parent node inside a watched subtree. | Re-check `IsOfBaseclass` or parent-tree filters and slot or outfit compatibility rules. |
 | `Modified` | `SDD004` (`warning`) | `review` | Review Changes | Data changed on a referenced entity, `watchedProps` field, or `watchedConfigs` selector (shown with `before -> after` deltas). | Review the changed stats, clothing properties, prices, quest conditions, loot, or config values to verify your mod logic still holds. |
@@ -50,7 +50,7 @@ Annotated `schemaVersion: 2` example:
 - Narrows `scanDirs` to `1`-`4` active subdirectories when the mod root holds only tooling manifests without references (such as `package.json` or `tsconfig.json`), while keeping `["."]` on mixed-root or wider layouts. Cross-drive `--out` targets emit rooted `scanDirs` paths.
 - Populates `watchedParents` from scanned `BaseClasses.*` references (mapped to canonical `Node._name` values, excluding root `Item`).
 - Populates `watchedConfigs` from scanned `ConfigTypes.*` and gated C# `<Stem>Config` DI types.
-- Adding `--from <spt-dir|snap.json.gz>` (requires `--detect`) resolves `Traders.*`, `HideoutAreas.*`, unambiguous `QuestTpl.*`, and category-gated `ItemTpl.*` into `watchedIds` with `// <DisplayName>` comments. It also checks remaining 24-hex literals against all 15 entity catalog domains and lists unrecognized non-self-IDs as commented `// "<id>"` candidates under `ignoredIds` (`0` active until uncommented).
+- Adding `--from <spt-dir|snap.json.gz>` (requires `--detect`) resolves `Traders.*`, `HideoutAreas.*`, unambiguous `QuestTpl.*`, and category-gated `ItemTpl.*` into `watchedIds` with `// <DisplayName>` comments. It also checks remaining 24-hex literals against all 16 entity catalog domains (plus config fallback) and lists unrecognized non-self-IDs as commented `// "<id>"` candidates under `ignoredIds` (`0` active until uncommented).
 
 ### Profile field rules
 
@@ -72,7 +72,7 @@ Annotated `schemaVersion: 2` example:
 
 All symbolic resolution runs against your `<before>` and `<after>` snapshots with zero hardcoded BSG MongoIds and honors `ignoredIds`:
 
-- `Traders.*`: resolves `UPPER_SNAKE_CASE` members against trader locale nicknames and `Base.Nickname` (including `LIGHTHOUSEKEEPER` and `BTR`).
+- `Traders.*`: resolves `UPPER_SNAKE_CASE` members against trader locale nicknames and `Base.Nickname` (including `LIGHTHOUSEKEEPER`, `BTR`, `STORYLINE`, `KERMAN`, `VOEVODA`, `RADIO_STATION`, and `SCIENTIST`).
 - `HideoutAreas.*`: resolves TypeScript `UPPER_SNAKE_CASE` and C# PascalCase names (such as `HideoutAreas.WaterCloset`) via integer area type `0..27`, skipping sentinel `NOTSET` (`-1`) and inactive `CHRISTMAS_TREE` (`21`).
 - `QuestTpl.*`: fail-closed matching across normalized `<before>` and `<after>` quest titles; resolves only when a symbol maps to one unique MongoId.
 - `ItemTpl.*`: splits longest-prefix-first into `TemplateHierarchy` category `Node` subtrees restricted to `Type == "Item"` (with `Money`-only singular/plural and unique `ShortName`/`_name` fallbacks), failing closed on `0` or `>= 2` hits.

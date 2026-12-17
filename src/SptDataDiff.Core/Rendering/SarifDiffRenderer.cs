@@ -324,6 +324,7 @@ public static class SarifDiffRenderer
             "CustomizationNode" => "Customization Node",
             "ItemSlot" => "Item Slot",
             "QuestCondition" => "Quest Condition",
+            "QuestVariable" => "Quest Variable",
             "StoryChapter" => "Story Chapter",
             "WatchedParent" => "Watched Parent",
             "ItemPrototype" => "Item Prototype",
