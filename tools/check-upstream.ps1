@@ -158,6 +158,221 @@ function Invoke-GitHubJsonApi {
     }
 }
 
+function Invoke-NuGetJsonApi {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Uri,
+
+        [Parameter()]
+        [int]$RequestTimeoutSec = 20
+    )
+
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($Uri, [System.UriKind]::Absolute, [ref]$parsedUri)) {
+        throw "Invalid NuGet API URL '$Uri'."
+    }
+    if (-not $parsedUri.Scheme.Equals("https", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing non-HTTPS NuGet API URL '$Uri'."
+    }
+
+    $headers = @{
+        "User-Agent" = "spt-data-diff-upstream-check/1.0"
+        "Accept"     = "application/json"
+    }
+
+    try {
+        return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec $RequestTimeoutSec -Method Get
+    }
+    catch {
+        $statusCode = $null
+        $resp = Get-OptionalPropertyValue -Object $_.Exception -PropertyName "Response"
+        if ($null -ne $resp) {
+            $codeProp = Get-OptionalPropertyValue -Object $resp -PropertyName "StatusCode"
+            if ($null -ne $codeProp) {
+                $statusCode = [int]$codeProp
+            }
+        }
+
+        $statusLabel = if ($null -ne $statusCode) { "HTTP $statusCode" } else { "network/request error" }
+        throw "NuGet API request failed ($statusLabel) for '$Uri': $($_.Exception.Message)"
+    }
+}
+
+function Parse-NuGetVersion {
+    param([Parameter(Mandatory)][string]$VersionString)
+
+    $trimmed = $VersionString.Trim()
+    $plusIdx = $trimmed.IndexOf('+')
+    if ($plusIdx -ge 0) {
+        $buildPart = $trimmed.Substring($plusIdx + 1)
+        if ([string]::IsNullOrEmpty($buildPart) -or $buildPart -notmatch '^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$') {
+            throw "Invalid build metadata in NuGet version '$VersionString'."
+        }
+        $cleaned = $trimmed.Substring(0, $plusIdx)
+    }
+    else {
+        $cleaned = $trimmed
+    }
+
+    $dashIdx = $cleaned.IndexOf('-')
+    $mainPart = if ($dashIdx -ge 0) { $cleaned.Substring(0, $dashIdx) } else { $cleaned }
+    $prePart = if ($dashIdx -ge 0) { $cleaned.Substring($dashIdx + 1) } else { $null }
+
+    $rawNums = @($mainPart -split '\.')
+    if ($rawNums.Count -lt 2 -or $rawNums.Count -gt 4) {
+        throw "NuGet version '$VersionString' must have 2 to 4 numeric components."
+    }
+
+    $nums = [System.Collections.Generic.List[System.Numerics.BigInteger]]::new()
+    foreach ($token in $rawNums) {
+        $val = [System.Numerics.BigInteger]::Zero
+        if ($token -notmatch '^[0-9]+$' -or -not [System.Numerics.BigInteger]::TryParse($token, [ref]$val)) {
+            throw "Invalid numeric component '$token' in NuGet version '$VersionString'."
+        }
+        $nums.Add($val)
+    }
+    while ($nums.Count -lt 4) {
+        $nums.Add([System.Numerics.BigInteger]::Zero)
+    }
+
+    [string[]]$preTokens = @()
+    if ($dashIdx -ge 0) {
+        if ([string]::IsNullOrEmpty($prePart)) {
+            throw "Empty prerelease label in NuGet version '$VersionString'."
+        }
+        $preTokens = [string[]]($prePart -split '\.')
+        foreach ($pt in $preTokens) {
+            if ($pt -notmatch '^[0-9A-Za-z-]+$') {
+                throw "Invalid prerelease identifier '$pt' in NuGet version '$VersionString'."
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Raw       = $VersionString
+        MainNums  = $nums.ToArray()
+        PreTokens = $preTokens
+    }
+}
+
+function Compare-NuGetVersion {
+    param(
+        [Parameter(Mandatory)][string]$Left,
+        [Parameter(Mandatory)][string]$Right
+    )
+
+    $a = Parse-NuGetVersion -VersionString $Left
+    $b = Parse-NuGetVersion -VersionString $Right
+
+    $maxMain = [Math]::Max($a.MainNums.Length, $b.MainNums.Length)
+    for ($i = 0; $i -lt $maxMain; $i++) {
+        $va = if ($i -lt $a.MainNums.Length) { $a.MainNums[$i] } else { [System.Numerics.BigInteger]::Zero }
+        $vb = if ($i -lt $b.MainNums.Length) { $b.MainNums[$i] } else { [System.Numerics.BigInteger]::Zero }
+        $cmp = $va.CompareTo($vb)
+        if ($cmp -ne 0) {
+            return $cmp
+        }
+    }
+
+    $aHasPre = $a.PreTokens.Length -gt 0
+    $bHasPre = $b.PreTokens.Length -gt 0
+    if (-not $aHasPre -and -not $bHasPre) { return 0 }
+    if (-not $aHasPre -and $bHasPre) { return 1 }
+    if ($aHasPre -and -not $bHasPre) { return -1 }
+
+    $minPre = [Math]::Min($a.PreTokens.Length, $b.PreTokens.Length)
+    for ($i = 0; $i -lt $minPre; $i++) {
+        $ta = $a.PreTokens[$i]
+        $tb = $b.PreTokens[$i]
+        $na = [System.Numerics.BigInteger]::Zero
+        $nb = [System.Numerics.BigInteger]::Zero
+        $aIsNum = $ta -match '^[0-9]+$' -and [System.Numerics.BigInteger]::TryParse($ta, [ref]$na)
+        $bIsNum = $tb -match '^[0-9]+$' -and [System.Numerics.BigInteger]::TryParse($tb, [ref]$nb)
+
+        if ($aIsNum -and $bIsNum) {
+            $cmp = $na.CompareTo($nb)
+            if ($cmp -ne 0) { return $cmp }
+        }
+        elseif ($aIsNum -and -not $bIsNum) {
+            return -1
+        }
+        elseif (-not $aIsNum -and $bIsNum) {
+            return 1
+        }
+        else {
+            $cmp = [string]::Compare($ta, $tb, [System.StringComparison]::OrdinalIgnoreCase)
+            if ($cmp -ne 0) { return $cmp }
+        }
+    }
+
+    return $a.PreTokens.Length.CompareTo($b.PreTokens.Length)
+}
+
+function Select-LatestNuGetVersion {
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [string[]]$Versions,
+        [string]$FilterRegex,
+        [Parameter(Mandatory)][string]$PackageId
+    )
+
+    $candidates = @($Versions | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if (-not [string]::IsNullOrWhiteSpace($FilterRegex)) {
+        $candidates = @($candidates | Where-Object { $_ -match $FilterRegex })
+    }
+
+    if ($candidates.Count -eq 0) {
+        throw "No NuGet versions found for '$PackageId' matching filter '$FilterRegex'."
+    }
+
+    $best = $candidates[0]
+    [void](Parse-NuGetVersion -VersionString $best)
+    for ($i = 1; $i -lt $candidates.Count; $i++) {
+        if ((Compare-NuGetVersion -Left $candidates[$i] -Right $best) -gt 0) {
+            $best = $candidates[$i]
+        }
+    }
+
+    return $best
+}
+
+function Get-NuGetPackageBaseUrl {
+    param(
+        [Parameter(Mandatory)][string]$ServiceIndexUrl,
+        [int]$RequestTimeoutSec = 20
+    )
+
+    $index = Invoke-NuGetJsonApi -Uri $ServiceIndexUrl -RequestTimeoutSec $RequestTimeoutSec
+    $resources = @(Get-OptionalPropertyValue -Object $index -PropertyName "resources")
+    if ($resources.Count -eq 0) {
+        throw "NuGet service index '$ServiceIndexUrl' returned zero resources."
+    }
+
+    foreach ($res in $resources) {
+        $typeVal = Get-OptionalPropertyValue -Object $res -PropertyName "@type"
+        $types = @($typeVal | ForEach-Object { [string]$_ })
+        $isPackageBase = @($types | Where-Object { $_ -like "PackageBaseAddress*" }).Count -gt 0
+        if ($isPackageBase) {
+            $idUrl = [string](Get-OptionalPropertyValue -Object $res -PropertyName "@id")
+            if (-not [string]::IsNullOrWhiteSpace($idUrl)) {
+                $parsed = $null
+                if (-not [System.Uri]::TryCreate($idUrl.Trim(), [System.UriKind]::Absolute, [ref]$parsed) -or
+                    -not $parsed.Scheme.Equals("https", [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw "NuGet service index '$ServiceIndexUrl' advertised invalid PackageBaseAddress URL '$idUrl'."
+                }
+                $normalized = $parsed.AbsoluteUri
+                if (-not $normalized.EndsWith("/")) {
+                    $normalized += "/"
+                }
+                return $normalized
+            }
+        }
+    }
+
+    throw "NuGet service index '$ServiceIndexUrl' does not advertise a PackageBaseAddress resource."
+}
+
 function Compute-LinesSha256 {
     param([string[]]$Lines)
 
@@ -205,7 +420,8 @@ function Write-Utf8NoBomFile {
     }
 
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-    [System.IO.File]::WriteAllText($resolved, $Content, $utf8NoBom)
+    $normalized = $Content -replace "`r`n", "`n"
+    [System.IO.File]::WriteAllText($resolved, $normalized, $utf8NoBom)
 }
 
 function Add-CheckRow {
@@ -457,9 +673,12 @@ try {
     }
 
     $releaseCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "githubRelease"
+    $nugetCfg = Get-OptionalPropertyValue -Object $baseline -PropertyName "nuget"
+    $nugetServiceIndexUrl = [string](Get-OptionalPropertyValue -Object $nugetCfg -PropertyName "serviceIndexUrl")
+    $nugetPackagesCfg = @(Get-OptionalPropertyValue -Object $nugetCfg -PropertyName "packages" | Where-Object { $null -ne $_ })
     $surfacesCfg = @(Get-OptionalPropertyValue -Object $baseline -PropertyName "serverCsharpSurfaces")
-    if ($null -eq $releaseCfg -or $surfacesCfg.Count -eq 0) {
-        throw "Baseline '$BaselinePath' is missing required sections (githubRelease, serverCsharpSurfaces)."
+    if ($null -eq $releaseCfg -or $null -eq $nugetCfg -or [string]::IsNullOrWhiteSpace($nugetServiceIndexUrl) -or $nugetPackagesCfg.Count -eq 0 -or $surfacesCfg.Count -eq 0) {
+        throw "Baseline '$BaselinePath' is missing required sections (githubRelease, nuget.serviceIndexUrl, nuget.packages, serverCsharpSurfaces)."
     }
 
     # 1. Fetch latest official SPT release tag from SP-Tushonka/build
@@ -476,6 +695,23 @@ try {
         throw "Latest GitHub release for '$releaseRepo' returned an empty tag_name."
     }
     $liveReleaseDateUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $latestRelease -PropertyName "published_at")
+
+    # 1b. Fetch tracked NuGet package versions from v3 flat-container index
+    $packageBaseUrl = Get-NuGetPackageBaseUrl -ServiceIndexUrl $nugetServiceIndexUrl -RequestTimeoutSec $TimeoutSec
+    $liveNuGet = [ordered]@{}
+    foreach ($pkg in $nugetPackagesCfg) {
+        $pkgId = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "id")
+        if ([string]::IsNullOrWhiteSpace($pkgId)) {
+            throw "Baseline '$BaselinePath' contains a nuget.packages entry with an empty id."
+        }
+        $lowerId = $pkgId.Trim().ToLowerInvariant()
+        $escapedId = [System.Uri]::EscapeDataString($lowerId)
+        $pkgIndexUrl = "${packageBaseUrl}${escapedId}/index.json"
+        $pkgIndex = Invoke-NuGetJsonApi -Uri $pkgIndexUrl -RequestTimeoutSec $TimeoutSec
+        $versions = @((Get-OptionalPropertyValue -Object $pkgIndex -PropertyName "versions") | ForEach-Object { [string]$_ })
+        $filterRegex = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "versionFilterRegex")
+        $liveNuGet[$pkgId] = Select-LatestNuGetVersion -Versions $versions -FilterRegex $filterRegex -PackageId $pkgId
+    }
 
     # 2. Fetch SP-Tushonka/server-csharp recursive trees per tracked branch
     $liveSurfaces = [ordered]@{}
@@ -631,6 +867,17 @@ try {
             $newSurfaces += $entry
         }
 
+        $newNuGetPackages = @()
+        foreach ($pkg in $nugetPackagesCfg) {
+            $pkgId = [string]$pkg.id
+            $newNuGetPackages += [ordered]@{
+                id                 = $pkgId
+                versionFilterRegex = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "versionFilterRegex")
+                latestVersion      = $liveNuGet[$pkgId]
+                impact             = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "impact")
+            }
+        }
+
         $updatedBaseline = [ordered]@{
             schemaVersion        = 1
             capturedAtUtc        = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -641,6 +888,10 @@ try {
                 publishedAtUtc = $liveReleaseDateUtc
                 impact         = [string]$releaseCfg.impact
             }
+            nuget                = [ordered]@{
+                serviceIndexUrl = $nugetServiceIndexUrl
+                packages        = $newNuGetPackages
+            }
             serverCsharpSurfaces = $newSurfaces
         }
 
@@ -648,6 +899,8 @@ try {
         Write-Host "Updated upstream baseline at '$BaselinePath'."
         $baseline = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
         $releaseCfg = $baseline.githubRelease
+        $nugetCfg = $baseline.nuget
+        $nugetPackagesCfg = @($nugetCfg.packages)
         $surfacesCfg = @($baseline.serverCsharpSurfaces)
     }
 
@@ -663,6 +916,28 @@ try {
         -Observed "$liveReleaseTag ($liveReleaseDateUtc)" `
         -Status $(if ($tagMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
         -Action $(if ($tagMatch) { "None" } else { "Review $($releaseCfg.impact); refresh baseline" })
+
+    foreach ($pkg in $nugetPackagesCfg) {
+        $pkgId = [string]$pkg.id
+        $expectedVer = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "latestVersion")
+        $observedVer = [string]$liveNuGet[$pkgId]
+        $isMatch = ($expectedVer -eq $observedVer)
+        $pkgImpact = [string](Get-OptionalPropertyValue -Object $pkg -PropertyName "impact")
+        $driftAction = if ([string]::IsNullOrWhiteSpace($pkgImpact)) {
+            "Refresh baseline"
+        }
+        else {
+            "Review $pkgImpact; refresh baseline"
+        }
+
+        Add-CheckRow -Rows $rows `
+            -Category "RuleSurface" `
+            -Signal "NuGet:$pkgId" `
+            -Expected $(if ([string]::IsNullOrWhiteSpace($expectedVer)) { "<unset>" } else { $expectedVer }) `
+            -Observed $observedVer `
+            -Status $(if ($isMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
+            -Action $(if ($isMatch) { "None" } else { $driftAction })
+    }
 
     foreach ($spec in $surfacesCfg) {
         $specId = [string]$spec.id

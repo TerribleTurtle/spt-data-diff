@@ -2,7 +2,7 @@ name: Upstream Watch
 
 on:
   schedule:
-    # Every 2 hours at :23 UTC (metadata-only GitHub API checks; staggered from spt-il2cpp-doctor at :17)
+    # Every 2 hours at :23 UTC (metadata-only GitHub API + NuGet v3 checks; staggered from spt-il2cpp-doctor at :17)
     - cron: '23 */2 * * *'
   push:
     branches:
