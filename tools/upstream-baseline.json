@@ -1,12 +1,23 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-15T04:57:28Z",
-  "description": "Pinned SPT upstream release tag and SP-Tushonka/server-csharp symbolic-enum, config, and database-layout surfaces for tools/check-upstream.ps1.",
+  "capturedAtUtc": "2026-12-17T23:07:23Z",
+  "description": "Pinned SPT upstream release tag, NuGet pre-release packages, and SP-Tushonka/server-csharp symbolic-enum, config, and database-layout surfaces for tools/check-upstream.ps1.",
   "githubRelease": {
     "repo": "SP-Tushonka/build",
     "latestTag": "4.1.6",
     "publishedAtUtc": "2026-09-18T15:45:30Z",
     "impact": "Official SPT release (check spt-data-diff snapshots/schemas and spt-il2cpp-doctor)"
+  },
+  "nuget": {
+    "serviceIndexUrl": "https://nuget.sp-tushonka.com/v3/index.json",
+    "packages": [
+      {
+        "id": "SPTushonka.Server.Core",
+        "versionFilterRegex": "^5\\.",
+        "latestVersion": "5.0.0-pre.202612152000",
+        "impact": "SPT 5.0 server NuGet pre-release cadence (check spt-data-diff snapshots/schemas and server API changes)"
+      }
+    ]
   },
   "serverCsharpSurfaces": [
     {

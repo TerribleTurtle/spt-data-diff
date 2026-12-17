@@ -273,7 +273,7 @@ function Build-IssueBody {
     $lines.Add('## Refresh Checklist')
     $lines.Add('')
     $lines.Add('1. Review any `SP-Tushonka/server-csharp` enum, `*Config.cs`, `configs/*.json`, or `SPT_Data/database` layout changes against `SymbolicSnapshotResolver` and `SptDataLoader`.')
-    $lines.Add('2. If `SP-Tushonka/build` cut a new SPT release, smoke-test live data in `spt-data-diff` and check `spt-il2cpp-doctor` if it is a new SPT 5.x release.')
+    $lines.Add('2. If `SP-Tushonka/build` cut a new SPT release or a new `SPTushonka.Server.Core` NuGet pre-release published, smoke-test live data in `spt-data-diff` and check `spt-il2cpp-doctor` if it is a new SPT 5.x release.')
     $lines.Add('3. Refresh the pinned baseline: `pwsh -NoProfile -File tools/check-upstream.ps1 -WriteBaseline` and verify `dotnet build .\SptDataDiff.slnx -c Release && dotnet test .\SptDataDiff.slnx -c Release`.')
     $lines.Add('')
     $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. This issue updates in place and auto-closes once all tracked signals match `tools/upstream-baseline.json`._')
