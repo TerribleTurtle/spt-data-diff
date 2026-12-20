@@ -8,6 +8,12 @@ param(
     [switch]$WriteBaseline,
 
     [Parameter()]
+    [switch]$AcceptReleaseBump,
+
+    [Parameter()]
+    [switch]$KeepReleaseBaseline,
+
+    [Parameter()]
     [switch]$SkipSnapshotArchive,
 
     [Parameter()]
@@ -884,6 +890,14 @@ try {
         throw "-CheckOnly cannot be combined with -WriteBaseline."
     }
 
+    if (($AcceptReleaseBump -or $KeepReleaseBaseline) -and -not $WriteBaseline) {
+        throw "-AcceptReleaseBump and -KeepReleaseBaseline can only be used with -WriteBaseline."
+    }
+
+    if ($AcceptReleaseBump -and $KeepReleaseBaseline) {
+        throw "-AcceptReleaseBump cannot be combined with -KeepReleaseBaseline."
+    }
+
     if ($TimeoutSec -lt 1 -or $TimeoutSec -gt 300) {
         throw "-TimeoutSec must be between 1 and 300 seconds."
     }
@@ -1065,6 +1079,30 @@ try {
 
     # 3. Optional -WriteBaseline updates tools/upstream-baseline.json
     if ($WriteBaseline) {
+        $baselineReleaseTag = [string](Get-OptionalPropertyValue -Object $releaseCfg -PropertyName "latestTag")
+        $baselineReleaseDateUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $releaseCfg -PropertyName "publishedAtUtc")
+        $releaseTagChanged = (-not [string]::IsNullOrWhiteSpace($baselineReleaseTag)) -and ($baselineReleaseTag -ne $liveReleaseTag)
+
+        if ($releaseTagChanged -and -not $AcceptReleaseBump -and -not $KeepReleaseBaseline) {
+            throw ("Refusing to absorb unreviewed GitHub release bump for '{0}' ({1} -> {2}, published {3}) into '{4}'. " +
+                "Review the release first, then re-run with -WriteBaseline -AcceptReleaseBump " +
+                "(or pass -WriteBaseline -KeepReleaseBaseline to refresh only NuGet/server-csharp baselines while keeping '{1}' pinned).") -f `
+                $releaseRepo, $baselineReleaseTag, $liveReleaseTag, $liveReleaseDateUtc, $BaselinePath
+        }
+
+        $writtenReleaseTag = $liveReleaseTag
+        $writtenReleaseDateUtc = $liveReleaseDateUtc
+        if ($KeepReleaseBaseline -and -not [string]::IsNullOrWhiteSpace($baselineReleaseTag)) {
+            $writtenReleaseTag = $baselineReleaseTag
+            $writtenReleaseDateUtc = $baselineReleaseDateUtc
+            if ($releaseTagChanged) {
+                Write-Host "Preserving pinned GitHub release '$baselineReleaseTag' for '$releaseRepo' (-KeepReleaseBaseline); live release is '$liveReleaseTag' ($liveReleaseDateUtc)."
+            }
+        }
+        elseif ($releaseTagChanged -and $AcceptReleaseBump) {
+            Write-Host "Absorbing reviewed GitHub release bump for '$releaseRepo': $baselineReleaseTag -> $liveReleaseTag (-AcceptReleaseBump)."
+        }
+
         $newSurfaces = @()
         foreach ($spec in $surfacesCfg) {
             $live = $liveSurfaces[[string]$spec.id]
@@ -1109,8 +1147,8 @@ try {
             description          = [string]$baseline.description
             githubRelease        = [ordered]@{
                 repo           = $releaseRepo
-                latestTag      = $liveReleaseTag
-                publishedAtUtc = $liveReleaseDateUtc
+                latestTag      = $writtenReleaseTag
+                publishedAtUtc = $writtenReleaseDateUtc
                 impact         = [string]$releaseCfg.impact
             }
             nuget                = [ordered]@{
@@ -1143,7 +1181,7 @@ try {
         -Expected $(if ([string]::IsNullOrWhiteSpace($expectedTag)) { "<unset>" } else { $expectedTag }) `
         -Observed "$liveReleaseTag ($liveReleaseDateUtc)" `
         -Status $(if ($tagMatch) { "UP_TO_DATE" } else { "DRIFT_DETECTED" }) `
-        -Action $(if ($tagMatch) { "None" } else { "Review $($releaseCfg.impact); refresh baseline" })
+        -Action $(if ($tagMatch) { "None" } else { "Review $($releaseCfg.impact); refresh with -WriteBaseline -AcceptReleaseBump" })
 
     foreach ($pkg in $nugetPackagesCfg) {
         $pkgId = [string]$pkg.id

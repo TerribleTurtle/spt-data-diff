@@ -1120,4 +1120,182 @@ public sealed class ItemsEconomyConfigsDiffTests
         Assert.Contains("`RarityPvE`: `null` -> `Common`", fullMd, StringComparison.Ordinal);
         Assert.Contains("`MaxUses`: `null` -> `40`", fullMd, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ConfigsDiffEngine_Spt417_Core_Http_And_SptLogger_Changes_Diff_Cleanly()
+    {
+        var shotgunId = FakeId(0x4171);
+
+        var beforeCore = ParseJson($$"""
+        {
+          "fixes": {
+            "fixShotgunDispersion": true,
+            "shotgunIdsToFix": ["{{shotgunId}}"],
+            "removeModItemsFromProfile": false,
+            "removeInvalidTradersFromProfile": false,
+            "fixProfileBreakingInventoryItemIssues": false
+          },
+          "features": {
+            "compressProfile": true
+          }
+        }
+        """);
+
+        var afterCore = ParseJson($$"""
+        {
+          "fixes": {
+            "fixShotgunDispersion": true,
+            "shotgunIdsToFix": ["{{shotgunId}}"],
+            "purgeDisabledModdedContent": false,
+            "fixProfileBreakingInventoryItemIssues": false
+          },
+          "features": {
+            "compressProfile": true,
+            "hideLauncherProfiles": false
+          }
+        }
+        """);
+
+        var beforeHttp = ParseJson("""
+        {
+          "ip": "127.0.0.1",
+          "port": 6969,
+          "serverImagePathOverride": {}
+        }
+        """);
+
+        var afterHttp = ParseJson("""
+        {
+          "ip": "127.0.0.1",
+          "port": 6969,
+          "serverImagePathOverride": {},
+          "trustedProxies": []
+        }
+        """);
+
+        var afterHttpWithCidrs = ParseJson("""
+        {
+          "ip": "127.0.0.1",
+          "port": 6969,
+          "serverImagePathOverride": {},
+          "trustedProxies": ["172.18.0.0/16", "10.0.0.1"]
+        }
+        """);
+
+        var beforeLogger = ParseJson("""
+        {
+          "loggers": [
+            {
+              "type": "File",
+              "logLevel": "Information",
+              "filePath": "./user/logs/spt/",
+              "filters": [
+                { "type": "Exclude", "name": ".*RequestLogger", "matchingType": "Regex" },
+                { "type": "Exclude", "name": "Microsoft.*", "matchingType": "Regex" }
+              ]
+            },
+            {
+              "type": "Console",
+              "logLevel": "Information",
+              "filters": [
+                { "type": "Exclude", "name": "Microsoft.*", "matchingType": "Regex" }
+              ]
+            }
+          ]
+        }
+        """);
+
+        var afterLogger = ParseJson("""
+        {
+          "loggers": [
+            {
+              "type": "File",
+              "logLevel": "Information",
+              "filePath": "./user/logs/spt/",
+              "filters": [
+                { "type": "Exclude", "name": ".*RequestLogger", "matchingType": "Regex" },
+                { "type": "Exclude", "name": "Microsoft.*", "matchingType": "Regex", "maxLogLevel": "Warning" }
+              ]
+            },
+            {
+              "type": "Console",
+              "logLevel": "Information",
+              "filters": [
+                { "type": "Exclude", "name": "Microsoft.*", "matchingType": "Regex", "maxLogLevel": "Warning" }
+              ]
+            }
+          ]
+        }
+        """);
+
+        var items = new Dictionary<MongoId, ItemTemplate>
+        {
+            [shotgunId] = MakeItem(shotgunId, "Shotgun", parentId: null),
+        };
+
+        var beforeSnap = EmptySnapshot(
+            items: items,
+            configs: new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["core.json"] = beforeCore,
+                ["http.json"] = beforeHttp,
+                ["sptLogger.json"] = beforeLogger,
+            });
+
+        var afterSnap = EmptySnapshot(
+            items: items,
+            configs: new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["core.json"] = afterCore,
+                ["http.json"] = afterHttp,
+                ["sptLogger.json"] = afterLogger,
+            });
+
+        var report = SptDiffEngine.Diff(beforeSnap, afterSnap);
+        Assert.NotNull(report.Configs);
+        Assert.Empty(report.Configs!.AddedFiles);
+        Assert.Empty(report.Configs.RemovedFiles);
+        Assert.Equal(3, report.Configs.ModifiedFiles.Count);
+
+        var coreDiff = Assert.Single(report.Configs.ModifiedFiles, f => f.FileName == "core.json");
+        Assert.Equal(4, coreDiff.Changes.Count);
+        Assert.Contains(coreDiff.Changes, c => c.Path == "fixes.removeModItemsFromProfile" && c.Kind == JsonChangeKind.Removed);
+        Assert.Contains(coreDiff.Changes, c => c.Path == "fixes.removeInvalidTradersFromProfile" && c.Kind == JsonChangeKind.Removed);
+        Assert.Contains(coreDiff.Changes, c => c.Path == "fixes.purgeDisabledModdedContent" && c.Kind == JsonChangeKind.Added && c.AfterValue?.ValueKind == JsonValueKind.False);
+        Assert.Contains(coreDiff.Changes, c => c.Path == "features.hideLauncherProfiles" && c.Kind == JsonChangeKind.Added && c.AfterValue?.ValueKind == JsonValueKind.False);
+
+        var httpDiff = Assert.Single(report.Configs.ModifiedFiles, f => f.FileName == "http.json");
+        var trustedAdded = Assert.Single(httpDiff.Changes);
+        Assert.Equal("trustedProxies", trustedAdded.Path);
+        Assert.Equal(JsonChangeKind.Added, trustedAdded.Kind);
+        Assert.Equal(JsonValueKind.Array, trustedAdded.AfterValue?.ValueKind);
+        Assert.Equal(0, trustedAdded.AfterValue!.Value.GetArrayLength());
+
+        var loggerDiff = Assert.Single(report.Configs.ModifiedFiles, f => f.FileName == "sptLogger.json");
+        Assert.Equal(2, loggerDiff.Changes.Count);
+        Assert.Contains(loggerDiff.Changes, c => c.Path == "loggers[0].filters[1].maxLogLevel" && c.Kind == JsonChangeKind.Added && c.AfterValue?.GetString() == "Warning");
+        Assert.Contains(loggerDiff.Changes, c => c.Path == "loggers[1].filters[0].maxLogLevel" && c.Kind == JsonChangeKind.Added && c.AfterValue?.GetString() == "Warning");
+
+        // Populating http.json trustedProxies with non-MongoId IP/CIDR strings must diff cleanly via positional entries
+        var populatedHttpSnap = EmptySnapshot(configs: new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["http.json"] = afterHttpWithCidrs,
+        });
+        var emptyHttpSnap = EmptySnapshot(configs: new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["http.json"] = afterHttp,
+        });
+        var proxyPopulatedReport = SptDiffEngine.Diff(emptyHttpSnap, populatedHttpSnap);
+        var proxyFileDiff = Assert.Single(proxyPopulatedReport.Configs!.ModifiedFiles);
+        Assert.Equal(2, proxyFileDiff.Changes.Count);
+        Assert.Contains(proxyFileDiff.Changes, c => c.Path == "trustedProxies[0]" && c.Kind == JsonChangeKind.Added && c.AfterValue?.GetString() == "172.18.0.0/16");
+        Assert.Contains(proxyFileDiff.Changes, c => c.Path == "trustedProxies[1]" && c.Kind == JsonChangeKind.Added && c.AfterValue?.GetString() == "10.0.0.1");
+
+        // Verify --parent slicing cleanly excludes sptLogger.json (no MongoIds) and unrelated boolean flags in core.json
+        var parentFilter = TemplateSubtreeFilter.Create(
+            TemplateHierarchy.FromSnapshots(beforeSnap, afterSnap),
+            [shotgunId.Value]);
+        var slicedConfigs = ConfigsDiffEngine.Diff(beforeSnap, afterSnap, parentFilter);
+        Assert.False(slicedConfigs.HasChanges);
+    }
 }

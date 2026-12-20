@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using SptDataDiff.Core.Diffing;
 using SptDataDiff.Core.Loading;
 using SptDataDiff.Core.Models;
 using SptDataDiff.Core.Resolution;
@@ -1525,6 +1526,116 @@ public sealed class SnapshotRoundTripTests
         using (var badPropsStream = CompressUtf8(nonObjectPropsJson))
         {
             Assert.Throws<InvalidDataException>(() => SnapshotCodec.Load(badPropsStream));
+        }
+    }
+
+    [Fact]
+    public void SptDataLoader_Loads_Sibling_Runtime_SptLogger_Across_All_Entry_Layouts_And_Never_Leaks_From_Unrelated_Parents()
+    {
+        using var canonicalBuilder = new TestSptDataBuilder();
+        var canonicalDir = canonicalBuilder.BuildDefaultDataset();
+
+        const string loggerJson416 = """
+        {
+          "loggers": [
+            {
+              "type": "Console",
+              "logLevel": "Information",
+              "filters": [
+                { "type": "Exclude", "name": "Microsoft.*", "matchingType": "Regex" }
+              ]
+            }
+          ]
+        }
+        """;
+
+        const string loggerJson417 = """
+        {
+          "loggers": [
+            {
+              "type": "Console",
+              "logLevel": "Information",
+              "filters": [
+                { "type": "Exclude", "name": "Microsoft.*", "matchingType": "Regex", "maxLogLevel": "Warning" }
+              ]
+            }
+          ]
+        }
+        """;
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"spt_runtime_logger_{Guid.NewGuid():N}");
+        try
+        {
+            // 1. SPT 4.x/5.0 layout: <install>/SPT_Runtime/{sptLogger.json, SPT_Data/{configs,database}}
+            var install416 = Path.Combine(tempRoot, "install416");
+            var runtime416 = Path.Combine(install416, "SPT_Runtime");
+            var sptData416 = Path.Combine(runtime416, "SPT_Data");
+            CopyDirectory(canonicalDir, sptData416);
+            File.WriteAllText(Path.Combine(runtime416, "sptLogger.json"), loggerJson416, new UTF8Encoding(false));
+
+            var install417 = Path.Combine(tempRoot, "install417");
+            var runtime417 = Path.Combine(install417, "SPT_Runtime");
+            var sptData417 = Path.Combine(runtime417, "SPT_Data");
+            CopyDirectory(canonicalDir, sptData417);
+            File.WriteAllText(Path.Combine(runtime417, "sptLogger.json"), loggerJson417, new UTF8Encoding(false));
+
+            string[] entryPoints416 =
+            [
+                install416,
+                runtime416,
+                sptData416,
+                Path.Combine(sptData416, "database"),
+            ];
+
+            string? expected416Json = null;
+            foreach (var entry in entryPoints416)
+            {
+                var snap = InputSourceResolver.Resolve(entry);
+                Assert.True(snap.Configs.ContainsKey("sptLogger.json"), $"Expected sptLogger.json from '{entry}'.");
+
+                using var ms = new MemoryStream();
+                SnapshotCodec.Save(snap, ms);
+                var json = DecompressUtf8(ms.ToArray());
+                expected416Json ??= json;
+                Assert.Equal(expected416Json, json);
+            }
+
+            // Round-trip snap <-> dir diff between 4.1.6 and 4.1.7 emits exact maxLogLevel addition
+            var snap416 = InputSourceResolver.Resolve(install416);
+            var snap417 = InputSourceResolver.Resolve(install417);
+            using var ms416 = new MemoryStream();
+            SnapshotCodec.Save(snap416, ms416);
+            ms416.Position = 0;
+            var reloaded416 = SnapshotCodec.Load(ms416);
+
+            Assert.False(SptDiffEngine.Diff(reloaded416, snap416).HasSectionChanges);
+            var upgradeReport = SptDiffEngine.Diff(reloaded416, snap417);
+            var loggerFileDiff = Assert.Single(upgradeReport.Configs!.ModifiedFiles, f => f.FileName == "sptLogger.json");
+            var change = Assert.Single(loggerFileDiff.Changes);
+            Assert.Equal("loggers[0].filters[0].maxLogLevel", change.Path);
+            Assert.Equal(JsonChangeKind.Added, change.Kind);
+            Assert.Equal("Warning", change.AfterValue?.GetString());
+
+            // 2. Non-SPT_Data folder must NOT pick up a stray sptLogger.json in its parent directory
+            var strayParent = Path.Combine(tempRoot, "stray_parent");
+            var standaloneData = Path.Combine(strayParent, "custom_data_dir");
+            CopyDirectory(canonicalDir, standaloneData);
+            File.WriteAllText(Path.Combine(strayParent, "sptLogger.json"), loggerJson416, new UTF8Encoding(false));
+
+            var standaloneSnap = InputSourceResolver.Resolve(standaloneData);
+            Assert.False(standaloneSnap.Configs.ContainsKey("sptLogger.json"));
+
+            // 3. Explicit configs/sptLogger.json takes precedence over sibling SPT_Runtime/sptLogger.json
+            File.WriteAllText(Path.Combine(sptData416, "configs", "sptLogger.json"), loggerJson417, new UTF8Encoding(false));
+            var overrideSnap = InputSourceResolver.Resolve(install416);
+            Assert.False(SptDiffEngine.Diff(overrideSnap, snap417).HasSectionChanges);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
         }
     }
 

@@ -80,6 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_REPOSITORY: ${{ github.repository }}
+          NOTIFY_USER: ${{ github.repository_owner }}
           REPORT_JSON_PATH: ${{ steps.drift.outputs.json_path }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -89,6 +90,7 @@ jobs:
           & pwsh -NoProfile -File .github/scripts/sync-upstream-issue.ps1 `
             -ReportJsonPath $env:REPORT_JSON_PATH `
             -Repository $env:TARGET_REPOSITORY `
+            -NotifyUser $env:NOTIFY_USER `
             -RunUrl $env:RUN_URL
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
