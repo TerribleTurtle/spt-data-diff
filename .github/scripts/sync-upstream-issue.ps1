@@ -24,13 +24,24 @@ param(
     [string]$DryRunExistingBodyPath,
 
     [Parameter()]
-    [string]$DryRunOutputPath
+    [string]$DryRunOutputPath,
+
+    [Parameter()]
+    [ValidateRange(0, [int]::MaxValue)]
+    [int]$DryRunExistingReleaseIssueNumber = 0,
+
+    [Parameter()]
+    [string]$DryRunExistingReleaseBodyPath,
+
+    [Parameter()]
+    [string]$DryRunReleaseOutputPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:IssueMarker = '<!-- spt-data-diff:upstream-watch -->'
+$script:DataIssueMarker = '<!-- spt-data-diff:upstream-watch -->'
+$script:ReleaseIssueMarker = '<!-- spt-data-diff:upstream-release-watch -->'
 
 function Get-OptionalPropertyValue {
     param(
@@ -169,11 +180,22 @@ function Resolve-NotifyUser {
     return $candidate
 }
 
+function Test-IsReleaseSignalRow {
+    param([object]$Row)
+
+    if ($null -eq $Row) {
+        return $false
+    }
+
+    $signal = [string](Get-OptionalPropertyValue -Object $Row -PropertyName 'signal')
+    return $signal.StartsWith('GitHubRelease:', [System.StringComparison]::Ordinal)
+}
+
 function Get-DriftFingerprint {
-    param([object[]]$RuleSurfaceRows)
+    param([object[]]$LaneRows)
 
     $drifted = @(
-        $RuleSurfaceRows |
+        $LaneRows |
             Where-Object { $null -ne $_ -and [string]$_.status -eq 'DRIFT_DETECTED' }
     )
 
@@ -217,35 +239,61 @@ function Get-DriftFingerprintFromBody {
     return $null
 }
 
-function Build-IssueTitle {
-    param([int]$RuleSurfaceDrifted)
+function Build-ReleaseIssueTitle {
+    param([object[]]$DriftedReleaseRows)
 
-    if ($RuleSurfaceDrifted -gt 0) {
-        return "Upstream SPT data/release drift: $RuleSurfaceDrifted signal(s)"
+    $drifted = @($DriftedReleaseRows | Where-Object { $null -ne $_ })
+    if ($drifted.Count -eq 1) {
+        $sig = [string](Get-OptionalPropertyValue -Object $drifted[0] -PropertyName 'signal')
+        $obs = ([string](Get-OptionalPropertyValue -Object $drifted[0] -PropertyName 'observed')).Trim()
+        $repo = if ($sig.StartsWith('GitHubRelease:', [System.StringComparison]::Ordinal)) {
+            $sig.Substring('GitHubRelease:'.Length)
+        }
+        else {
+            $sig
+        }
+        $tag = ($obs -split '\s+', 2)[0]
+        if (-not [string]::IsNullOrWhiteSpace($tag) -and -not [string]::IsNullOrWhiteSpace($repo)) {
+            return "New official SPT release: $tag ($repo)"
+        }
     }
 
-    return 'Upstream SPT data/release drift tracking'
+    if ($drifted.Count -gt 0) {
+        return "New official SPT release: $($drifted.Count) signal(s)"
+    }
+
+    return 'Official SPT release tracking'
 }
 
-function Build-IssueBody {
+function Build-DataIssueTitle {
+    param([int]$DataDriftedCount)
+
+    if ($DataDriftedCount -gt 0) {
+        return "Upstream SPT data/NuGet drift: $DataDriftedCount signal(s)"
+    }
+
+    return 'Upstream SPT data/NuGet drift tracking'
+}
+
+function Build-ReleaseIssueBody {
     param(
         [Parameter(Mandatory)][string]$BaselineCapturedAtUtc,
         [Parameter(Mandatory)][string]$GeneratedAtUtc,
         [Parameter(Mandatory)][string]$DriftFingerprint,
-        [object[]]$RuleSurfaceRows,
+        [object[]]$LaneRows,
         [string]$SafeRunUrl,
         [string]$NotifyUser
     )
 
-    $ruleDrifted = @($RuleSurfaceRows | Where-Object { [string]$_.status -eq 'DRIFT_DETECTED' })
-    $ruleUpToDate = @($RuleSurfaceRows | Where-Object { [string]$_.status -ne 'DRIFT_DETECTED' })
+    $drifted = @($LaneRows | Where-Object { [string]$_.status -eq 'DRIFT_DETECTED' })
+    $upToDate = @($LaneRows | Where-Object { [string]$_.status -ne 'DRIFT_DETECTED' })
 
     $lines = [System.Collections.Generic.List[string]]::new()
-    $lines.Add($script:IssueMarker)
+    $lines.Add($script:ReleaseIssueMarker)
     $lines.Add("<!-- drift-fingerprint: $DriftFingerprint -->")
     $lines.Add('')
     $mentionSegment = if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) { "@$NotifyUser - " } else { '' }
-    $lines.Add("> **Action needed:** ${mentionSegment}$($ruleDrifted.Count) server-data or SPT release signal(s) drifted from ``tools/upstream-baseline.json``.")
+    $lines.Add("> **Official SPT release detected:** ${mentionSegment}$($drifted.Count) official release signal(s) drifted from ``tools/upstream-baseline.json``.")
     $lines.Add('')
 
     $metaLine = "- **Baseline captured:** ``$BaselineCapturedAtUtc`` | **Last checked:** ``$GeneratedAtUtc``"
@@ -253,18 +301,72 @@ function Build-IssueBody {
         $metaLine += " | [Workflow run]($SafeRunUrl)"
     }
     $lines.Add($metaLine)
-    $lines.Add("- **Summary:** $($ruleDrifted.Count) / $($RuleSurfaceRows.Count) rule-surface drifted")
+    $lines.Add("- **Summary:** $($drifted.Count) / $($LaneRows.Count) release signal(s) drifted (tracked separately from SPT 5.0 NuGet and server-csharp branch churn)")
     $lines.Add('')
-    $lines.Add('## Rule-Surface Signals')
+    $lines.Add('## Official Release Signals')
     $lines.Add('')
-    $lines.Add((Format-RowsMarkdownTable -Rows $ruleDrifted))
+    $lines.Add((Format-RowsMarkdownTable -Rows $drifted))
 
-    if ($ruleUpToDate.Count -gt 0) {
+    if ($upToDate.Count -gt 0) {
         $lines.Add('')
         $lines.Add('<details>')
-        $lines.Add("<summary>Up-to-date signals ($($ruleUpToDate.Count) / $($RuleSurfaceRows.Count))</summary>")
+        $lines.Add("<summary>Up-to-date release signals ($($upToDate.Count) / $($LaneRows.Count))</summary>")
         $lines.Add('')
-        $lines.Add((Format-RowsMarkdownTable -Rows $ruleUpToDate -IncludeStatus))
+        $lines.Add((Format-RowsMarkdownTable -Rows $upToDate -IncludeStatus))
+        $lines.Add('')
+        $lines.Add('</details>')
+    }
+
+    $lines.Add('')
+    $lines.Add('## Release Review Checklist')
+    $lines.Add('')
+    $lines.Add('1. Inspect the release notes and `SP-Tushonka/server-csharp` tag diff (`configs/*.json`, `sptLogger.json`, database layout, and enums) against `ConfigReader`, `SptDataLoader`, `ConfigsDiffEngine`, and `SymbolicSnapshotResolver`.')
+    $lines.Add('2. Smoke-test live data or diff the previous vs new release in `spt-data-diff` (and check `spt-il2cpp-doctor` if applicable).')
+    $lines.Add('3. After reviewing, refresh the pinned release baseline with explicit opt-in: `pwsh -NoProfile -File tools/check-upstream.ps1 -WriteBaseline -AcceptReleaseBump` and verify `dotnet build .\SptDataDiff.slnx -c Release && dotnet test .\SptDataDiff.slnx -c Release`.')
+    $lines.Add('')
+    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. This dedicated release issue updates in place and auto-closes once the tracked official release tag matches `tools/upstream-baseline.json`._')
+
+    return ($lines -join "`n") + "`n"
+}
+
+function Build-DataIssueBody {
+    param(
+        [Parameter(Mandatory)][string]$BaselineCapturedAtUtc,
+        [Parameter(Mandatory)][string]$GeneratedAtUtc,
+        [Parameter(Mandatory)][string]$DriftFingerprint,
+        [object[]]$LaneRows,
+        [string]$SafeRunUrl,
+        [string]$NotifyUser
+    )
+
+    $drifted = @($LaneRows | Where-Object { [string]$_.status -eq 'DRIFT_DETECTED' })
+    $upToDate = @($LaneRows | Where-Object { [string]$_.status -ne 'DRIFT_DETECTED' })
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add($script:DataIssueMarker)
+    $lines.Add("<!-- drift-fingerprint: $DriftFingerprint -->")
+    $lines.Add('')
+    $mentionSegment = if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) { "@$NotifyUser - " } else { '' }
+    $lines.Add("> **Action needed:** ${mentionSegment}$($drifted.Count) server-data or NuGet pre-release signal(s) drifted from ``tools/upstream-baseline.json``.")
+    $lines.Add('')
+
+    $metaLine = "- **Baseline captured:** ``$BaselineCapturedAtUtc`` | **Last checked:** ``$GeneratedAtUtc``"
+    if (-not [string]::IsNullOrWhiteSpace($SafeRunUrl)) {
+        $metaLine += " | [Workflow run]($SafeRunUrl)"
+    }
+    $lines.Add($metaLine)
+    $lines.Add("- **Summary:** $($drifted.Count) / $($LaneRows.Count) server-data/NuGet signal(s) drifted (official ``SP-Tushonka/build`` releases are tracked in a separate dedicated issue)")
+    $lines.Add('')
+    $lines.Add('## Server-Data & NuGet Signals')
+    $lines.Add('')
+    $lines.Add((Format-RowsMarkdownTable -Rows $drifted))
+
+    if ($upToDate.Count -gt 0) {
+        $lines.Add('')
+        $lines.Add('<details>')
+        $lines.Add("<summary>Up-to-date signals ($($upToDate.Count) / $($LaneRows.Count))</summary>")
+        $lines.Add('')
+        $lines.Add((Format-RowsMarkdownTable -Rows $upToDate -IncludeStatus))
         $lines.Add('')
         $lines.Add('</details>')
     }
@@ -273,35 +375,42 @@ function Build-IssueBody {
     $lines.Add('## Refresh Checklist')
     $lines.Add('')
     $lines.Add('1. Review any `SP-Tushonka/server-csharp` enum, `*Config.cs`, `configs/*.json`, or `SPT_Data/database` layout changes against `SymbolicSnapshotResolver` and `SptDataLoader`.')
-    $lines.Add('2. If `SP-Tushonka/build` cut a new SPT release or a new `SPTushonka.Server.Core` NuGet pre-release published, smoke-test live data in `spt-data-diff` and check `spt-il2cpp-doctor` if it is a new SPT 5.x release.')
-    $lines.Add('3. Refresh the pinned baseline: `pwsh -NoProfile -File tools/check-upstream.ps1 -WriteBaseline` and verify `dotnet build .\SptDataDiff.slnx -c Release && dotnet test .\SptDataDiff.slnx -c Release`.')
+    $lines.Add('2. If a new `SPTushonka.Server.Core` NuGet pre-release published, smoke-test live data in `spt-data-diff` and check `spt-il2cpp-doctor` if it is a new SPT 5.x preview.')
+    $lines.Add('3. Refresh the pinned baseline: `pwsh -NoProfile -File tools/check-upstream.ps1 -WriteBaseline` (if an unreviewed official `SP-Tushonka/build` release also shipped, pass `-KeepReleaseBaseline` so it stays tracked in its dedicated release issue until reviewed) and verify `dotnet build .\SptDataDiff.slnx -c Release && dotnet test .\SptDataDiff.slnx -c Release`.')
     $lines.Add('')
-    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. This issue updates in place and auto-closes once all tracked signals match `tools/upstream-baseline.json`._')
+    $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. This issue updates in place and auto-closes once all tracked server-data and NuGet signals match `tools/upstream-baseline.json`._')
 
     return ($lines -join "`n") + "`n"
 }
 
 function Build-UpdateComment {
     param(
+        [Parameter(Mandatory)][string]$LaneKind,
         [Parameter(Mandatory)][string]$GeneratedAtUtc,
-        [object[]]$RuleSurfaceRows,
+        [object[]]$LaneRows,
         [string]$SafeRunUrl,
         [string]$NotifyUser
     )
 
-    $ruleDrifted = @(
-        $RuleSurfaceRows |
+    $drifted = @(
+        $LaneRows |
             Where-Object { $null -ne $_ -and [string]$_.status -eq 'DRIFT_DETECTED' } |
             Sort-Object -CaseSensitive -Property @{ Expression = { [string]$_.signal } }
     )
 
     $mentionPrefix = if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) { "@$NotifyUser " } else { '' }
     $runSuffix = if (-not [string]::IsNullOrWhiteSpace($SafeRunUrl)) { " ([Workflow run]($SafeRunUrl))" } else { '' }
+    $headline = if ($LaneKind -eq 'release') {
+        "${mentionPrefix}Official SPT release signal changed ($($drifted.Count) drifted signal(s), checked ``$GeneratedAtUtc``).$runSuffix"
+    }
+    else {
+        "${mentionPrefix}Upstream SPT data/NuGet drift changed ($($drifted.Count) drifted signal(s), checked ``$GeneratedAtUtc``).$runSuffix"
+    }
 
     $lines = [System.Collections.Generic.List[string]]::new()
-    $lines.Add("${mentionPrefix}Upstream SPT data/release drift changed ($($ruleDrifted.Count) drifted signal(s), checked ``$GeneratedAtUtc``).$runSuffix")
+    $lines.Add($headline)
     $lines.Add('')
-    foreach ($r in $ruleDrifted) {
+    foreach ($r in $drifted) {
         $sig = ConvertTo-MarkdownInline -Text ([string]$r.signal)
         $exp = ConvertTo-MarkdownInline -Text ([string]$r.expected)
         $obs = ConvertTo-MarkdownInline -Text ([string]$r.observed)
@@ -333,6 +442,265 @@ function Write-Utf8NoBomFile {
     [System.IO.File]::WriteAllText($fullPath, $Content, $utf8NoBom)
 }
 
+function Find-MatchingOpenIssue {
+    param(
+        [object[]]$OpenIssues,
+        [Parameter(Mandatory)][string]$Marker,
+        [Parameter(Mandatory)][string]$LaneLabel
+    )
+
+    $matching = @(
+        $OpenIssues |
+            Where-Object {
+                $bodyText = [string](Get-OptionalPropertyValue -Object $_ -PropertyName 'body')
+                $bodyText.Contains($Marker, [System.StringComparison]::Ordinal)
+            } |
+            Sort-Object -Property number
+    )
+
+    if ($matching.Count -gt 1) {
+        $nums = ($matching | ForEach-Object { "#$($_.number)" }) -join ', '
+        Write-Output "::warning::Found $($matching.Count) open $LaneLabel issues ($nums); operating on oldest #$($matching[0].number)."
+    }
+
+    if ($matching.Count -gt 0) {
+        return [pscustomobject]@{
+            Number = [int]$matching[0].number
+            Body   = [string](Get-OptionalPropertyValue -Object $matching[0] -PropertyName 'body')
+        }
+    }
+
+    return [pscustomobject]@{
+        Number = $null
+        Body   = $null
+    }
+}
+
+function Invoke-LaneSync {
+    param(
+        [Parameter(Mandatory)][ValidateSet('release', 'data')][string]$LaneKind,
+        [AllowEmptyCollection()][object[]]$LaneRows,
+        [Parameter(Mandatory)][string]$BaselineUtc,
+        [Parameter(Mandatory)][string]$GeneratedUtc,
+        [string]$SafeRunUrl,
+        [string]$NotifyUser,
+        [string]$Repository,
+        [bool]$IsDryRun,
+        [Nullable[int]]$ExistingIssueNumber,
+        [string]$ExistingIssueBody,
+        [string]$DryRunLaneOutputPath
+    )
+
+    $laneDriftedRows = @($LaneRows | Where-Object { $null -ne $_ -and [string]$_.status -eq 'DRIFT_DETECTED' })
+    $laneDriftedCount = $laneDriftedRows.Count
+
+    $action = 'noop'
+    $title = $null
+    $body = $null
+    $updateComment = $null
+    $closeComment = $null
+    $driftFingerprint = $null
+    $existingFingerprint = $null
+
+    if ($laneDriftedCount -gt 0) {
+        $driftFingerprint = Get-DriftFingerprint -LaneRows $LaneRows
+        if ($null -eq $ExistingIssueNumber) {
+            $action = 'create'
+            $title = if ($LaneKind -eq 'release') {
+                Build-ReleaseIssueTitle -DriftedReleaseRows $laneDriftedRows
+            }
+            else {
+                Build-DataIssueTitle -DataDriftedCount $laneDriftedCount
+            }
+            $body = if ($LaneKind -eq 'release') {
+                Build-ReleaseIssueBody `
+                    -BaselineCapturedAtUtc $BaselineUtc `
+                    -GeneratedAtUtc $GeneratedUtc `
+                    -DriftFingerprint $driftFingerprint `
+                    -LaneRows $LaneRows `
+                    -SafeRunUrl $SafeRunUrl `
+                    -NotifyUser $NotifyUser
+            }
+            else {
+                Build-DataIssueBody `
+                    -BaselineCapturedAtUtc $BaselineUtc `
+                    -GeneratedAtUtc $GeneratedUtc `
+                    -DriftFingerprint $driftFingerprint `
+                    -LaneRows $LaneRows `
+                    -SafeRunUrl $SafeRunUrl `
+                    -NotifyUser $NotifyUser
+            }
+        }
+        else {
+            $existingFingerprint = Get-DriftFingerprintFromBody -BodyText $ExistingIssueBody
+            if (-not [string]::IsNullOrWhiteSpace($existingFingerprint) -and
+                $existingFingerprint.Equals($driftFingerprint, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $action = 'noop'
+            }
+            else {
+                $action = 'update'
+                $title = if ($LaneKind -eq 'release') {
+                    Build-ReleaseIssueTitle -DriftedReleaseRows $laneDriftedRows
+                }
+                else {
+                    Build-DataIssueTitle -DataDriftedCount $laneDriftedCount
+                }
+                $body = if ($LaneKind -eq 'release') {
+                    Build-ReleaseIssueBody `
+                        -BaselineCapturedAtUtc $BaselineUtc `
+                        -GeneratedAtUtc $GeneratedUtc `
+                        -DriftFingerprint $driftFingerprint `
+                        -LaneRows $LaneRows `
+                        -SafeRunUrl $SafeRunUrl `
+                        -NotifyUser $NotifyUser
+                }
+                else {
+                    Build-DataIssueBody `
+                        -BaselineCapturedAtUtc $BaselineUtc `
+                        -GeneratedAtUtc $GeneratedUtc `
+                        -DriftFingerprint $driftFingerprint `
+                        -LaneRows $LaneRows `
+                        -SafeRunUrl $SafeRunUrl `
+                        -NotifyUser $NotifyUser
+                }
+                $updateComment = Build-UpdateComment `
+                    -LaneKind $LaneKind `
+                    -GeneratedAtUtc $GeneratedUtc `
+                    -LaneRows $LaneRows `
+                    -SafeRunUrl $SafeRunUrl `
+                    -NotifyUser $NotifyUser
+            }
+        }
+    }
+    elseif ($null -ne $ExistingIssueNumber) {
+        $action = 'close'
+        $runSuffix = if (-not [string]::IsNullOrWhiteSpace($SafeRunUrl)) { " ([Workflow run]($SafeRunUrl))" } else { '' }
+        $closeComment = if ($LaneKind -eq 'release') {
+            "Tracked official SPT release signal(s) now match ``tools/upstream-baseline.json`` (checked ``$GeneratedUtc``).$runSuffix Auto-closing."
+        }
+        else {
+            "All tracked SPT server-data and NuGet signals now match ``tools/upstream-baseline.json`` (checked ``$GeneratedUtc``).$runSuffix Auto-closing."
+        }
+    }
+
+    if ($IsDryRun) {
+        $issueRef = if ($null -ne $ExistingIssueNumber) { "#$ExistingIssueNumber" } else { 'none' }
+        Write-Host "DRY-RUN [$LaneKind]: action=$action, issue=$issueRef, drifted=$laneDriftedCount"
+        if ($action -eq 'create') {
+            $assigneeDisplay = if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) { $NotifyUser } else { 'none' }
+            Write-Host "DRY-RUN [$LaneKind] Assignee: $assigneeDisplay"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($driftFingerprint)) {
+            $existingFpDisplay = if (-not [string]::IsNullOrWhiteSpace($existingFingerprint)) { $existingFingerprint } else { 'none' }
+            Write-Host "DRY-RUN [$LaneKind] Fingerprint: $driftFingerprint (existing=$existingFpDisplay)"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($title)) {
+            Write-Host "DRY-RUN [$LaneKind] Title: $title"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($body)) {
+            if (-not [string]::IsNullOrWhiteSpace($DryRunLaneOutputPath)) {
+                Write-Utf8NoBomFile -Path $DryRunLaneOutputPath -Content $body
+            }
+            Write-Host "--- DRY-RUN [$LaneKind] BODY START ---"
+            Write-Host $body.TrimEnd()
+            Write-Host "--- DRY-RUN [$LaneKind] BODY END ---"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($updateComment)) {
+            Write-Host "--- DRY-RUN [$LaneKind] UPDATE COMMENT START ---"
+            Write-Host $updateComment.TrimEnd()
+            Write-Host "--- DRY-RUN [$LaneKind] UPDATE COMMENT END ---"
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($closeComment)) {
+            if (-not [string]::IsNullOrWhiteSpace($DryRunLaneOutputPath)) {
+                Write-Utf8NoBomFile -Path $DryRunLaneOutputPath -Content ($closeComment + "`n")
+            }
+            Write-Host "DRY-RUN [$LaneKind] Close Comment: $closeComment"
+        }
+
+        return [pscustomobject]@{
+            Lane         = $LaneKind
+            Action       = $action
+            DriftedCount = $laneDriftedCount
+            IssueRef     = $issueRef
+        }
+    }
+
+    $targetIssueRef = if ($null -ne $ExistingIssueNumber) { "#$ExistingIssueNumber" } else { 'none' }
+
+    switch ($action) {
+        'create' {
+            $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_${LaneKind}_issue_$([guid]::NewGuid().ToString('N')).md"
+            try {
+                Write-Utf8NoBomFile -Path $tempPath -Content $body
+                $createArgs = @('issue', 'create', '--repo', $Repository, '--title', $title, '--body-file', $tempPath)
+                if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) {
+                    $createArgs += @('--assignee', $NotifyUser)
+                }
+                $createdUrl = (& gh @createArgs | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0) {
+                    throw "gh issue create ($LaneKind) failed for '$Repository' (exit $LASTEXITCODE)."
+                }
+                if ($createdUrl -match '/issues/(\d+)$') {
+                    $targetIssueRef = "#$($Matches[1])"
+                }
+                Write-Host "Created upstream $LaneKind tracking issue: $createdUrl"
+            }
+            finally {
+                if (Test-Path -LiteralPath $tempPath) {
+                    Remove-Item -LiteralPath $tempPath -Force
+                }
+            }
+        }
+        'update' {
+            $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_${LaneKind}_issue_$([guid]::NewGuid().ToString('N')).md"
+            $commentTempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_${LaneKind}_comment_$([guid]::NewGuid().ToString('N')).md"
+            try {
+                Write-Utf8NoBomFile -Path $tempPath -Content $body
+                Write-Utf8NoBomFile -Path $commentTempPath -Content $updateComment
+                & gh issue edit $ExistingIssueNumber --repo $Repository --title $title --body-file $tempPath | Out-Host
+                if ($LASTEXITCODE -ne 0) {
+                    throw "gh issue edit #$ExistingIssueNumber ($LaneKind) failed for '$Repository' (exit $LASTEXITCODE)."
+                }
+                & gh issue comment $ExistingIssueNumber --repo $Repository --body-file $commentTempPath | Out-Host
+                if ($LASTEXITCODE -ne 0) {
+                    throw "gh issue comment #$ExistingIssueNumber ($LaneKind) failed for '$Repository' (exit $LASTEXITCODE)."
+                }
+                Write-Host "Updated upstream $LaneKind tracking issue #$ExistingIssueNumber and posted drift change comment."
+            }
+            finally {
+                if (Test-Path -LiteralPath $tempPath) {
+                    Remove-Item -LiteralPath $tempPath -Force
+                }
+                if (Test-Path -LiteralPath $commentTempPath) {
+                    Remove-Item -LiteralPath $commentTempPath -Force
+                }
+            }
+        }
+        'close' {
+            & gh issue close $ExistingIssueNumber --repo $Repository --reason completed --comment $closeComment | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                throw "gh issue close #$ExistingIssueNumber ($LaneKind) failed for '$Repository' (exit $LASTEXITCODE)."
+            }
+            Write-Host "Closed resolved upstream $LaneKind tracking issue #$ExistingIssueNumber."
+        }
+        'noop' {
+            if ($laneDriftedCount -gt 0) {
+                Write-Host "Upstream $LaneKind drift unchanged for issue #$ExistingIssueNumber (fingerprint=$driftFingerprint); skipping edit and comment."
+            }
+            else {
+                Write-Host "No upstream $LaneKind drift detected and no open $LaneKind tracking issue to close."
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Lane         = $LaneKind
+        Action       = $action
+        DriftedCount = $laneDriftedCount
+        IssueRef     = $targetIssueRef
+    }
+}
+
 if (-not (Test-Path -LiteralPath $ReportJsonPath -PathType Leaf)) {
     throw "Drift report JSON file not found at '$ReportJsonPath'."
 }
@@ -361,6 +729,18 @@ if (-not [string]::IsNullOrWhiteSpace($DryRunExistingBodyPath)) {
     }
 }
 
+if (-not [string]::IsNullOrWhiteSpace($DryRunExistingReleaseBodyPath)) {
+    if (-not $DryRun) {
+        throw '-DryRunExistingReleaseBodyPath can only be used with -DryRun.'
+    }
+    if ($DryRunExistingReleaseIssueNumber -le 0) {
+        throw '-DryRunExistingReleaseBodyPath requires -DryRunExistingReleaseIssueNumber > 0.'
+    }
+    if (-not (Test-Path -LiteralPath $DryRunExistingReleaseBodyPath -PathType Leaf)) {
+        throw "Dry-run existing release issue body file not found at '$DryRunExistingReleaseBodyPath'."
+    }
+}
+
 $report = Get-Content -LiteralPath $ReportJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($null -eq $report -or (Get-OptionalPropertyValue -Object $report -PropertyName 'schemaVersion') -ne 1) {
     throw "Unsupported or invalid drift report JSON in '$ReportJsonPath' (expected schemaVersion = 1)."
@@ -378,16 +758,28 @@ if ($null -ne $reportedRuleDrifted -and [int]$reportedRuleDrifted -ne $ruleSurfa
     throw "Drift report mismatch: ruleSurfaceDrifted ($reportedRuleDrifted) does not match drifted ruleSurfaceRows count ($ruleSurfaceDrifted)."
 }
 
+$releaseRows = @($ruleSurfaceRows | Where-Object { Test-IsReleaseSignalRow -Row $_ })
+$dataRows = @($ruleSurfaceRows | Where-Object { -not (Test-IsReleaseSignalRow -Row $_) })
+
 $baselineUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -PropertyName 'baselineCapturedAtUtc')
 $generatedUtc = Format-IsoUtc (Get-OptionalPropertyValue -Object $report -PropertyName 'generatedAtUtc')
 
-$existingIssueNumber = $null
-$existingIssueBody = $null
+$existingReleaseIssueNumber = $null
+$existingReleaseIssueBody = $null
+$existingDataIssueNumber = $null
+$existingDataIssueBody = $null
+
 if ($DryRun) {
+    if ($DryRunExistingReleaseIssueNumber -gt 0) {
+        $existingReleaseIssueNumber = $DryRunExistingReleaseIssueNumber
+        if (-not [string]::IsNullOrWhiteSpace($DryRunExistingReleaseBodyPath)) {
+            $existingReleaseIssueBody = Get-Content -LiteralPath $DryRunExistingReleaseBodyPath -Raw -Encoding UTF8
+        }
+    }
     if ($DryRunExistingIssueNumber -gt 0) {
-        $existingIssueNumber = $DryRunExistingIssueNumber
+        $existingDataIssueNumber = $DryRunExistingIssueNumber
         if (-not [string]::IsNullOrWhiteSpace($DryRunExistingBodyPath)) {
-            $existingIssueBody = Get-Content -LiteralPath $DryRunExistingBodyPath -Raw -Encoding UTF8
+            $existingDataIssueBody = Get-Content -LiteralPath $DryRunExistingBodyPath -Raw -Encoding UTF8
         }
     }
 }
@@ -398,181 +790,43 @@ else {
     }
 
     $openIssues = if ([string]::IsNullOrWhiteSpace($rawIssues)) { @() } else { @($rawIssues | ConvertFrom-Json) }
-    $matchingIssues = @(
-        $openIssues |
-            Where-Object {
-                $bodyText = [string](Get-OptionalPropertyValue -Object $_ -PropertyName 'body')
-                $bodyText.Contains($script:IssueMarker, [System.StringComparison]::Ordinal)
-            } |
-            Sort-Object -Property number
-    )
+    $releaseMatch = Find-MatchingOpenIssue -OpenIssues $openIssues -Marker $script:ReleaseIssueMarker -LaneLabel 'upstream-release-watch'
+    $dataMatch = Find-MatchingOpenIssue -OpenIssues $openIssues -Marker $script:DataIssueMarker -LaneLabel 'upstream-watch'
 
-    if ($matchingIssues.Count -gt 1) {
-        $nums = ($matchingIssues | ForEach-Object { "#$($_.number)" }) -join ', '
-        Write-Output "::warning::Found $($matchingIssues.Count) open upstream-watch issues ($nums); operating on oldest #$($matchingIssues[0].number)."
-    }
-    if ($matchingIssues.Count -gt 0) {
-        $existingIssueNumber = [int]$matchingIssues[0].number
-        $existingIssueBody = [string](Get-OptionalPropertyValue -Object $matchingIssues[0] -PropertyName 'body')
-    }
+    $existingReleaseIssueNumber = $releaseMatch.Number
+    $existingReleaseIssueBody = $releaseMatch.Body
+    $existingDataIssueNumber = $dataMatch.Number
+    $existingDataIssueBody = $dataMatch.Body
 }
 
-$action = 'noop'
-$title = $null
-$body = $null
-$updateComment = $null
-$closeComment = $null
-$driftFingerprint = $null
-$existingFingerprint = $null
+$releaseResult = Invoke-LaneSync `
+    -LaneKind 'release' `
+    -LaneRows $releaseRows `
+    -BaselineUtc $baselineUtc `
+    -GeneratedUtc $generatedUtc `
+    -SafeRunUrl $safeRunUrl `
+    -NotifyUser $resolvedNotifyUser `
+    -Repository $Repository `
+    -IsDryRun ([bool]$DryRun) `
+    -ExistingIssueNumber $existingReleaseIssueNumber `
+    -ExistingIssueBody $existingReleaseIssueBody `
+    -DryRunLaneOutputPath $DryRunReleaseOutputPath
 
-if ($ruleSurfaceDrifted -gt 0) {
-    $driftFingerprint = Get-DriftFingerprint -RuleSurfaceRows $ruleSurfaceRows
-    if ($null -eq $existingIssueNumber) {
-        $action = 'create'
-        $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted
-        $body = Build-IssueBody `
-            -BaselineCapturedAtUtc $baselineUtc `
-            -GeneratedAtUtc $generatedUtc `
-            -DriftFingerprint $driftFingerprint `
-            -RuleSurfaceRows $ruleSurfaceRows `
-            -SafeRunUrl $safeRunUrl `
-            -NotifyUser $resolvedNotifyUser
-    }
-    else {
-        $existingFingerprint = Get-DriftFingerprintFromBody -BodyText $existingIssueBody
-        if (-not [string]::IsNullOrWhiteSpace($existingFingerprint) -and
-            $existingFingerprint.Equals($driftFingerprint, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $action = 'noop'
-        }
-        else {
-            $action = 'update'
-            $title = Build-IssueTitle -RuleSurfaceDrifted $ruleSurfaceDrifted
-            $body = Build-IssueBody `
-                -BaselineCapturedAtUtc $baselineUtc `
-                -GeneratedAtUtc $generatedUtc `
-                -DriftFingerprint $driftFingerprint `
-                -RuleSurfaceRows $ruleSurfaceRows `
-                -SafeRunUrl $safeRunUrl `
-                -NotifyUser $resolvedNotifyUser
-            $updateComment = Build-UpdateComment `
-                -GeneratedAtUtc $generatedUtc `
-                -RuleSurfaceRows $ruleSurfaceRows `
-                -SafeRunUrl $safeRunUrl `
-                -NotifyUser $resolvedNotifyUser
-        }
-    }
-}
-elseif ($null -ne $existingIssueNumber) {
-    $action = 'close'
-    $runSuffix = if (-not [string]::IsNullOrWhiteSpace($safeRunUrl)) { " ([Workflow run]($safeRunUrl))" } else { '' }
-    $closeComment = "All tracked SPT server-data and release signals now match ``tools/upstream-baseline.json`` (checked ``$generatedUtc``).$runSuffix Auto-closing."
-}
+$dataResult = Invoke-LaneSync `
+    -LaneKind 'data' `
+    -LaneRows $dataRows `
+    -BaselineUtc $baselineUtc `
+    -GeneratedUtc $generatedUtc `
+    -SafeRunUrl $safeRunUrl `
+    -NotifyUser $resolvedNotifyUser `
+    -Repository $Repository `
+    -IsDryRun ([bool]$DryRun) `
+    -ExistingIssueNumber $existingDataIssueNumber `
+    -ExistingIssueBody $existingDataIssueBody `
+    -DryRunLaneOutputPath $DryRunOutputPath
 
-if ($DryRun) {
-    $issueRef = if ($null -ne $existingIssueNumber) { "#$existingIssueNumber" } else { 'none' }
-    Write-Host "DRY-RUN: action=$action, issue=$issueRef, ruleSurfaceDrifted=$ruleSurfaceDrifted"
-    if ($action -eq 'create') {
-        $assigneeDisplay = if (-not [string]::IsNullOrWhiteSpace($resolvedNotifyUser)) { $resolvedNotifyUser } else { 'none' }
-        Write-Host "DRY-RUN Assignee: $assigneeDisplay"
-    }
-    if (-not [string]::IsNullOrWhiteSpace($driftFingerprint)) {
-        $existingFpDisplay = if (-not [string]::IsNullOrWhiteSpace($existingFingerprint)) { $existingFingerprint } else { 'none' }
-        Write-Host "DRY-RUN Fingerprint: $driftFingerprint (existing=$existingFpDisplay)"
-    }
-    if (-not [string]::IsNullOrWhiteSpace($title)) {
-        Write-Host "DRY-RUN Title: $title"
-    }
-    if (-not [string]::IsNullOrWhiteSpace($body)) {
-        if (-not [string]::IsNullOrWhiteSpace($DryRunOutputPath)) {
-            Write-Utf8NoBomFile -Path $DryRunOutputPath -Content $body
-        }
-        Write-Host '--- DRY-RUN BODY START ---'
-        Write-Host $body.TrimEnd()
-        Write-Host '--- DRY-RUN BODY END ---'
-    }
-    if (-not [string]::IsNullOrWhiteSpace($updateComment)) {
-        Write-Host '--- DRY-RUN UPDATE COMMENT START ---'
-        Write-Host $updateComment.TrimEnd()
-        Write-Host '--- DRY-RUN UPDATE COMMENT END ---'
-    }
-    elseif (-not [string]::IsNullOrWhiteSpace($closeComment)) {
-        if (-not [string]::IsNullOrWhiteSpace($DryRunOutputPath)) {
-            Write-Utf8NoBomFile -Path $DryRunOutputPath -Content ($closeComment + "`n")
-        }
-        Write-Host "DRY-RUN Close Comment: $closeComment"
-    }
-
-    Write-Host "Upstream issue sync: action=$action, ruleSurfaceDrifted=$ruleSurfaceDrifted, issue=$issueRef, dryRun=True"
-    exit 0
-}
-
-$targetIssueRef = if ($null -ne $existingIssueNumber) { "#$existingIssueNumber" } else { 'none' }
-
-switch ($action) {
-    'create' {
-        $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_watch_issue_$([guid]::NewGuid().ToString('N')).md"
-        try {
-            Write-Utf8NoBomFile -Path $tempPath -Content $body
-            $createArgs = @('issue', 'create', '--repo', $Repository, '--title', $title, '--body-file', $tempPath)
-            if (-not [string]::IsNullOrWhiteSpace($resolvedNotifyUser)) {
-                $createArgs += @('--assignee', $resolvedNotifyUser)
-            }
-            $createdUrl = (& gh @createArgs | Out-String).Trim()
-            if ($LASTEXITCODE -ne 0) {
-                throw "gh issue create failed for '$Repository' (exit $LASTEXITCODE)."
-            }
-            if ($createdUrl -match '/issues/(\d+)$') {
-                $targetIssueRef = "#$($Matches[1])"
-            }
-            Write-Host "Created upstream tracking issue: $createdUrl"
-        }
-        finally {
-            if (Test-Path -LiteralPath $tempPath) {
-                Remove-Item -LiteralPath $tempPath -Force
-            }
-        }
-    }
-    'update' {
-        $tempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_watch_issue_$([guid]::NewGuid().ToString('N')).md"
-        $commentTempPath = Join-Path ([System.IO.Path]::GetTempPath()) "sdd_upstream_watch_comment_$([guid]::NewGuid().ToString('N')).md"
-        try {
-            Write-Utf8NoBomFile -Path $tempPath -Content $body
-            Write-Utf8NoBomFile -Path $commentTempPath -Content $updateComment
-            & gh issue edit $existingIssueNumber --repo $Repository --title $title --body-file $tempPath | Out-Host
-            if ($LASTEXITCODE -ne 0) {
-                throw "gh issue edit #$existingIssueNumber failed for '$Repository' (exit $LASTEXITCODE)."
-            }
-            & gh issue comment $existingIssueNumber --repo $Repository --body-file $commentTempPath | Out-Host
-            if ($LASTEXITCODE -ne 0) {
-                throw "gh issue comment #$existingIssueNumber failed for '$Repository' (exit $LASTEXITCODE)."
-            }
-            Write-Host "Updated upstream tracking issue #$existingIssueNumber and posted drift change comment."
-        }
-        finally {
-            if (Test-Path -LiteralPath $tempPath) {
-                Remove-Item -LiteralPath $tempPath -Force
-            }
-            if (Test-Path -LiteralPath $commentTempPath) {
-                Remove-Item -LiteralPath $commentTempPath -Force
-            }
-        }
-    }
-    'close' {
-        & gh issue close $existingIssueNumber --repo $Repository --reason completed --comment $closeComment | Out-Host
-        if ($LASTEXITCODE -ne 0) {
-            throw "gh issue close #$existingIssueNumber failed for '$Repository' (exit $LASTEXITCODE)."
-        }
-        Write-Host "Closed resolved upstream tracking issue #$existingIssueNumber."
-    }
-    'noop' {
-        if ($ruleSurfaceDrifted -gt 0) {
-            Write-Host "Upstream drift unchanged for issue #$existingIssueNumber (fingerprint=$driftFingerprint); skipping edit and comment."
-        }
-        else {
-            Write-Host 'No upstream drift detected and no open tracking issue to close.'
-        }
-    }
-}
-
-Write-Host "Upstream issue sync: action=$action, ruleSurfaceDrifted=$ruleSurfaceDrifted, issue=$targetIssueRef, dryRun=False"
+Write-Host ("Upstream issue sync: releaseAction={0} (drifted={1}, issue={2}), dataAction={3} (drifted={4}, issue={5}), ruleSurfaceDrifted={6}, dryRun={7}" -f `
+    $releaseResult.Action, $releaseResult.DriftedCount, $releaseResult.IssueRef, `
+    $dataResult.Action, $dataResult.DriftedCount, $dataResult.IssueRef, `
+    $ruleSurfaceDrifted, ([bool]$DryRun))
 exit 0
