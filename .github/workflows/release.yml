@@ -126,9 +126,6 @@ jobs:
           - os: windows-latest
             rid: win-x64
             pack_tool: false
-          - os: macos-latest
-            rid: osx-arm64
-            pack_tool: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

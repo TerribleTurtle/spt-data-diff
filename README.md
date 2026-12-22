@@ -75,7 +75,7 @@ Snapshots stay under 10 MB and live outside your mod git repository so you can d
 
 ## Install
 
-Download `spt-data-diff-<version>-win-x64.zip` (`linux-x64` and `osx-arm64` archives are also published) from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) or [SP Mod Forge](https://sp-mod.com/mod/3568/spt-data-diff) and extract `spt-data-diff.exe` to a folder on your `PATH`. No .NET runtime required.
+Download `spt-data-diff-<version>-win-x64.zip` (a `linux-x64` archive is also published) from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) or [SP Mod Forge](https://sp-mod.com/mod/3568/spt-data-diff) and extract `spt-data-diff.exe` to a folder on your `PATH`. No .NET runtime required.
 
 If you have the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), install the global tool from [NuGet.org](https://www.nuget.org/packages/SptDataDiff.Cli) instead:
 
