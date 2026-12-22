@@ -2,6 +2,18 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [0.7.1] - 2026-12-22
+
+Per-snapshot `QuestTpl.*` and `ItemTpl.*` silent MongoId rebinding detection across SPT updates, plus official SPT 5.0.0 baseline, documentation, CLI help, and package metadata updates (`schemaVersion: 2`).
+
+### Fixed
+
+- Resolved `QuestTpl.*` and category-gated `ItemTpl.*` references per snapshot (`<before>` and `<after>` independently) in `SymbolicSnapshotResolver` instead of merging both snapshots into one lookup bucket, so constants that keep compiling while silently pointing to a different MongoId across SPT versions (such as SPT 5.0 rotated `QuestTpl.*` quests and rebound `ItemTpl.*` items) emit explicit `Modified` (`SymbolicReference`) alerts with `before -> after` ID details and `file:line` provenance across Markdown, JSON, SARIF, and GitHub Actions annotations instead of failing closed as unresolved (while preserving fail-closed intra-snapshot ambiguity guards and cross-tier `EnName`/`ShortName` protection).
+
+### Changed
+
+- Refreshed `tools/upstream-baseline.json` to official SPT `5.0.0` (`SP-Tushonka/build` `5.0.0` and `SPTushonka.Server.Core` `5.0.0`), cleaned up stale preview wording in `.github/scripts/sync-upstream-issue.ps1`, and updated `README.md`, `docs/REFERENCE.md`, `CONTRIBUTING.md`, CLI `--help`, `.csproj` descriptions, and `.github/ISSUE_TEMPLATE/bug_report.yml` for official SPT `3.11-5.0` support.
+
 ## [0.7.0] - 2026-12-21
 
 Explicit quest reward metadata and item-detail deltas in Markdown and mod-impact reports, `QuestVariable` catalog indexing and expanded symbolic `Traders.*` alias resolution, runtime `sptLogger*.json` server config loading, automated upstream watch tooling, and internal Core partial-file modularization (`schemaVersion: 2`).

@@ -335,6 +335,7 @@ public static class SarifDiffRenderer
             "HideoutCustomisation" => "Hideout Customisation",
             "ItemPreset" => "Item Preset",
             "ParentNode" => "Parent Category",
+            "SymbolicReference" => "Symbolic Reference",
             _ => entityKind,
         };
 
@@ -380,6 +381,8 @@ public static class SarifDiffRenderer
                 "Check the spelling of this target in your watch profile or verify the parent node exists in SPT items.json.",
             ImpactAlertKind.Reparented =>
                 "Verify any parent-category checks, subtree filters, or slot/container rules in your mod still match the new parent.",
+            ImpactAlertKind.Modified when string.Equals(alert.EntityKind, "SymbolicReference", StringComparison.Ordinal) =>
+                "Verify whether your mod expects the old or new MongoId for this rebound symbolic constant (saved configs, hardcoded IDs, or quest/item assumptions may silently target a different entity).",
             ImpactAlertKind.Modified =>
                 "Review the before -> after changes above to confirm your mod's assumptions or overrides are still valid.",
             ImpactAlertKind.NewWatchedDescendant =>
@@ -709,7 +712,7 @@ public static class SarifDiffRenderer
     {
         var raw = typeof(SarifDiffRenderer).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-            ?.InformationalVersion ?? "0.7.0";
+            ?.InformationalVersion ?? "0.7.1";
         var plusIdx = raw.IndexOf('+');
         var semVer = plusIdx > 0 ? raw[..plusIdx] : raw;
         return (raw, semVer);

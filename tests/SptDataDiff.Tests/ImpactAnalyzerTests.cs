@@ -4245,6 +4245,13 @@ public sealed class ImpactAnalyzerTests
             Assert.DoesNotContain(qCrossVerNew, directResolution.ResolvedEntityProvenance.Keys);
             Assert.Equal(6, directResolution.ResolvedEntityProvenance.Count);
 
+            var replacedRebind = Assert.Single(directResolution.ReboundReferences);
+            Assert.Equal("QuestTpl", replacedRebind.Family);
+            Assert.Equal("REPLACED_STORYLINE", replacedRebind.Member);
+            Assert.Equal(qCrossVerOld, replacedRebind.BeforeId);
+            Assert.Equal(qCrossVerNew, replacedRebind.AfterId);
+            Assert.Equal(13, Assert.Single(replacedRebind.Provenance).Line);
+
             var report = SptDiffEngine.Diff(before, after, new DiffOptions
             {
                 WatchProfile = profile,
@@ -4253,6 +4260,7 @@ public sealed class ImpactAnalyzerTests
             var impact = report.Impact!;
 
             // 6 uniquely resolved non-ignored quests: 5 present in after (VerifiedIds) + 1 removed in after ([Removed] alert)
+            // plus 1 silent cross-snapshot rebind ([Modified] SymbolicReference alert for QuestTpl.REPLACED_STORYLINE)
             Assert.Equal(6, impact.DistinctReferencedIdCount);
             Assert.Equal(5, impact.VerifiedIdCount);
             Assert.Contains(impact.VerifiedIds, v => v.Id == qByLocaleKey && v.EntityKind == "Quest");
@@ -4265,13 +4273,20 @@ public sealed class ImpactAnalyzerTests
             Assert.Equal(qRemovedBeforeOnly.Value, removedAlert.Target);
             Assert.Equal(10, Assert.Single(removedAlert.Provenance).Line);
 
-            var modifiedAlert = Assert.Single(impact.Alerts, a => a.Kind == ImpactAlertKind.Modified);
-            Assert.Equal(qByLocaleKey.Value, modifiedAlert.Target);
+            var modifiedAlert = Assert.Single(impact.Alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == qByLocaleKey.Value);
             Assert.Equal(6, Assert.Single(modifiedAlert.Provenance).Line);
 
-            // 6 resolved, 3 unresolved (SHARED_CONFLICT, REPLACED_STORYLINE, NO_SUCH_QUEST_ANYWHERE), 1 ignored (MUTED_DELIVERY)
-            Assert.Contains("Resolved 6 symbolic SPT reference(s) against snapshots (QuestTpl: 6).", impact.ResolvedSymbolicSummary, StringComparison.Ordinal);
-            Assert.Contains("6 auto-resolved; 3 unresolved: QuestTpl: 3", impact.SymbolicReferenceHint, StringComparison.Ordinal);
+            var rebindAlert = Assert.Single(impact.Alerts, a => a.Kind == ImpactAlertKind.Modified && a.Target == "QuestTpl.REPLACED_STORYLINE");
+            Assert.Equal("SymbolicReference", rebindAlert.EntityKind);
+            Assert.Equal("Replaced Storyline", rebindAlert.DisplayName);
+            Assert.Equal(13, Assert.Single(rebindAlert.Provenance).Line);
+            Assert.Contains(rebindAlert.Details, d => d.Contains($"{qCrossVerOld.Value} -> {qCrossVerNew.Value}", StringComparison.Ordinal));
+            Assert.Contains(rebindAlert.Details, d => d.Contains("was removed in after snapshot", StringComparison.Ordinal));
+            Assert.Contains(rebindAlert.Details, d => d.Contains("was newly added in after snapshot", StringComparison.Ordinal));
+
+            // 7 resolved (6 direct + 1 rebound), 2 unresolved (SHARED_CONFLICT, NO_SUCH_QUEST_ANYWHERE), 1 ignored (MUTED_DELIVERY)
+            Assert.Contains("Resolved 7 symbolic SPT reference(s) against snapshots (QuestTpl: 7).", impact.ResolvedSymbolicSummary, StringComparison.Ordinal);
+            Assert.Contains("7 auto-resolved; 2 unresolved: QuestTpl: 2", impact.SymbolicReferenceHint, StringComparison.Ordinal);
         }
         finally
         {
@@ -4789,6 +4804,283 @@ public sealed class ImpactAnalyzerTests
 
             var sarif = SarifDiffRenderer.Render(report, modRoot);
             Assert.Contains("Quest Variable", sarif, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(modRoot))
+            {
+                Directory.Delete(modRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void SymbolicSnapshotResolver_Detects_QuestTpl_And_ItemTpl_Silent_Rebinds_Across_Snapshots_And_Renders_All_Formats()
+    {
+        using var builder = new TestSptDataBuilder();
+        var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+        var templateQuest = baseSnap.Quests[TestSptDataBuilder.QuestDebutId];
+        using var emptyPropsDoc = JsonDocument.Parse("{}");
+        var emptyProps = emptyPropsDoc.RootElement.Clone();
+
+        QuestEntry MakeQuest(MongoId id, string rawName) =>
+            templateQuest with
+            {
+                Id = id,
+                NameLocaleKey = $"{id.Value} name",
+                RawQuestName = rawName,
+                Conditions = new QuestConditions([], [], [], []),
+                Rewards = new QuestRewards([], [], []),
+            };
+
+        ItemTemplate MakeNode(MongoId id, string name, MongoId parentId) =>
+            new(id, name, parentId, "Node", null, null, null, null, null, null, null, null, [], emptyProps);
+
+        ItemTemplate MakeItem(MongoId id, string name, MongoId parentId) =>
+            new(id, name, parentId, "Item", null, 1, 1, false, null, null, true, true, [], emptyProps);
+
+        // Rotated quests (both IDs exist in both snapshots, like SPT 5.0 Punisher/Sew It Good/Tarkov Shooter)
+        var qPunisher1Old = FakeId(0x9701);
+        var qPunisher1New = FakeId(0x9702);
+        var qIgnoredRebindOld = FakeId(0x9703);
+        var qIgnoredRebindNew = FakeId(0x9704);
+        var qPartialIgnoreOld = FakeId(0x9705);
+        var qPartialIgnoreNew = FakeId(0x9706);
+
+        // Item rebinds: (1) old renamed + new added, (2) swapped names, (3) cross-tier guards (unique & ambiguous fallback), (4) intra-snapshot ambiguity guard
+        var stockNodeId = FakeId(0x9710);
+        var barterNodeId = FakeId(0x9711);
+
+        var stockOldId = FakeId(0x9721);
+        var stockNewId = FakeId(0x9722);
+        var posterAId = FakeId(0x9723);
+        var posterBId = FakeId(0x9724);
+        var crossTierRemovedEnId = FakeId(0x9725);
+        var crossTierUnrelatedShortId = FakeId(0x9726);
+        var ambigAfterId1 = FakeId(0x9727);
+        var ambigAfterId2 = FakeId(0x9728);
+        var crossTierAmbigBeforeRemovedEnId = FakeId(0x9729);
+        var crossTierAmbigShortAId = FakeId(0x972a);
+        var crossTierAmbigShortBId = FakeId(0x972b);
+        var crossTierReverseAddedEnId = FakeId(0x972c);
+        var crossTierReverseShortAId = FakeId(0x972d);
+        var crossTierReverseShortBId = FakeId(0x972e);
+
+        var questsBefore = new SortedDictionary<MongoId, QuestEntry>(baseSnap.Quests.ToDictionary())
+        {
+            [qPunisher1Old] = MakeQuest(qPunisher1Old, "Punisher_1_Old"),
+            [qPunisher1New] = MakeQuest(qPunisher1New, "Punisher_2_Old"),
+            [qIgnoredRebindOld] = MakeQuest(qIgnoredRebindOld, "Ignored_Old"),
+            [qPartialIgnoreOld] = MakeQuest(qPartialIgnoreOld, "Partial_Old"),
+        };
+        var questsAfter = new SortedDictionary<MongoId, QuestEntry>(baseSnap.Quests.ToDictionary())
+        {
+            [qPunisher1Old] = MakeQuest(qPunisher1Old, "Punisher_2_New"),
+            [qPunisher1New] = MakeQuest(qPunisher1New, "Punisher_1_New"),
+            [qIgnoredRebindNew] = MakeQuest(qIgnoredRebindNew, "Ignored_New"),
+            [qPartialIgnoreNew] = MakeQuest(qPartialIgnoreNew, "Partial_New"),
+        };
+
+        var itemsBefore = new SortedDictionary<MongoId, ItemTemplate>(baseSnap.Items.ToDictionary())
+        {
+            [stockNodeId] = MakeNode(stockNodeId, "Stock", TestSptDataBuilder.RootNodeId),
+            [barterNodeId] = MakeNode(barterNodeId, "BarterItem", TestSptDataBuilder.RootNodeId),
+            [stockOldId] = MakeItem(stockOldId, "stock_ar15_colt_stock_tube_A2", stockNodeId),
+            [posterAId] = MakeItem(posterAId, "poster_a", barterNodeId),
+            [posterBId] = MakeItem(posterBId, "poster_b", barterNodeId),
+            [crossTierRemovedEnId] = MakeItem(crossTierRemovedEnId, "barter_widget_old", barterNodeId),
+            [crossTierUnrelatedShortId] = MakeItem(crossTierUnrelatedShortId, "barter_other_item", barterNodeId),
+            [ambigAfterId1] = MakeItem(ambigAfterId1, "barter_ambig_1", barterNodeId),
+            [crossTierAmbigBeforeRemovedEnId] = MakeItem(crossTierAmbigBeforeRemovedEnId, "barter_coil_old", barterNodeId),
+            [crossTierAmbigShortAId] = MakeItem(crossTierAmbigShortAId, "barter_coil_dup_a", barterNodeId),
+            [crossTierAmbigShortBId] = MakeItem(crossTierAmbigShortBId, "barter_coil_dup_b", barterNodeId),
+            [crossTierReverseShortAId] = MakeItem(crossTierReverseShortAId, "barter_prism_dup_a", barterNodeId),
+            [crossTierReverseShortBId] = MakeItem(crossTierReverseShortBId, "barter_prism_dup_b", barterNodeId),
+        };
+        var itemsAfter = new SortedDictionary<MongoId, ItemTemplate>(baseSnap.Items.ToDictionary())
+        {
+            [stockNodeId] = MakeNode(stockNodeId, "Stock", TestSptDataBuilder.RootNodeId),
+            [barterNodeId] = MakeNode(barterNodeId, "BarterItem", TestSptDataBuilder.RootNodeId),
+            [stockOldId] = MakeItem(stockOldId, "stock_ar15_magpul_enhanced", stockNodeId),
+            [stockNewId] = MakeItem(stockNewId, "stock_ar15_colt_a2_tube", stockNodeId),
+            [posterAId] = MakeItem(posterAId, "poster_a", barterNodeId),
+            [posterBId] = MakeItem(posterBId, "poster_b", barterNodeId),
+            [crossTierUnrelatedShortId] = MakeItem(crossTierUnrelatedShortId, "barter_other_item", barterNodeId),
+            [ambigAfterId1] = MakeItem(ambigAfterId1, "barter_ambig_1", barterNodeId),
+            [ambigAfterId2] = MakeItem(ambigAfterId2, "barter_ambig_2", barterNodeId),
+            [crossTierAmbigShortAId] = MakeItem(crossTierAmbigShortAId, "barter_coil_dup_a", barterNodeId),
+            [crossTierAmbigShortBId] = MakeItem(crossTierAmbigShortBId, "barter_coil_dup_b", barterNodeId),
+            [crossTierReverseAddedEnId] = MakeItem(crossTierReverseAddedEnId, "barter_prism_new", barterNodeId),
+            [crossTierReverseShortAId] = MakeItem(crossTierReverseShortAId, "barter_prism_dup_a", barterNodeId),
+            [crossTierReverseShortBId] = MakeItem(crossTierReverseShortBId, "barter_prism_dup_b", barterNodeId),
+        };
+
+        var localesBefore = new Dictionary<string, string>(baseSnap.Locales, StringComparer.Ordinal)
+        {
+            [$"{qPunisher1Old} name"] = "The Punisher - Part 1",
+            [$"{qPunisher1New} name"] = "The Punisher - Part 2",
+            [$"{qIgnoredRebindOld} name"] = "Ignored Rebind Quest",
+            [$"{qPartialIgnoreOld} name"] = "Partial Ignore Quest",
+            [$"{stockOldId} Name"] = "AR-15 Colt A2 buffer tube",
+            [$"{posterAId} Name"] = "Bison vs Undertaker poster",
+            [$"{posterBId} Name"] = "Arena poster",
+            [$"{crossTierRemovedEnId} Name"] = "Copper Fuse",
+            [$"{crossTierUnrelatedShortId} Name"] = "Unrelated Capacitor",
+            [$"{crossTierUnrelatedShortId} ShortName"] = "Copper Fuse",
+            [$"{ambigAfterId1} Name"] = "Duplicate Relay",
+            [$"{crossTierAmbigBeforeRemovedEnId} Name"] = "Tesla Coil",
+            [$"{crossTierAmbigShortAId} Name"] = "Unrelated Coil A",
+            [$"{crossTierAmbigShortAId} ShortName"] = "Tesla Coil",
+            [$"{crossTierAmbigShortBId} Name"] = "Unrelated Coil B",
+            [$"{crossTierAmbigShortBId} ShortName"] = "Tesla Coil",
+            [$"{crossTierReverseShortAId} Name"] = "Unrelated Prism A",
+            [$"{crossTierReverseShortAId} ShortName"] = "Quartz Prism",
+            [$"{crossTierReverseShortBId} Name"] = "Unrelated Prism B",
+            [$"{crossTierReverseShortBId} ShortName"] = "Quartz Prism",
+        };
+        var localesAfter = new Dictionary<string, string>(baseSnap.Locales, StringComparer.Ordinal)
+        {
+            [$"{qPunisher1Old} name"] = "The Punisher - Part 2",
+            [$"{qPunisher1New} name"] = "The Punisher - Part 1",
+            [$"{qIgnoredRebindNew} name"] = "Ignored Rebind Quest",
+            [$"{qPartialIgnoreNew} name"] = "Partial Ignore Quest",
+            [$"{stockOldId} Name"] = "AR-15 Magpul Enhanced Receiver Extension",
+            [$"{stockNewId} Name"] = "AR-15 Colt A2 buffer tube",
+            [$"{posterAId} Name"] = "Arena poster",
+            [$"{posterBId} Name"] = "Bison vs Undertaker poster",
+            [$"{crossTierUnrelatedShortId} Name"] = "Unrelated Capacitor",
+            [$"{crossTierUnrelatedShortId} ShortName"] = "Copper Fuse",
+            [$"{ambigAfterId1} Name"] = "Duplicate Relay",
+            [$"{ambigAfterId2} Name"] = "Duplicate Relay",
+            [$"{crossTierAmbigShortAId} Name"] = "Unrelated Coil A",
+            [$"{crossTierAmbigShortAId} ShortName"] = "Tesla Coil",
+            [$"{crossTierAmbigShortBId} Name"] = "Unrelated Coil B",
+            [$"{crossTierAmbigShortBId} ShortName"] = "Tesla Coil",
+            [$"{crossTierReverseAddedEnId} Name"] = "Quartz Prism",
+            [$"{crossTierReverseShortAId} Name"] = "Unrelated Prism A",
+            [$"{crossTierReverseShortAId} ShortName"] = "Quartz Prism",
+            [$"{crossTierReverseShortBId} Name"] = "Unrelated Prism B",
+            [$"{crossTierReverseShortBId} ShortName"] = "Quartz Prism",
+        };
+
+        // Keep qPartialIgnoreOld inside an after config blacklist to verify domain-presence check still reports it removed.
+        using var lingeringCfgDoc = JsonDocument.Parse($$"""{ "legacyQuestBlacklist": ["{{qPartialIgnoreOld.Value}}"] }""");
+        var configsAfter = new SortedDictionary<string, JsonElement>(baseSnap.Configs.ToDictionary(), StringComparer.Ordinal)
+        {
+            ["quest.json"] = lingeringCfgDoc.RootElement.Clone(),
+        };
+
+        var before = baseSnap with { Quests = questsBefore, Items = itemsBefore, Locales = localesBefore };
+        var after = baseSnap with { Quests = questsAfter, Items = itemsAfter, Locales = localesAfter, Configs = configsAfter };
+
+        var modRoot = Path.Combine(Path.GetTempPath(), $"spt_rebind_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(modRoot);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(modRoot, "PortingMod.cs"),
+                """
+                namespace RebindMod;
+                public static class PortingMod
+                {
+                    public static void Run()
+                    {
+                        _ = QuestTpl.THE_PUNISHER_PART_1;
+                        _ = QuestTpl.IGNORED_REBIND_QUEST;
+                        _ = QuestTpl.PARTIAL_IGNORE_QUEST;
+                        _ = ItemTpl.STOCK_AR15_COLT_A2_BUFFER_TUBE;
+                        _ = ItemTpl.BARTER_BISON_VS_UNDERTAKER_POSTER;
+                        _ = ItemTpl.BARTER_COPPER_FUSE;
+                        _ = ItemTpl.BARTER_DUPLICATE_RELAY;
+                        _ = ItemTpl.BARTER_TESLA_COIL;
+                        _ = ItemTpl.BARTER_QUARTZ_PRISM;
+                        _ = QuestTpl.THE_PUNISHER_PART_1;
+                    }
+                }
+                """,
+                new UTF8Encoding(false));
+
+            var profile = new WatchProfile(
+                SchemaVersion: 2,
+                ScanDirs: [modRoot],
+                ExcludeDirs: null,
+                WatchedParents: [],
+                WatchedIds: [],
+                WatchedProps: [],
+                WatchedConfigs: [],
+                IgnoredIds: [qIgnoredRebindOld.Value, qIgnoredRebindNew.Value, qPartialIgnoreOld.Value]);
+
+            var report = SptDiffEngine.Diff(before, after, new DiffOptions
+            {
+                WatchProfile = profile,
+                ImpactOnly = true,
+            });
+            var impact = report.Impact!;
+
+            // 1. Rotated quest IDs (both IDs still exist in both snapshots, multi-site provenance aggregated)
+            var punisherAlert = Assert.Single(impact.Alerts, a => a.Target == "QuestTpl.THE_PUNISHER_PART_1");
+            Assert.Equal(ImpactAlertKind.Modified, punisherAlert.Kind);
+            Assert.Equal("SymbolicReference", punisherAlert.EntityKind);
+            Assert.Equal("The Punisher - Part 1", punisherAlert.DisplayName);
+            Assert.Equal([6, 15], punisherAlert.Provenance.Select(static p => p.Line!.Value).ToArray());
+            Assert.Contains(punisherAlert.Details, d => d.Contains($"{qPunisher1Old.Value} -> {qPunisher1New.Value}", StringComparison.Ordinal));
+            Assert.Contains(punisherAlert.Details, d => d.Contains("The Punisher - Part 2", StringComparison.Ordinal));
+
+            // 2. Ignored rebind: both IDs ignored -> suppressed; only one ID ignored -> still alerts
+            // and lingering config reference does not misreport removed quest ID as still existing in Config
+            Assert.DoesNotContain(impact.Alerts, a => a.Target == "QuestTpl.IGNORED_REBIND_QUEST");
+            var partialIgnoreAlert = Assert.Single(impact.Alerts, a => a.Target == "QuestTpl.PARTIAL_IGNORE_QUEST" && a.Kind == ImpactAlertKind.Modified);
+            Assert.Contains(partialIgnoreAlert.Details, d => d.Contains("was removed in after snapshot.", StringComparison.Ordinal));
+            Assert.DoesNotContain(partialIgnoreAlert.Details, d => d.Contains("(Config)", StringComparison.Ordinal));
+
+            // 3. Item rebind: old renamed + new added (AR-15 Colt A2 buffer tube pattern)
+            var stockAlert = Assert.Single(impact.Alerts, a => a.Target == "ItemTpl.STOCK_AR15_COLT_A2_BUFFER_TUBE");
+            Assert.Equal(ImpactAlertKind.Modified, stockAlert.Kind);
+            Assert.Equal("SymbolicReference", stockAlert.EntityKind);
+            Assert.Equal("AR-15 Colt A2 buffer tube", stockAlert.DisplayName);
+            Assert.Contains(stockAlert.Details, d => d.Contains($"{stockOldId.Value} -> {stockNewId.Value}", StringComparison.Ordinal));
+            Assert.Contains(stockAlert.Details, d => d.Contains("AR-15 Magpul Enhanced Receiver Extension", StringComparison.Ordinal));
+            Assert.Contains(stockAlert.Details, d => d.Contains("newly added in after snapshot", StringComparison.Ordinal));
+
+            // 4. Item rebind: swapped names (Bison vs Undertaker poster pattern)
+            var posterAlert = Assert.Single(impact.Alerts, a => a.Target == "ItemTpl.BARTER_BISON_VS_UNDERTAKER_POSTER");
+            Assert.Equal(ImpactAlertKind.Modified, posterAlert.Kind);
+            Assert.Contains(posterAlert.Details, d => d.Contains($"{posterAId.Value} -> {posterBId.Value}", StringComparison.Ordinal));
+            Assert.Contains(posterAlert.Details, d => d.Contains("Arena poster", StringComparison.Ordinal));
+
+            // 5. Cross-tier guards:
+            //    - Unique(EnName) in before + Unique(Fallback) in after -> emits Removed on before ID (no false rebind)
+            //    - Unique(EnName) in before + Ambiguous(Fallback) in after -> emits Removed on before ID (not dropped!)
+            //    - Ambiguous(Fallback) in before + Unique(EnName) in after -> resolves cleanly to after ID (verified!)
+            Assert.DoesNotContain(impact.Alerts, a => a.Target == "ItemTpl.BARTER_COPPER_FUSE");
+            var removedCopper = Assert.Single(impact.Alerts, a => a.Kind == ImpactAlertKind.Removed && a.Target == crossTierRemovedEnId.Value);
+            Assert.Equal(11, Assert.Single(removedCopper.Provenance).Line);
+
+            Assert.DoesNotContain(impact.Alerts, a => a.Target == "ItemTpl.BARTER_TESLA_COIL");
+            var removedTesla = Assert.Single(impact.Alerts, a => a.Kind == ImpactAlertKind.Removed && a.Target == crossTierAmbigBeforeRemovedEnId.Value);
+            Assert.Equal(13, Assert.Single(removedTesla.Provenance).Line);
+
+            Assert.DoesNotContain(impact.Alerts, a => a.Target == "ItemTpl.BARTER_QUARTZ_PRISM");
+            Assert.Contains(impact.VerifiedIds, v => v.Id == crossTierReverseAddedEnId && v.Provenance.Any(static p => p.Line == 14));
+
+            // 6. Intra-snapshot ambiguity guard: unique in before + >=2 in after MUST fail closed (no alert, counted unresolved)
+            Assert.DoesNotContain(impact.Alerts, a => a.Target == "ItemTpl.BARTER_DUPLICATE_RELAY");
+            Assert.DoesNotContain(impact.Alerts, a => a.Target == ambigAfterId1.Value || a.Target == ambigAfterId2.Value);
+            Assert.Contains("1 unresolved: ItemTpl: 1", impact.SymbolicReferenceHint, StringComparison.Ordinal);
+
+            // 7. Renderers + exit gating
+            Assert.True(report.HasAlertsAtOrAbove(AlertFailThreshold.Review));
+
+            var md = MarkdownDiffRenderer.Render(report, fullMarkdown: true);
+            Assert.Contains("`QuestTpl.THE_PUNISHER_PART_1` - The Punisher - Part 1 (Symbolic Reference)", md, StringComparison.Ordinal);
+            Assert.Contains("rebound symbolic constant", md, StringComparison.Ordinal);
+
+            var sarif = SarifDiffRenderer.Render(report, modRoot);
+            Assert.Contains("QuestTpl.THE_PUNISHER_PART_1", sarif, StringComparison.Ordinal);
+            Assert.Contains("Symbolic Reference", sarif, StringComparison.Ordinal);
+
+            var gh = GitHubAnnotationsDiffRenderer.Render(report, modRoot);
+            Assert.Contains("::warning file=PortingMod.cs,line=6,title=SDD004 Modified%3A The Punisher - Part 1 (QuestTpl.THE_PUNISHER_PART_1)::", gh, StringComparison.Ordinal);
         }
         finally
         {
