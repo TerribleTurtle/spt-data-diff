@@ -6,7 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/TerribleTurtle/spt-data-diff)](https://github.com/TerribleTurtle/spt-data-diff/releases/latest)
 [![NuGet](https://img.shields.io/nuget/v/SptDataDiff.Cli)](https://www.nuget.org/packages/SptDataDiff.Cli)
 
-`spt-data-diff` is an offline CLI for Single Player Tarkov (SPT 3.11-4.1) mod authors. Point it at two SPT installs (or saved `.json.gz` snapshots) and your mod's source or config folder to list removed, broken, reparented, or modified 24-hex MongoIds and SPT config keys with `file:line` locations, English display names, and `before -> after` values. Experimental Bleeding Edge support is included and subject to change until release.
+`spt-data-diff` is an offline CLI for Single Player Tarkov (SPT 3.11-5.0) mod authors. Point it at two SPT installs (or saved `.json.gz` snapshots) and your mod's source or config folder to list removed, broken, reparented, or modified 24-hex MongoIds and SPT config keys with `file:line` locations, English display names, and `before -> after` values.
 
 ## Sample output
 
@@ -52,7 +52,7 @@ From your mod's source or config root:
 
 ```powershell
 cd C:\Dev\MyMod
-spt-data-diff check "C:\SPT_400" "C:\SPT_416" -o ".\porting-report.md"
+spt-data-diff check "C:\SPT_417" "C:\SPT_500" -o ".\porting-report.md"
 ```
 
 `check` defaults `[mod-dir]` to `.`, auto-loads `mod.watch.jsonc` when present, and skips its own `-o` and `--sarif` output files on re-runs.
@@ -60,7 +60,7 @@ spt-data-diff check "C:\SPT_400" "C:\SPT_416" -o ".\porting-report.md"
 ### 2. Validate IDs right now without an old SPT folder
 
 ```powershell
-spt-data-diff check "C:\SPT_416" "C:\SPT_416" --exit-code
+spt-data-diff check "C:\SPT_500" "C:\SPT_500" --exit-code
 ```
 
 Passing the same SPT folder twice checks every referenced 24-hex ID against your current database (`--exit-code` exits `1` when alerts exist).
@@ -68,14 +68,14 @@ Passing the same SPT folder twice checks every referenced 24-hex ID against your
 ### 3. Save a compact snapshot before deleting an old SPT install
 
 ```powershell
-spt-data-diff snapshot "C:\SPT_416" "C:\Snapshots\spt_416.json.gz"
+spt-data-diff snapshot "C:\SPT_500" "C:\Snapshots\spt_500.json.gz"
 ```
 
 Snapshots stay under 10 MB and live outside your mod git repository so you can diff old SPT versions later.
 
 ## Install
 
-Download `spt-data-diff-<version>-win-x64.zip` (`linux-x64` and `osx-arm64` archives are also published) from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) and extract `spt-data-diff.exe` to a folder on your `PATH`. No .NET runtime required.
+Download `spt-data-diff-<version>-win-x64.zip` (`linux-x64` and `osx-arm64` archives are also published) from [GitHub Releases](https://github.com/TerribleTurtle/spt-data-diff/releases/latest) or [SP Mod Forge](https://sp-mod.com/mod/3568/spt-data-diff) and extract `spt-data-diff.exe` to a folder on your `PATH`. No .NET runtime required.
 
 If you have the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), install the global tool from [NuGet.org](https://www.nuget.org/packages/SptDataDiff.Cli) instead:
 
@@ -92,14 +92,14 @@ Offline `.nupkg` install: `dotnet tool install --global --add-source .\path-to-n
 | Area | Checked | Not checked |
 |---|---|---|
 | Mod files | `.cs`, `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`, `.json`, `.jsonc`, `.toml`, `.ini`, `.cfg`, `.yml`, `.yaml`, `.xml` (comment-stripped; skips `*.d.ts`, `*.d.mts`, `*.d.cts`, and `.sarif`) | Compiled `.dll` binaries (scan source/config folders, not `BepInEx\plugins`), C#/TypeScript API signatures, BepInEx/Harmony IL patches |
-| Server data & IDs | 24-hex MongoIds across items, item sub-slots, clothing/customization templates, quests, quest conditions, story chapters, traders, maps, handbook categories, hideout areas/recipes/customisations, weapon presets, suits, and prototypes; plus 9 `diff` sections (`items`, `economy`, `configs`, `locations`, `quests`, `traders`, `hideout`, `globals`, `bots`) | Procedural bot blobs skipped in `BotReader` (`appearance`, `firstName`, `lastName`, `weaponBuilds`, `equipmentBuilds`, `modWeights`, `difficulty`, `difficultyVariants`) and non-`Common` bot skills; non-English locales and arbitrary description/UI locale keys (`LocaleReader` retains English entity display names only) |
+| Server data & IDs | 24-hex MongoIds across items, item sub-slots, clothing/customization templates, quests, quest conditions, quest variables, story chapters, traders, maps, handbook categories, hideout areas/recipes/customisations, weapon presets, suits, and prototypes; plus 9 `diff` sections (`items`, `economy`, `configs` including runtime `sptLogger*.json`, `locations`, `quests`, `traders`, `hideout`, `globals`, `bots`) | Procedural bot blobs skipped in `BotReader` (`appearance`, `firstName`, `lastName`, `weaponBuilds`, `equipmentBuilds`, `modWeights`, `difficulty`, `difficultyVariants`) and non-`Common` bot skills; non-English locales and arbitrary description/UI locale keys (`LocaleReader` retains English entity display names only) |
 | Symbolic enums & custom IDs | `Traders.*`, `HideoutAreas.*`, unambiguous `QuestTpl.*`, category-gated `ItemTpl.*`, `ConfigTypes.*`, and C# `<Stem>Config` DI types; auto-suppresses common non-vanilla JSON self-IDs and C#/TS `NewId`/`CustomId`/`_id` initializers | `BaseClasses.*` without a watch profile (surfaced as hints or pre-populated into `watchedParents` by `init --detect`); ambiguous/unmatched `QuestTpl.*`/`ItemTpl.*`; arbitrary custom C#/TS hex constants outside self-ID initializers (add to `ignoredIds` or review commented `init --detect --from` candidates) |
 
 ## Going further
 
 Full command flags, alert rules, and CI workflows live in [docs/REFERENCE.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/docs/REFERENCE.md):
 
-- Watch profiles (`mod.watch.jsonc`): generate a starter profile with `spt-data-diff init` (matches [`examples/mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc)) or pre-populate `scanDirs`, `watchedParents`, `watchedConfigs`, commented `watchedIds`, and commented `ignoredIds` candidates with `spt-data-diff init --detect --from "C:\SPT_416"`.
+- Watch profiles (`mod.watch.jsonc`): generate a starter profile with `spt-data-diff init` (matches [`examples/mod.watch.jsonc`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/examples/mod.watch.jsonc)) or pre-populate `scanDirs`, `watchedParents`, `watchedConfigs`, commented `watchedIds`, and commented `ignoredIds` candidates with `spt-data-diff init --detect --from "C:\SPT_500"`.
 - Full 9-section changelog (`diff`): run `spt-data-diff diff <before> <after>` with `-s/--section`, `-p/--parent <idOrNodeName>` subtree slicing, and `--full` to expand capped Markdown tables and bulk property rollups.
 - CI annotations and exit gating: emit GitHub Actions annotations (`-f github`), SARIF 2.1.0 (`-f sarif` or single-pass `--sarif <file>`), and alert-tier exit codes (`--fail-on action|review|any`, `--exit-code`, `--exit-on-alerts`).
 - JSON v2 schemas: [`schemas/diff-report.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/diff-report.v2.schema.json) and [`schemas/watch-profile.v2.schema.json`](https://github.com/TerribleTurtle/spt-data-diff/blob/main/schemas/watch-profile.v2.schema.json).

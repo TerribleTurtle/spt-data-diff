@@ -22,7 +22,7 @@ Run `spt-data-diff init` in your mod folder to write a starter `mod.watch.jsonc`
 cd C:\Dev\MyMod
 spt-data-diff init
 # Pre-populate scanDirs, watchedParents, watchedConfigs, commented watchedIds, and commented ignoredIds candidates:
-spt-data-diff init --detect --from "C:\SPT_416" --force
+spt-data-diff init --detect --from "C:\SPT_500" --force
 ```
 
 Annotated `schemaVersion: 2` example:
@@ -58,7 +58,7 @@ Annotated `schemaVersion: 2` example:
 - `excludeDirs`: omitting this property (or setting `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*`. Providing an array replaces those folder defaults; pass `--include-tests` to scan test folders. TypeScript declaration stubs (`*.d.ts`, `*.d.mts`, `*.d.cts`) remain skipped even with custom `excludeDirs`.
 - `watchedParents`: accepts template `_name` category names (such as `"Key"`, `"AmmoBox"`, `"Headwear"`) or 24-hex parent IDs. Name lookups prefer category `Node` templates over same-named `Item` templates.
 - `watchedProps`: monitors item spine or `_props` fields on scoped items (preserving scope when `watchedParents` fail to resolve or all scoped IDs are ignored).
-- `watchedConfigs`: monitors `configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]`. Leading `[SPT_Runtime/][SPT_Data/|Aki_Data/][Server/]` prefixes before `configs/` and `database/` normalize automatically across SPT 3.11-4.1.
+- `watchedConfigs`: monitors `configs/*.json`, runtime `sptLogger*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]`. Leading `[SPT_Runtime/][SPT_Data/|Aki_Data/][Server/]` prefixes before `configs/` and `database/` normalize automatically across SPT 3.11-5.0.
 
 ## Mod scanner, comment stripping, and self-ID suppression
 
@@ -74,8 +74,8 @@ All symbolic resolution runs against your `<before>` and `<after>` snapshots wit
 
 - `Traders.*`: resolves `UPPER_SNAKE_CASE` members against trader locale nicknames and `Base.Nickname` (including `LIGHTHOUSEKEEPER`, `BTR`, `STORYLINE`, `KERMAN`, `VOEVODA`, `RADIO_STATION`, and `SCIENTIST`).
 - `HideoutAreas.*`: resolves TypeScript `UPPER_SNAKE_CASE` and C# PascalCase names (such as `HideoutAreas.WaterCloset`) via integer area type `0..27`, skipping sentinel `NOTSET` (`-1`) and inactive `CHRISTMAS_TREE` (`21`).
-- `QuestTpl.*`: fail-closed matching across normalized `<before>` and `<after>` quest titles; resolves only when a symbol maps to one unique MongoId.
-- `ItemTpl.*`: splits longest-prefix-first into `TemplateHierarchy` category `Node` subtrees restricted to `Type == "Item"` (with `Money`-only singular/plural and unique `ShortName`/`_name` fallbacks), failing closed on `0` or `>= 2` hits.
+- `QuestTpl.*`: fail-closed per-snapshot matching across normalized `<before>` and `<after>` quest titles; resolves when a symbol maps to one unique MongoId per snapshot, and emits a `Modified` (`SymbolicReference`) alert when the same symbol quietly rebinds from one unique MongoId in `<before>` to a different unique MongoId in `<after>`.
+- `ItemTpl.*`: splits longest-prefix-first into per-snapshot `TemplateHierarchy` category `Node` subtrees restricted to `Type == "Item"` (with `Money`-only singular/plural and unique `ShortName`/`_name` fallbacks), failing closed on `0` or `>= 2` hits within a snapshot and emitting a `Modified` (`SymbolicReference`) alert on same-tier cross-snapshot ID rebinds.
 - `ConfigTypes.*` and C# `<Stem>Config` DI types: when `mod.watch.jsonc` is absent, scanned `ConfigTypes.*` members and 28 SPT C# `<Stem>Config` types in `.cs` projects importing `SPTarkov.Server.Core.Models.Spt.Config` (via file `using`, `global using`, or `.csproj`/`Directory.Build.props` `<Using>`) are auto-evaluated against `configs/*.json`. Once `mod.watch.jsonc` is present, `watchedConfigs` is the sole config source of truth.
 - `BaseClasses.*`: remains hint-only without a watch profile (mapping to canonical `Node._name` suggestions in `SymbolicReferenceHint`) and pre-populates `watchedParents` under `init --detect`.
 
@@ -121,13 +121,13 @@ spt-data-diff --help [check|diff|snapshot|init] | --version
 
 ```powershell
 # Full 9-section SPT changelog + Mod Impact, failing CI only on mod alerts:
-spt-data-diff diff "C:\Snapshots\spt_311.json.gz" "C:\Snapshots\spt_416.json.gz" --watch ".\mod.watch.jsonc" --exit-on-alerts -o ".\full-diff.md"
+spt-data-diff diff "C:\Snapshots\spt_417.json.gz" "C:\Snapshots\spt_500.json.gz" --watch ".\mod.watch.jsonc" --exit-on-alerts -o ".\full-diff.md"
 
 # Slice to Mod Impact + Items & Quests under the Key template tree:
-spt-data-diff diff "C:\Snapshots\spt_400.json.gz" "C:\SPT_416" --watch ".\mod.watch.jsonc" -s impact,items,quests --parent Key
+spt-data-diff diff "C:\Snapshots\spt_417.json.gz" "C:\SPT_500" --watch ".\mod.watch.jsonc" -s impact,items,quests --parent Key
 
 # Lossless machine-readable JSON v2 report:
-spt-data-diff check "C:\Snapshots\spt_400.json.gz" "C:\Snapshots\spt_416.json.gz" . -f json -o ".\impact.json" --exit-code
+spt-data-diff check "C:\Snapshots\spt_417.json.gz" "C:\Snapshots\spt_500.json.gz" . -f json -o ".\impact.json" --exit-code
 ```
 
 ## CI integration, exit codes, and JSON schemas
@@ -140,7 +140,7 @@ Use `if: '!cancelled()'` on the SARIF upload step so GitHub Code Scanning still 
 
 ```yaml
 - name: Check mod against SPT snapshots
-  run: spt-data-diff check ./ci/spt_400.json.gz ./ci/spt_416.json.gz . -f github --sarif ./results.sarif --fail-on action
+  run: spt-data-diff check ./ci/spt_417.json.gz ./ci/spt_500.json.gz . -f github --sarif ./results.sarif --fail-on action
 
 - name: Upload SARIF to GitHub Code Scanning
   if: '!cancelled()'

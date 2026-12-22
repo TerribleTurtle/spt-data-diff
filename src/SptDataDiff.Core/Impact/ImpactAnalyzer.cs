@@ -237,6 +237,59 @@ public static partial class ImpactAnalyzer
             }
         }
 
+        // 1b. Emit alerts for symbolic references that silently rebound to a different MongoId across snapshots
+        foreach (var rebind in symbolicResolution.ReboundReferences)
+        {
+            var symbolName = $"{rebind.Family}.{rebind.Member}";
+            var hasAfterInfo = afterCatalog.TryGetValue(rebind.AfterId, out var afterInfo);
+            var hasBeforeInfo = beforeCatalog.TryGetValue(rebind.BeforeId, out var beforeInfo);
+            var displayName = hasAfterInfo
+                ? afterInfo.DisplayName
+                : hasBeforeInfo
+                    ? beforeInfo.DisplayName
+                    : null;
+
+            var details = new List<string>(3)
+            {
+                $"Symbolic constant {symbolName} changed target ID: {rebind.BeforeId.Value} -> {rebind.AfterId.Value}.",
+            };
+
+            var expectedDomain = rebind.Family switch
+            {
+                "QuestTpl" => "Quest",
+                "ItemTpl" => "Item",
+                _ => hasBeforeInfo ? beforeInfo.EntityKind : hasAfterInfo ? afterInfo.EntityKind : string.Empty,
+            };
+
+            if (afterCatalog.TryGetValue(rebind.BeforeId, out var beforeIdInAfter)
+                && IsEntityPresentInDomain(unslicedState.After, afterCatalog, expectedDomain, rebind.BeforeId))
+            {
+                details.Add($"Previous ID {rebind.BeforeId.Value} still exists in after snapshot as '{beforeIdInAfter.DisplayName}' ({beforeIdInAfter.EntityKind}).");
+            }
+            else
+            {
+                details.Add($"Previous ID {rebind.BeforeId.Value} was removed in after snapshot.");
+            }
+
+            if (beforeCatalog.TryGetValue(rebind.AfterId, out var afterIdInBefore)
+                && IsEntityPresentInDomain(unslicedState.Before, beforeCatalog, expectedDomain, rebind.AfterId))
+            {
+                details.Add($"New ID {rebind.AfterId.Value} previously belonged to '{afterIdInBefore.DisplayName}' ({afterIdInBefore.EntityKind}) in before snapshot.");
+            }
+            else
+            {
+                details.Add($"New ID {rebind.AfterId.Value} was newly added in after snapshot.");
+            }
+
+            alerts.Add(new ImpactAlert(
+                Kind: ImpactAlertKind.Modified,
+                Target: symbolName,
+                EntityKind: "SymbolicReference",
+                DisplayName: displayName,
+                Provenance: NormalizeProvenance(rebind.Provenance),
+                Details: details));
+        }
+
         // 2. Evaluate WatchProfile watchedParents, watchedProps, and watchedConfigs
         if (profile is not null)
         {

@@ -301,7 +301,7 @@ function Build-ReleaseIssueBody {
         $metaLine += " | [Workflow run]($SafeRunUrl)"
     }
     $lines.Add($metaLine)
-    $lines.Add("- **Summary:** $($drifted.Count) / $($LaneRows.Count) release signal(s) drifted (tracked separately from SPT 5.0 NuGet and server-csharp branch churn)")
+    $lines.Add("- **Summary:** $($drifted.Count) / $($LaneRows.Count) release signal(s) drifted (tracked separately from SPT 5.x NuGet and server-csharp branch churn)")
     $lines.Add('')
     $lines.Add('## Official Release Signals')
     $lines.Add('')
@@ -347,7 +347,7 @@ function Build-DataIssueBody {
     $lines.Add("<!-- drift-fingerprint: $DriftFingerprint -->")
     $lines.Add('')
     $mentionSegment = if (-not [string]::IsNullOrWhiteSpace($NotifyUser)) { "@$NotifyUser - " } else { '' }
-    $lines.Add("> **Action needed:** ${mentionSegment}$($drifted.Count) server-data or NuGet pre-release signal(s) drifted from ``tools/upstream-baseline.json``.")
+    $lines.Add("> **Action needed:** ${mentionSegment}$($drifted.Count) server-data or NuGet signal(s) drifted from ``tools/upstream-baseline.json``.")
     $lines.Add('')
 
     $metaLine = "- **Baseline captured:** ``$BaselineCapturedAtUtc`` | **Last checked:** ``$GeneratedAtUtc``"
@@ -375,7 +375,7 @@ function Build-DataIssueBody {
     $lines.Add('## Refresh Checklist')
     $lines.Add('')
     $lines.Add('1. Review any `SP-Tushonka/server-csharp` enum, `*Config.cs`, `configs/*.json`, or `SPT_Data/database` layout changes against `SymbolicSnapshotResolver` and `SptDataLoader`.')
-    $lines.Add('2. If a new `SPTushonka.Server.Core` NuGet pre-release published, smoke-test live data in `spt-data-diff` and check `spt-il2cpp-doctor` if it is a new SPT 5.x preview.')
+    $lines.Add('2. If a new `SPTushonka.Server.Core` NuGet release or pre-release published, smoke-test live data in `spt-data-diff` and check `spt-il2cpp-doctor` if applicable.')
     $lines.Add('3. Refresh the pinned baseline: `pwsh -NoProfile -File tools/check-upstream.ps1 -WriteBaseline` (if an unreviewed official `SP-Tushonka/build` release also shipped, pass `-KeepReleaseBaseline` so it stays tracked in its dedicated release issue until reviewed) and verify `dotnet build .\SptDataDiff.slnx -c Release && dotnet test .\SptDataDiff.slnx -c Release`.')
     $lines.Add('')
     $lines.Add('_Managed by `.github/workflows/upstream-watch.yml`. This issue updates in place and auto-closes once all tracked server-data and NuGet signals match `tools/upstream-baseline.json`._')

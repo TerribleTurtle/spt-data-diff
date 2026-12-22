@@ -8,11 +8,21 @@ using SptDataDiff.Core.Resolution;
 
 namespace SptDataDiff.Core.Impact;
 
+public sealed record SymbolicReferenceRebind(
+    string Family,
+    string Member,
+    MongoId BeforeId,
+    MongoId AfterId,
+    IReadOnlyList<SourceProvenance> Provenance);
+
 public sealed record SymbolicResolutionResult(
     IReadOnlyDictionary<MongoId, IReadOnlyList<SourceProvenance>> ResolvedEntityProvenance,
     IReadOnlyDictionary<string, IReadOnlyList<SourceProvenance>> AutoEvaluatedConfigs,
     string? ResolvedSymbolicSummary,
-    string? UnresolvedSymbolicHint);
+    string? UnresolvedSymbolicHint)
+{
+    public IReadOnlyList<SymbolicReferenceRebind> ReboundReferences { get; init; } = [];
+}
 
 public static class SymbolicSnapshotResolver
 {
@@ -247,18 +257,27 @@ public static class SymbolicSnapshotResolver
         }
 
         var ignored = ResolveIgnoredSet(ignoredIds, profile);
-        var effectiveHierarchy = combinedHierarchy ?? (NeedsTemplateHierarchy(scanResult, profile)
-            ? TemplateHierarchy.FromSnapshots(before, after)
+        var isSameSnapshot = ReferenceEquals(before, after);
+        var effectiveHierarchy = combinedHierarchy ?? (NeedsTemplateHierarchy(scanResult, profile, isSameSnapshot)
+            ? (isSameSnapshot ? TemplateHierarchy.FromSnapshot(before) : TemplateHierarchy.FromSnapshots(before, after))
             : null);
         var (localeTraders, baseTraders) = BuildTraderLookup(before, after);
         var areaIdsByType = BuildHideoutAreaLookup(before, after);
-        Dictionary<string, SortedSet<MongoId>>? questIdsByTitle = null;
-        ItemTplSubtreeLookup? itemTplLookup = null;
+        Dictionary<string, SortedSet<MongoId>>? beforeQuestIdsByTitle = null;
+        Dictionary<string, SortedSet<MongoId>>? afterQuestIdsByTitle = null;
+        SingleSnapshotItemTplLookup? beforeItemTplLookup = null;
+        SingleSnapshotItemTplLookup? afterItemTplLookup = null;
         var profileWatchedConfigs = BuildProfileWatchedConfigFiles(profile);
         var (profileWatchedParents, profileWatchedParentRoots) = BuildProfileWatchedParents(profile, effectiveHierarchy);
 
         var entityProv = new SortedDictionary<MongoId, HashSet<(string Source, int? Line)>>();
         var autoCfgProv = new SortedDictionary<string, HashSet<(string Source, int? Line)>>(StringComparer.Ordinal);
+        var rebindProv = new SortedDictionary<(string Family, string Member), (MongoId BeforeId, MongoId AfterId, HashSet<(string Source, int? Line)> Provenance)>(
+            Comparer<(string Family, string Member)>.Create(static (a, b) =>
+            {
+                var c = string.CompareOrdinal(a.Family, b.Family);
+                return c != 0 ? c : string.CompareOrdinal(a.Member, b.Member);
+            }));
 
         var resolvedCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var resolvedConfigFiles = new SortedSet<string>(StringComparer.Ordinal);
@@ -332,17 +351,45 @@ public static class SymbolicSnapshotResolver
 
                 case "QuestTpl":
                 {
-                    questIdsByTitle ??= BuildQuestTitleLookup(before, after);
                     var normalizedMember = NormalizeLookupKey(hit.Member);
-                    if (normalizedMember.Length == 0
-                        || !questIdsByTitle.TryGetValue(normalizedMember, out var matchedQuestIds)
-                        || matchedQuestIds.Count != 1)
+                    if (normalizedMember.Length == 0)
                     {
                         IncrementCount(unresolvedCounts, hit.Family);
                         break;
                     }
 
-                    var resolvedQuestId = matchedQuestIds.Min;
+                    beforeQuestIdsByTitle ??= BuildQuestTitleLookup(before);
+                    afterQuestIdsByTitle ??= isSameSnapshot ? beforeQuestIdsByTitle : BuildQuestTitleLookup(after);
+
+                    var beforeMatch = ResolveSingleSnapshotQuest(beforeQuestIdsByTitle, normalizedMember);
+                    var afterMatch = isSameSnapshot
+                        ? beforeMatch
+                        : ResolveSingleSnapshotQuest(afterQuestIdsByTitle, normalizedMember);
+
+                    if (beforeMatch.Outcome == BucketMatchOutcome.Ambiguous
+                        || afterMatch.Outcome == BucketMatchOutcome.Ambiguous
+                        || (beforeMatch.Outcome == BucketMatchOutcome.None && afterMatch.Outcome == BucketMatchOutcome.None))
+                    {
+                        IncrementCount(unresolvedCounts, hit.Family);
+                        break;
+                    }
+
+                    if (beforeMatch.Outcome == BucketMatchOutcome.Unique
+                        && afterMatch.Outcome == BucketMatchOutcome.Unique
+                        && beforeMatch.Id != afterMatch.Id)
+                    {
+                        if (!ignored.Contains(beforeMatch.Id) || !ignored.Contains(afterMatch.Id))
+                        {
+                            AddRebindProvenance(rebindProv, hit.Family, hit.Member, beforeMatch.Id, afterMatch.Id, hit.Provenance);
+                            IncrementCount(resolvedCounts, hit.Family);
+                        }
+
+                        break;
+                    }
+
+                    var resolvedQuestId = afterMatch.Outcome == BucketMatchOutcome.Unique
+                        ? afterMatch.Id
+                        : beforeMatch.Id;
                     if (!ignored.Contains(resolvedQuestId))
                     {
                         AddProvenance(entityProv, resolvedQuestId, hit.Provenance);
@@ -391,19 +438,75 @@ public static class SymbolicSnapshotResolver
 
                 case "ItemTpl":
                 {
-                    if (effectiveHierarchy is null)
+                    beforeItemTplLookup ??= new SingleSnapshotItemTplLookup(
+                        before,
+                        isSameSnapshot && effectiveHierarchy is not null
+                            ? effectiveHierarchy
+                            : TemplateHierarchy.FromSnapshot(before));
+                    afterItemTplLookup ??= isSameSnapshot
+                        ? beforeItemTplLookup
+                        : new SingleSnapshotItemTplLookup(after, TemplateHierarchy.FromSnapshot(after));
+
+                    var beforeMatch = beforeItemTplLookup.TryResolve(hit.Member);
+                    var afterMatch = isSameSnapshot
+                        ? beforeMatch
+                        : afterItemTplLookup.TryResolve(hit.Member);
+
+                    var beforePrimary = beforeMatch.Tier is ItemMatchTier.EnName or ItemMatchTier.MoneyStem;
+                    var afterPrimary = afterMatch.Tier is ItemMatchTier.EnName or ItemMatchTier.MoneyStem;
+
+                    // Preserve primary EnName/MoneyStem precedence over unrelated ShortName/_name fallbacks
+                    // (including when the fallback tier is ambiguous in the opposite snapshot).
+                    if (beforeMatch.Outcome == BucketMatchOutcome.Unique
+                        && beforePrimary
+                        && afterMatch.Tier == ItemMatchTier.Fallback)
+                    {
+                        if (!ignored.Contains(beforeMatch.Id))
+                        {
+                            AddProvenance(entityProv, beforeMatch.Id, hit.Provenance);
+                            IncrementCount(resolvedCounts, hit.Family);
+                        }
+
+                        break;
+                    }
+
+                    if (afterMatch.Outcome == BucketMatchOutcome.Unique
+                        && afterPrimary
+                        && beforeMatch.Tier == ItemMatchTier.Fallback)
+                    {
+                        if (!ignored.Contains(afterMatch.Id))
+                        {
+                            AddProvenance(entityProv, afterMatch.Id, hit.Provenance);
+                            IncrementCount(resolvedCounts, hit.Family);
+                        }
+
+                        break;
+                    }
+
+                    if (beforeMatch.Outcome == BucketMatchOutcome.Ambiguous
+                        || afterMatch.Outcome == BucketMatchOutcome.Ambiguous
+                        || (beforeMatch.Outcome == BucketMatchOutcome.None && afterMatch.Outcome == BucketMatchOutcome.None))
                     {
                         IncrementCount(unresolvedCounts, hit.Family);
                         break;
                     }
 
-                    itemTplLookup ??= new ItemTplSubtreeLookup(before, after, effectiveHierarchy);
-                    if (itemTplLookup.TryResolveUniqueItem(hit.Member) is not { } resolvedItemId)
+                    if (beforeMatch.Outcome == BucketMatchOutcome.Unique
+                        && afterMatch.Outcome == BucketMatchOutcome.Unique
+                        && beforeMatch.Id != afterMatch.Id)
                     {
-                        IncrementCount(unresolvedCounts, hit.Family);
+                        if (!ignored.Contains(beforeMatch.Id) || !ignored.Contains(afterMatch.Id))
+                        {
+                            AddRebindProvenance(rebindProv, hit.Family, hit.Member, beforeMatch.Id, afterMatch.Id, hit.Provenance);
+                            IncrementCount(resolvedCounts, hit.Family);
+                        }
+
                         break;
                     }
 
+                    var resolvedItemId = afterMatch.Outcome == BucketMatchOutcome.Unique
+                        ? afterMatch.Id
+                        : beforeMatch.Id;
                     if (!ignored.Contains(resolvedItemId))
                     {
                         AddProvenance(entityProv, resolvedItemId, hit.Provenance);
@@ -470,11 +573,25 @@ public static class SymbolicSnapshotResolver
             frozenAutoCfgProv[cfg] = FreezeProvenanceSet(provSet);
         }
 
+        var frozenRebinds = new List<SymbolicReferenceRebind>(rebindProv.Count);
+        foreach (var ((family, member), entry) in rebindProv)
+        {
+            frozenRebinds.Add(new SymbolicReferenceRebind(
+                Family: family,
+                Member: member,
+                BeforeId: entry.BeforeId,
+                AfterId: entry.AfterId,
+                Provenance: FreezeProvenanceSet(entry.Provenance)));
+        }
+
         return new SymbolicResolutionResult(
             ResolvedEntityProvenance: frozenEntityProv,
             AutoEvaluatedConfigs: frozenAutoCfgProv,
             ResolvedSymbolicSummary: FormatResolvedSummary(resolvedCounts, resolvedConfigFiles),
-            UnresolvedSymbolicHint: FormatUnresolvedHint(resolvedCounts, unresolvedCounts, unresolvedConfigFiles, unresolvedParentNames));
+            UnresolvedSymbolicHint: FormatUnresolvedHint(resolvedCounts, unresolvedCounts, unresolvedConfigFiles, unresolvedParentNames))
+        {
+            ReboundReferences = frozenRebinds,
+        };
     }
 
     private static (Dictionary<string, SortedSet<MongoId>> ByLocale, Dictionary<string, SortedSet<MongoId>> ByBaseNickname) BuildTraderLookup(
@@ -552,11 +669,16 @@ public static class SymbolicSnapshotResolver
         return null;
     }
 
-    private static bool NeedsTemplateHierarchy(ModScanResult scanResult, WatchProfile? profile)
+    private static bool NeedsTemplateHierarchy(ModScanResult scanResult, WatchProfile? profile, bool isSameSnapshot)
     {
         if (profile is { WatchedParents.Count: > 0 })
         {
             return true;
+        }
+
+        if (!isSameSnapshot)
+        {
+            return false;
         }
 
         foreach (var hit in scanResult.SymbolicReferences)
@@ -594,12 +716,25 @@ public static class SymbolicSnapshotResolver
         return parsed;
     }
 
-    private static Dictionary<string, SortedSet<MongoId>> BuildQuestTitleLookup(SptSnapshot before, SptSnapshot after)
+    private static Dictionary<string, SortedSet<MongoId>> BuildQuestTitleLookup(SptSnapshot snapshot)
     {
         var byTitle = new Dictionary<string, SortedSet<MongoId>>(StringComparer.Ordinal);
-        IndexSnapshotQuests(before, byTitle);
-        IndexSnapshotQuests(after, byTitle);
+        IndexSnapshotQuests(snapshot, byTitle);
         return byTitle;
+    }
+
+    private static (BucketMatchOutcome Outcome, MongoId Id) ResolveSingleSnapshotQuest(
+        Dictionary<string, SortedSet<MongoId>> byTitle,
+        string normalizedMember)
+    {
+        if (!byTitle.TryGetValue(normalizedMember, out var matched) || matched.Count == 0)
+        {
+            return (BucketMatchOutcome.None, default);
+        }
+
+        return matched.Count == 1
+            ? (BucketMatchOutcome.Unique, matched.Min)
+            : (BucketMatchOutcome.Ambiguous, default);
     }
 
     private static void IndexSnapshotQuests(SptSnapshot snapshot, Dictionary<string, SortedSet<MongoId>> byTitle)
@@ -871,6 +1006,24 @@ public static class SymbolicSnapshotResolver
         set.Add((prov.Source, prov.Line));
     }
 
+    private static void AddRebindProvenance(
+        SortedDictionary<(string Family, string Member), (MongoId BeforeId, MongoId AfterId, HashSet<(string Source, int? Line)> Provenance)> buckets,
+        string family,
+        string member,
+        MongoId beforeId,
+        MongoId afterId,
+        SourceProvenance prov)
+    {
+        var key = (family, member);
+        if (!buckets.TryGetValue(key, out var entry))
+        {
+            entry = (beforeId, afterId, []);
+            buckets[key] = entry;
+        }
+
+        entry.Provenance.Add((prov.Source, prov.Line));
+    }
+
     private static SourceProvenance[] FreezeProvenanceSet(HashSet<(string Source, int? Line)> set) =>
         set.OrderBy(static x => x.Source, StringComparer.Ordinal)
             .ThenBy(static x => x.Line ?? int.MaxValue)
@@ -936,15 +1089,22 @@ public static class SymbolicSnapshotResolver
         return hasValue ? BucketMatchOutcome.Unique : BucketMatchOutcome.None;
     }
 
-    private sealed class ItemTplSubtreeLookup(
-        SptSnapshot before,
-        SptSnapshot after,
+    private enum ItemMatchTier
+    {
+        None = 0,
+        EnName = 1,
+        MoneyStem = 2,
+        Fallback = 3,
+    }
+
+    private sealed class SingleSnapshotItemTplLookup(
+        SptSnapshot snapshot,
         TemplateHierarchy hierarchy)
     {
-        private readonly Dictionary<string, CategorySubtreeIndex?> _indexByPrefix = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, CategorySubtreeIndex> _indexByRootKey = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SingleSnapshotCategoryIndex?> _indexByPrefix = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SingleSnapshotCategoryIndex> _indexByRootKey = new(StringComparer.Ordinal);
 
-        public MongoId? TryResolveUniqueItem(string member)
+        public (BucketMatchOutcome Outcome, MongoId Id, ItemMatchTier Tier) TryResolve(string member)
         {
             for (var splitIdx = member.LastIndexOf('_'); splitIdx > 0; splitIdx = member.LastIndexOf('_', splitIdx - 1))
             {
@@ -961,15 +1121,15 @@ public static class SymbolicSnapshotResolver
                     continue;
                 }
 
-                return categoryIndex.TryResolveUnique(
+                return categoryIndex.TryResolve(
                     normPrefix: NormalizeLookupKey(rawPrefix),
                     normRest: NormalizeLookupKey(rawRest));
             }
 
-            return null;
+            return (BucketMatchOutcome.None, default, ItemMatchTier.None);
         }
 
-        private CategorySubtreeIndex? ResolveCategoryIndex(string prefix)
+        private SingleSnapshotCategoryIndex? ResolveCategoryIndex(string prefix)
         {
             if (_indexByPrefix.TryGetValue(prefix, out var cached))
             {
@@ -996,7 +1156,7 @@ public static class SymbolicSnapshotResolver
             {
                 foreach (var rootId in hierarchy.ResolveMatchingRoots(nodeName))
                 {
-                    if (IsCategoryNodeTemplate(rootId, before, after))
+                    if (IsCategoryNodeTemplate(rootId, snapshot))
                     {
                         nodeRoots.Add(rootId);
                     }
@@ -1012,8 +1172,8 @@ public static class SymbolicSnapshotResolver
             var rootKey = string.Join(',', nodeRoots.Select(static r => r.Value));
             if (!_indexByRootKey.TryGetValue(rootKey, out var built))
             {
-                var isMoneyCategory = nodeRoots.Any(r => IsMoneyNodeTemplate(r, before, after));
-                built = CategorySubtreeIndex.Build(before, after, hierarchy, nodeRoots, isMoneyCategory);
+                var isMoneyCategory = nodeRoots.Any(r => IsMoneyNodeTemplate(r, snapshot));
+                built = SingleSnapshotCategoryIndex.Build(snapshot, hierarchy, nodeRoots, isMoneyCategory);
                 _indexByRootKey[rootKey] = built;
             }
 
@@ -1021,44 +1181,24 @@ public static class SymbolicSnapshotResolver
             return built;
         }
 
-        private static bool IsCategoryNodeTemplate(MongoId id, SptSnapshot before, SptSnapshot after)
-        {
-            var inBefore = before.Items.TryGetValue(id, out var bTpl);
-            var inAfter = after.Items.TryGetValue(id, out var aTpl);
-            if (!inBefore && !inAfter)
-            {
-                return false;
-            }
+        private static bool IsCategoryNodeTemplate(MongoId id, SptSnapshot snapshot) =>
+            snapshot.Items.TryGetValue(id, out var tpl)
+            && string.Equals(tpl.Type, "Node", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(tpl.Name, "Item", StringComparison.OrdinalIgnoreCase);
 
-            if ((inBefore && !string.Equals(bTpl!.Type, "Node", StringComparison.OrdinalIgnoreCase))
-                || (inAfter && !string.Equals(aTpl!.Type, "Node", StringComparison.OrdinalIgnoreCase)))
-            {
-                return false;
-            }
-
-            if ((inBefore && string.Equals(bTpl!.Name, "Item", StringComparison.OrdinalIgnoreCase))
-                || (inAfter && string.Equals(aTpl!.Name, "Item", StringComparison.OrdinalIgnoreCase)))
-            {
-                return false;
-            }
-
-            return true;
-        }
-
-        private static bool IsMoneyNodeTemplate(MongoId id, SptSnapshot before, SptSnapshot after) =>
-            (before.Items.TryGetValue(id, out var bTpl) && string.Equals(bTpl.Name, "Money", StringComparison.OrdinalIgnoreCase))
-            || (after.Items.TryGetValue(id, out var aTpl) && string.Equals(aTpl.Name, "Money", StringComparison.OrdinalIgnoreCase));
+        private static bool IsMoneyNodeTemplate(MongoId id, SptSnapshot snapshot) =>
+            snapshot.Items.TryGetValue(id, out var tpl)
+            && string.Equals(tpl.Name, "Money", StringComparison.OrdinalIgnoreCase);
     }
 
-    private sealed class CategorySubtreeIndex(
+    private sealed class SingleSnapshotCategoryIndex(
         Dictionary<string, SortedSet<MongoId>> byEnName,
         Dictionary<string, SortedSet<MongoId>>? byMoneyEnStem,
         Dictionary<string, SortedSet<MongoId>> byShortName,
         Dictionary<string, SortedSet<MongoId>> byInternalName)
     {
-        public static CategorySubtreeIndex Build(
-            SptSnapshot before,
-            SptSnapshot after,
+        public static SingleSnapshotCategoryIndex Build(
+            SptSnapshot snapshot,
             TemplateHierarchy hierarchy,
             IReadOnlySet<MongoId> nodeRoots,
             bool isMoneyCategory)
@@ -1072,23 +1212,23 @@ public static class SymbolicSnapshotResolver
 
             foreach (var id in hierarchy.ResolveSubtree(nodeRoots))
             {
-                if (!IsEligibleItemTemplate(id, before, after))
+                if (!snapshot.Items.TryGetValue(id, out var tpl)
+                    || !string.Equals(tpl.Type, "Item", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                IndexSnapshotItem(before, id, byEnName, byMoneyEnStem, byShortName, byInternalName);
-                IndexSnapshotItem(after, id, byEnName, byMoneyEnStem, byShortName, byInternalName);
+                IndexSnapshotItem(snapshot, id, byEnName, byMoneyEnStem, byShortName, byInternalName);
             }
 
-            return new CategorySubtreeIndex(byEnName, byMoneyEnStem, byShortName, byInternalName);
+            return new SingleSnapshotCategoryIndex(byEnName, byMoneyEnStem, byShortName, byInternalName);
         }
 
-        public MongoId? TryResolveUnique(string normPrefix, string normRest)
+        public (BucketMatchOutcome Outcome, MongoId Id, ItemMatchTier Tier) TryResolve(string normPrefix, string normRest)
         {
             if (normRest.Length == 0)
             {
-                return null;
+                return (BucketMatchOutcome.None, default, ItemMatchTier.None);
             }
 
             var prefixPlusRest = string.Concat(normPrefix, normRest);
@@ -1100,12 +1240,12 @@ public static class SymbolicSnapshotResolver
             var enOutcome = EvaluateCandidateBuckets(out var matchedId, [enExact, enLead, enTrail]);
             if (enOutcome == BucketMatchOutcome.Unique)
             {
-                return matchedId;
+                return (BucketMatchOutcome.Unique, matchedId, ItemMatchTier.EnName);
             }
 
             if (enOutcome == BucketMatchOutcome.Ambiguous)
             {
-                return null;
+                return (BucketMatchOutcome.Ambiguous, default, ItemMatchTier.EnName);
             }
 
             if (byMoneyEnStem is not null)
@@ -1114,12 +1254,12 @@ public static class SymbolicSnapshotResolver
                 var moneyOutcome = EvaluateCandidateBuckets(out matchedId, [moneyEnStem]);
                 if (moneyOutcome == BucketMatchOutcome.Unique)
                 {
-                    return matchedId;
+                    return (BucketMatchOutcome.Unique, matchedId, ItemMatchTier.MoneyStem);
                 }
 
                 if (moneyOutcome == BucketMatchOutcome.Ambiguous)
                 {
-                    return null;
+                    return (BucketMatchOutcome.Ambiguous, default, ItemMatchTier.MoneyStem);
                 }
             }
 
@@ -1127,22 +1267,13 @@ public static class SymbolicSnapshotResolver
             byInternalName.TryGetValue(normRest, out var rawExact);
             byInternalName.TryGetValue(prefixPlusRest, out var rawLead);
             byInternalName.TryGetValue(restPlusPrefix, out var rawTrail);
-            return EvaluateCandidateBuckets(out matchedId, [shortExact, rawExact, rawLead, rawTrail]) == BucketMatchOutcome.Unique
-                ? matchedId
-                : null;
-        }
-
-        private static bool IsEligibleItemTemplate(MongoId id, SptSnapshot before, SptSnapshot after)
-        {
-            var inBefore = before.Items.TryGetValue(id, out var bTpl);
-            var inAfter = after.Items.TryGetValue(id, out var aTpl);
-            if (!inBefore && !inAfter)
+            var fallbackOutcome = EvaluateCandidateBuckets(out matchedId, [shortExact, rawExact, rawLead, rawTrail]);
+            return fallbackOutcome switch
             {
-                return false;
-            }
-
-            return (!inBefore || string.Equals(bTpl!.Type, "Item", StringComparison.OrdinalIgnoreCase))
-                && (!inAfter || string.Equals(aTpl!.Type, "Item", StringComparison.OrdinalIgnoreCase));
+                BucketMatchOutcome.Unique => (BucketMatchOutcome.Unique, matchedId, ItemMatchTier.Fallback),
+                BucketMatchOutcome.Ambiguous => (BucketMatchOutcome.Ambiguous, default, ItemMatchTier.Fallback),
+                _ => (BucketMatchOutcome.None, default, ItemMatchTier.None),
+            };
         }
 
         private static void IndexSnapshotItem(
