@@ -508,7 +508,7 @@ public static class QuestsDiffEngine
         return true;
     }
 
-    private static bool RewardNodesEqual(QuestRewardItemNode a, QuestRewardItemNode b)
+    internal static bool RewardNodesEqual(QuestRewardItemNode a, QuestRewardItemNode b)
     {
         if (a.Tpl != b.Tpl
             || !string.Equals(a.SlotId, b.SlotId, StringComparison.Ordinal)
@@ -549,7 +549,7 @@ public static class QuestsDiffEngine
             && NumericDiffMath.NullableFloatsEqual(a.RepairableMaxDurability, b.RepairableMaxDurability);
     }
 
-    private static bool NullableSequencesEqual(IReadOnlyList<string>? a, IReadOnlyList<string>? b)
+    internal static bool NullableSequencesEqual(IReadOnlyList<string>? a, IReadOnlyList<string>? b)
     {
         if (ReferenceEquals(a, b))
         {

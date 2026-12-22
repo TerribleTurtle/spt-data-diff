@@ -286,11 +286,43 @@ public static partial class MarkdownDiffRenderer
         var (visibleModified, omittedModified) = ApplyMarkdownCap(stage.Modified, fullMarkdown, cap: DefaultInlineSetPreviewCap);
         foreach (var mod in visibleModified)
         {
-            Line(sb, $"  - **[Modified]** `{EscapeInlineCode(mod.After.Type)}`: {FormatQuestRewardValue(mod.Before, names)} -> {FormatQuestRewardValue(mod.After, names)}");
+            Line(sb, $"  - **[Modified]** {FormatQuestRewardModification(mod, names)}");
         }
 
         AppendOmittedBullet(sb, omittedModified, $"{stageName} [Modified] reward(s)", "  ");
     }
+
+    private static string FormatQuestRewardModification(QuestRewardModification mod, DiffNameResolver? names)
+    {
+        var typeCode = $"`{EscapeInlineCode(mod.After.Type)}`";
+        var beforeVal = FormatQuestRewardValue(mod.Before, names);
+        var afterVal = FormatQuestRewardValue(mod.After, names);
+        var samePrimary = string.Equals(beforeVal, afterVal, StringComparison.Ordinal);
+        var secondary = QuestRewardDeltaDescriber.DescribeSecondaryDeltas(mod.Before, mod.After, includeValueDelta: samePrimary);
+
+        if (!samePrimary)
+        {
+            if (secondary.Count == 0)
+            {
+                return $"{typeCode}: {beforeVal} -> {afterVal}";
+            }
+
+            var meta = string.Join(", ", secondary.Select(FormatRewardFieldDeltaMarkdown));
+            return $"{typeCode}: {beforeVal} -> {afterVal} ({meta})";
+        }
+
+        var deltaText = secondary.Count > 0
+            ? string.Join(", ", secondary.Select(FormatRewardFieldDeltaMarkdown))
+            : "modified";
+        return string.Equals(afterVal, typeCode, StringComparison.Ordinal)
+            ? $"{typeCode}: {deltaText}"
+            : $"{typeCode} ({afterVal}): {deltaText}";
+    }
+
+    private static string FormatRewardFieldDeltaMarkdown(QuestRewardFieldDelta delta) =>
+        delta.Field is { } field
+            ? $"`{EscapeInlineCode(field)}` `{EscapeInlineCode(delta.Before ?? "null")}` -> `{EscapeInlineCode(delta.After ?? "null")}`"
+            : delta.Note ?? "modified";
 
     private static string FormatQuestRewardSummary(QuestReward reward, DiffNameResolver? names) =>
         $"`{EscapeInlineCode(reward.Type)}` {FormatQuestRewardValue(reward, names)}";
