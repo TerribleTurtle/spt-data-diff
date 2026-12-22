@@ -74,7 +74,7 @@ public static partial class ImpactAnalyzer
         var parts = new List<string>();
         foreach (var m in stage.Modified.Take(3))
         {
-            parts.Add($"{m.After.Type}: {FormatQuestRewardValue(m.Before, names)} -> {FormatQuestRewardValue(m.After, names)}");
+            parts.Add(FormatQuestRewardModification(m, names));
         }
 
         foreach (var a in stage.AddedOrIncreased.Take(2))
@@ -104,7 +104,10 @@ public static partial class ImpactAnalyzer
         {
             var root = reward.Items[0];
             var qty = root.Upd?.StackObjectsCount ?? 1;
-            return $"{names.GetItemName(root.Tpl)} x{IntStr(qty)}";
+            var valSuffix = reward.Value is { } v && Math.Abs(v - qty) >= 1e-9
+                ? $", value={FormatNum(v)}"
+                : string.Empty;
+            return $"{names.GetItemName(root.Tpl)} x{IntStr(qty)}{valSuffix}";
         }
 
         if (reward.Value is { } val)
@@ -114,6 +117,37 @@ public static partial class ImpactAnalyzer
 
         return reward.Target ?? reward.Type;
     }
+
+    private static string FormatQuestRewardModification(QuestRewardModification mod, DiffNameResolver names)
+    {
+        var beforeVal = FormatQuestRewardValue(mod.Before, names);
+        var afterVal = FormatQuestRewardValue(mod.After, names);
+        var samePrimary = string.Equals(beforeVal, afterVal, StringComparison.Ordinal);
+        var secondary = QuestRewardDeltaDescriber.DescribeSecondaryDeltas(mod.Before, mod.After, includeValueDelta: samePrimary);
+
+        if (!samePrimary)
+        {
+            if (secondary.Count == 0)
+            {
+                return $"{mod.After.Type}: {beforeVal} -> {afterVal}";
+            }
+
+            var meta = string.Join(", ", secondary.Select(FormatRewardFieldDeltaPlain));
+            return $"{mod.After.Type}: {beforeVal} -> {afterVal} ({meta})";
+        }
+
+        var deltaText = secondary.Count > 0
+            ? string.Join(", ", secondary.Select(FormatRewardFieldDeltaPlain))
+            : "modified";
+        return string.Equals(afterVal, mod.After.Type, StringComparison.Ordinal)
+            ? $"{mod.After.Type}: {deltaText}"
+            : $"{mod.After.Type} ({afterVal}): {deltaText}";
+    }
+
+    private static string FormatRewardFieldDeltaPlain(QuestRewardFieldDelta delta) =>
+        delta.Field is { } field
+            ? $"{field} {delta.Before ?? "null"} -> {delta.After ?? "null"}"
+            : delta.Note ?? "modified";
 
     private static string FormatOfferCostSummary(TraderOffer offer, DiffNameResolver names)
     {

@@ -3101,4 +3101,220 @@ public sealed class RenderingAndSchemaTests
         Assert.Contains(fullLines, static l => l.StartsWith("::error file=src/D.cs,line=40,", StringComparison.Ordinal));
         Assert.Contains(fullLines, static l => l.StartsWith("::error file=src/E.cs,line=50,", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void QuestRewardModification_RendersMetadataAndAttachmentDeltas_WithoutRedundantSameValueArrows()
+    {
+        var xpBefore = new QuestReward(
+            Type: "Experience",
+            Target: null,
+            TraderId: null,
+            LoyaltyLevel: null,
+            FindInRaid: null,
+            IsEncoded: null,
+            Value: 2000,
+            Message: null,
+            IsHidden: false,
+            Unknown: false,
+            GameMode: [],
+            AvailableInGameEditions: ["pve", "pvp-season", "regular"],
+            IllustrationConfig: null,
+            Items: []);
+        var xpAfter = xpBefore with
+        {
+            GameMode = ["pve", "pvp-season", "regular"],
+            AvailableInGameEditions = [],
+        };
+
+        var unlockBefore = new QuestReward(
+            Type: "AssortmentUnlock",
+            Target: null,
+            TraderId: TestSptDataBuilder.TraderPraporId.Value,
+            LoyaltyLevel: 1,
+            FindInRaid: false,
+            IsEncoded: false,
+            Value: 1,
+            Message: null,
+            IsHidden: false,
+            Unknown: false,
+            GameMode: null,
+            AvailableInGameEditions: null,
+            IllustrationConfig: null,
+            Items: [new QuestRewardItemNode(TestSptDataBuilder.Dorm206KeyId, null, new QuestRewardItemUpd(1, null, null, null, null, null), [])]);
+        var unlockAfter = unlockBefore with
+        {
+            LoyaltyLevel = 2,
+            FindInRaid = true,
+            Items =
+            [
+                new QuestRewardItemNode(
+                    TestSptDataBuilder.Dorm206KeyId,
+                    null,
+                    new QuestRewardItemUpd(1, null, null, null, null, null),
+                    [new QuestRewardItemNode(TestSptDataBuilder.ScopeItemId, "mod_scope", null, [])]),
+            ],
+        };
+
+        var xpValueAndMetaAfter = xpBefore with
+        {
+            Value = 3500,
+            IsHidden = true,
+        };
+
+        using var illBeforeDoc = JsonDocument.Parse("{\"isBigImage\":false}");
+        using var illAfterDoc = JsonDocument.Parse("{\"isBigImage\":true}");
+        var typeOnlyBefore = new QuestReward(
+            Type: "TraderUnlock",
+            Target: null,
+            TraderId: null,
+            LoyaltyLevel: null,
+            FindInRaid: null,
+            IsEncoded: null,
+            Value: null,
+            Message: "old",
+            IsHidden: null,
+            Unknown: null,
+            GameMode: null,
+            AvailableInGameEditions: null,
+            IllustrationConfig: illBeforeDoc.RootElement.Clone(),
+            Items: []);
+        var typeOnlyAfter = typeOnlyBefore with
+        {
+            Message = "new",
+            IllustrationConfig = illAfterDoc.RootElement.Clone(),
+        };
+
+        var questMod = new QuestModification(
+            Id: TestSptDataBuilder.QuestDebutId,
+            DisplayName: "Debut",
+            TraderId: TestSptDataBuilder.TraderPraporId,
+            TraderDisplayName: "Prapor",
+            ScalarChanges: [],
+            AvailableForStart: new QuestConditionStageDiff([], [], []),
+            AvailableForFinish: new QuestConditionStageDiff([], [], []),
+            FailConditions: new QuestConditionStageDiff([], [], []),
+            AutoStart: new QuestConditionStageDiff([], [], []),
+            StartedRewards: new QuestRewardStageDiff([], [], []),
+            SuccessRewards: new QuestRewardStageDiff(
+                [],
+                [],
+                [
+                    new QuestRewardModification(xpBefore, xpAfter),
+                    new QuestRewardModification(unlockBefore, unlockAfter),
+                    new QuestRewardModification(xpBefore, xpValueAndMetaAfter),
+                    new QuestRewardModification(typeOnlyBefore, typeOnlyAfter),
+                ]),
+            FailRewards: new QuestRewardStageDiff([], [], []));
+
+        var report = new DiffReport(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ParentFilters: [],
+            UnresolvedParentFilters: [],
+            Items: null,
+            Economy: null,
+            Configs: null,
+            Locations: null,
+            Quests: new QuestsDiffSection([], [], [questMod]),
+            Traders: null,
+            Hideout: null,
+            Globals: null,
+            Bots: null,
+            Impact: null);
+
+        var markdown = MarkdownDiffRenderer.Render(report);
+
+        Assert.DoesNotContain("2000 -> 2000", markdown, StringComparison.Ordinal);
+        Assert.Contains("`Experience` (2000):", markdown, StringComparison.Ordinal);
+        Assert.Contains("`gameMode` `[]` -> `[pve, pvp-season, regular]`", markdown, StringComparison.Ordinal);
+        Assert.Contains("`availableInGameEditions` `[pve, pvp-season, regular]` -> `[]`", markdown, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("x1 -> ", markdown, StringComparison.Ordinal);
+        Assert.Contains("`loyaltyLevel` `1` -> `2`", markdown, StringComparison.Ordinal);
+        Assert.Contains("`findInRaid` `false` -> `true`", markdown, StringComparison.Ordinal);
+        Assert.Contains("item details changed", markdown, StringComparison.Ordinal);
+
+        Assert.Contains("`Experience`: 2000 -> 3500 (`isHidden` `false` -> `true`)", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("`TraderUnlock` (`TraderUnlock`)", markdown, StringComparison.Ordinal);
+        Assert.Contains("`TraderUnlock`: `message` `\"old\"` -> `\"new\"`, illustrationConfig changed", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ImpactAnalyzer_QuestRewardMetadataOnlyChange_ReportsChangedFieldsInsteadOfIdenticalValues()
+    {
+        using var builder = new TestSptDataBuilder();
+        var baseSnap = SptDataLoader.LoadFromDirectory(builder.BuildDefaultDataset());
+        var baseQuest = baseSnap.Quests[TestSptDataBuilder.QuestDebutId];
+
+        var xpBefore = new QuestReward(
+            Type: "Experience",
+            Target: null,
+            TraderId: null,
+            LoyaltyLevel: null,
+            FindInRaid: null,
+            IsEncoded: null,
+            Value: 1000,
+            Message: null,
+            IsHidden: false,
+            Unknown: false,
+            GameMode: [],
+            AvailableInGameEditions: ["pve", "regular"],
+            IllustrationConfig: null,
+            Items: []);
+        var xpAfter = xpBefore with
+        {
+            GameMode = ["pve", "regular"],
+            AvailableInGameEditions = [],
+        };
+
+        var itemBefore = new QuestReward(
+            Type: "Item",
+            Target: null,
+            TraderId: null,
+            LoyaltyLevel: null,
+            FindInRaid: false,
+            IsEncoded: null,
+            Value: 1,
+            Message: null,
+            IsHidden: false,
+            Unknown: false,
+            GameMode: null,
+            AvailableInGameEditions: null,
+            IllustrationConfig: null,
+            Items: [new QuestRewardItemNode(TestSptDataBuilder.Dorm206KeyId, null, new QuestRewardItemUpd(1, null, null, null, null, null), [])]);
+        var itemAfter = itemBefore with
+        {
+            Value = 3,
+            FindInRaid = true,
+        };
+
+        var beforeQuests = new Dictionary<MongoId, QuestEntry>(baseSnap.Quests)
+        {
+            [TestSptDataBuilder.QuestDebutId] = baseQuest with { Rewards = baseQuest.Rewards with { Success = [xpBefore, itemBefore] } },
+        };
+        var afterQuests = new Dictionary<MongoId, QuestEntry>(baseSnap.Quests)
+        {
+            [TestSptDataBuilder.QuestDebutId] = baseQuest with { Rewards = baseQuest.Rewards with { Success = [xpAfter, itemAfter] } },
+        };
+
+        var beforeSnap = baseSnap with { Quests = beforeQuests };
+        var afterSnap = baseSnap with { Quests = afterQuests };
+
+        var profile = new WatchProfile(
+            SchemaVersion: SchemaConstants.CurrentSchemaVersion,
+            ScanDirs: [],
+            ExcludeDirs: null,
+            WatchedParents: [],
+            WatchedIds: [TestSptDataBuilder.QuestDebutId.Value],
+            WatchedProps: [],
+            WatchedConfigs: []);
+
+        var report = SptDiffEngine.Diff(beforeSnap, afterSnap, new DiffOptions { WatchProfile = profile, ImpactOnly = true });
+        var alert = Assert.Single(report.Impact!.Alerts);
+        Assert.Equal(ImpactAlertKind.Modified, alert.Kind);
+        var detail = Assert.Single(alert.Details);
+        Assert.DoesNotContain("1000 -> 1000", detail, StringComparison.Ordinal);
+        Assert.Contains("gameMode [] -> [pve, regular]", detail, StringComparison.Ordinal);
+        Assert.Contains("availableInGameEditions [pve, regular] -> []", detail, StringComparison.Ordinal);
+        Assert.Contains("value=3 (findInRaid false -> true)", detail, StringComparison.Ordinal);
+    }
 }
