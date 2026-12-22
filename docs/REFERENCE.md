@@ -22,7 +22,7 @@ Run `spt-data-diff init` in your mod folder to write a starter `mod.watch.jsonc`
 cd C:\Dev\MyMod
 spt-data-diff init
 # Pre-populate scanDirs, watchedParents, watchedConfigs, commented watchedIds, and commented ignoredIds candidates:
-spt-data-diff init --detect --from "C:\SPT_416" --force
+spt-data-diff init --detect --from "C:\SPT_500" --force
 ```
 
 Annotated `schemaVersion: 2` example:
@@ -58,7 +58,7 @@ Annotated `schemaVersion: 2` example:
 - `excludeDirs`: omitting this property (or setting `null`) skips `.*`, `bin`, `obj`, `dist`, `build`, `out`, `artifacts`, `node_modules`, `schemas`, `tools`, `tests`, and `*Tests*`. Providing an array replaces those folder defaults; pass `--include-tests` to scan test folders. TypeScript declaration stubs (`*.d.ts`, `*.d.mts`, `*.d.cts`) remain skipped even with custom `excludeDirs`.
 - `watchedParents`: accepts template `_name` category names (such as `"Key"`, `"AmmoBox"`, `"Headwear"`) or 24-hex parent IDs. Name lookups prefer category `Node` templates over same-named `Item` templates.
 - `watchedProps`: monitors item spine or `_props` fields on scoped items (preserving scope when `watchedParents` fail to resolve or all scoped IDs are ignored).
-- `watchedConfigs`: monitors `configs/*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]`. Leading `[SPT_Runtime/][SPT_Data/|Aki_Data/][Server/]` prefixes before `configs/` and `database/` normalize automatically across SPT 3.11-4.1.
+- `watchedConfigs`: monitors `configs/*.json`, runtime `sptLogger*.json`, `globals.json[:<path>]`, and `bots/core.json[:<path>]`. Leading `[SPT_Runtime/][SPT_Data/|Aki_Data/][Server/]` prefixes before `configs/` and `database/` normalize automatically across SPT 3.11-5.0.
 
 ## Mod scanner, comment stripping, and self-ID suppression
 
@@ -121,13 +121,13 @@ spt-data-diff --help [check|diff|snapshot|init] | --version
 
 ```powershell
 # Full 9-section SPT changelog + Mod Impact, failing CI only on mod alerts:
-spt-data-diff diff "C:\Snapshots\spt_311.json.gz" "C:\Snapshots\spt_416.json.gz" --watch ".\mod.watch.jsonc" --exit-on-alerts -o ".\full-diff.md"
+spt-data-diff diff "C:\Snapshots\spt_417.json.gz" "C:\Snapshots\spt_500.json.gz" --watch ".\mod.watch.jsonc" --exit-on-alerts -o ".\full-diff.md"
 
 # Slice to Mod Impact + Items & Quests under the Key template tree:
-spt-data-diff diff "C:\Snapshots\spt_400.json.gz" "C:\SPT_416" --watch ".\mod.watch.jsonc" -s impact,items,quests --parent Key
+spt-data-diff diff "C:\Snapshots\spt_417.json.gz" "C:\SPT_500" --watch ".\mod.watch.jsonc" -s impact,items,quests --parent Key
 
 # Lossless machine-readable JSON v2 report:
-spt-data-diff check "C:\Snapshots\spt_400.json.gz" "C:\Snapshots\spt_416.json.gz" . -f json -o ".\impact.json" --exit-code
+spt-data-diff check "C:\Snapshots\spt_417.json.gz" "C:\Snapshots\spt_500.json.gz" . -f json -o ".\impact.json" --exit-code
 ```
 
 ## CI integration, exit codes, and JSON schemas
@@ -140,7 +140,7 @@ Use `if: '!cancelled()'` on the SARIF upload step so GitHub Code Scanning still 
 
 ```yaml
 - name: Check mod against SPT snapshots
-  run: spt-data-diff check ./ci/spt_400.json.gz ./ci/spt_416.json.gz . -f github --sarif ./results.sarif --fail-on action
+  run: spt-data-diff check ./ci/spt_417.json.gz ./ci/spt_500.json.gz . -f github --sarif ./results.sarif --fail-on action
 
 - name: Upload SARIF to GitHub Code Scanning
   if: '!cancelled()'

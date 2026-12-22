@@ -5,7 +5,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>spt-data-diff</ToolCommandName>
     <PackageId>SptDataDiff.Cli</PackageId>
-    <Description>Offline CLI for Single Player Tarkov (SPT 3.11-4.1) modders. Diff SPT_Data across updates and scan mod source or configs for removed, broken, reparented, or modified MongoIds, new category items, and config changes with file:line fixes.</Description>
+    <Description>Offline CLI for Single Player Tarkov (SPT 3.11-5.0) modders. Diff SPT_Data across updates and scan mod source or configs for removed, broken, reparented, or modified MongoIds, new category items, and config changes with file:line fixes.</Description>
     <PackageTags>spt;sptarkov;single-player-tarkov;escape-from-tarkov;tarkov;eft;spt-data;spt-data-diff;modding;mod-porting;porting;mongoid;diff;cli;dotnet-tool;sarif;github-actions;json-schema</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
