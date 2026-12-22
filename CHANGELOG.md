@@ -2,6 +2,25 @@
 
 All notable changes to `spt-data-diff` are documented in this file.
 
+## [0.7.0] - 2026-12-21
+
+Explicit quest reward metadata and item-detail deltas in Markdown and mod-impact reports, `QuestVariable` catalog indexing and expanded symbolic `Traders.*` alias resolution, runtime `sptLogger*.json` server config loading, automated upstream watch tooling, and internal Core partial-file modularization (`schemaVersion: 2`).
+
+### Added
+
+- Indexed quest condition variables (`QuestVariable`) in `ImpactAnalyzer`, `MarkdownDiffRenderer`, and `SarifDiffRenderer` so referenced quest variable IDs verify cleanly instead of triggering `BrokenId`, and expanded symbolic `Traders.*` alias resolution in `SymbolicSnapshotResolver`.
+- Loaded runtime `sptLogger*.json` server configuration files alongside `configs/*.json` in `ConfigReader`.
+- Added scheduled upstream drift-watch workflows and local tooling (`tools/check-upstream.ps1`, `.github/workflows/upstream-watch.yml`, `.github/scripts/sync-upstream-issue.ps1`), including automatic local snapshot archiving on `-WriteBaseline`.
+- Added an unofficial community tool disclaimer to `README.md`.
+
+### Fixed
+
+- Rendered explicit quest reward field deltas (`gameMode`, `availableInGameEditions`, `loyaltyLevel`, `findInRaid`, `isEncoded`, `isHidden`, `unknown`, `message`, `illustrationConfig`, and nested item/attachment details) in `MarkdownDiffRenderer` and `ImpactAnalyzer` via a shared `QuestRewardDeltaDescriber`, replacing identical before-and-after reward lines when only secondary fields change and aligning `ImpactAnalyzer` item-reward `value` formatting with Markdown.
+
+### Changed
+
+- Split large `SptDataDiff.Core` classes (`ImpactAnalyzer`, `ModDirectoryScanner`, `MarkdownDiffRenderer`, and `LocationReader`) into focused partial files and helper modules with no public API or schema changes.
+
 ## [0.6.0] - 2026-12-08
 
 SARIF 2.1.0 and GitHub Actions CI annotations (`--format sarif|github`, single-pass `--sarif <file>`), `--fail-on <action|review|any>` alert-tier gating, fail-closed `QuestTpl.*` and category-gated `ItemTpl.*` symbolic resolution, C#/TS self-ID `BrokenId` suppression, `.mts`/`.cts`/`.mjs`/`.cjs`/`.toml`/`.ini` and C# global-using scanner polish, single-scan `init --detect --from` with commented `ignoredIds` candidates, and `HideoutDiffEngine` `--parent` leak fixes (`schemaVersion: 2`).
