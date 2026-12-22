@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAtUtc": "2026-12-18T17:08:50Z",
+  "capturedAtUtc": "2026-12-22T11:33:45Z",
   "description": "Pinned SPT upstream release tag, NuGet pre-release packages, and SP-Tushonka/server-csharp symbolic-enum, config, and database-layout surfaces for tools/check-upstream.ps1.",
   "githubRelease": {
     "repo": "SP-Tushonka/build",
@@ -14,7 +14,7 @@
       {
         "id": "SPTushonka.Server.Core",
         "versionFilterRegex": "^5\\.",
-        "latestVersion": "5.0.0-pre.202612181427",
+        "latestVersion": "5.0.0-pre.202612220019",
         "impact": "SPT 5.0 server NuGet pre-release cadence (check spt-data-diff snapshots/schemas and server API changes)"
       }
     ]
