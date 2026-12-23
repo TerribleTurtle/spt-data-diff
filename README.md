@@ -119,6 +119,10 @@ dotnet tool install --global --add-source .\artifacts SptDataDiff.Cli
 
 See [CONTRIBUTING.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/CONTRIBUTING.md) for dev workflow and live SPT smoke tests, and [CHANGELOG.md](https://github.com/TerribleTurtle/spt-data-diff/blob/main/CHANGELOG.md) for release notes.
 
+## How this is built
+
+AI writes the code; I handle the design, testing, and maintenance.
+
 ## Data policy & license
 
 This repository ships zero BSG or SPT game files, locale dumps, snapshots, or hardcoded BSG MongoIds. Point the CLI at your local SPT folders or `.json.gz` snapshots.
