@@ -24,7 +24,7 @@ body:
     attributes:
       label: SPT Version(s)
       description: SPT version(s) being checked, snapshotted, or diffed.
-      placeholder: "e.g. 4.1.7 -> 5.0.0 or 3.11.4 -> 4.1.7"
+      placeholder: "e.g. 4.1.7 -> 5.0.1 or 5.0.0 -> 5.0.1"
     validations:
       required: true
 
