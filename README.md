@@ -106,6 +106,11 @@ Full command flags, alert rules, and CI workflows live in [docs/REFERENCE.md](ht
 
 Run `spt-data-diff --help` or `spt-data-diff <command> --help` for built-in CLI help.
 
+## Companion tools
+
+- [**`spt-id-lens`**](https://github.com/TerribleTurtle/spt-id-lens): Offline VS Code extension for inline ID names, hover stats, raw JSON, and category browsing using your local `SPT_Data` or `spt-data-diff` `.json.gz` v2 snapshots.
+- [**`spt-preset-exporter`**](https://github.com/TerribleTurtle/spt-preset-exporter) ([Web App](https://spt-presets.terribleturtles.dev)): Browser-local tool that turns SPT profile weapon builds into `ItemPresets`, trader assort, quest reward, and WTT JSON you can validate with `spt-data-diff`.
+
 ## Build from source
 
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (pure .NET 10 BCL, zero third-party runtime packages):
